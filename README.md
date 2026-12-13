@@ -5,7 +5,7 @@
 [![CI](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml)
 [![Live relay](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![MSRV 1.85](https://img.shields.io/badge/rustc-1.85+-orange.svg)](https://github.com/dineshadhi/moqqy/blob/main/Cargo.toml)
+[![MSRV 1.88](https://img.shields.io/badge/rustc-1.88+-orange.svg)](https://github.com/dineshadhi/moqqy/blob/main/Cargo.toml)
 
 Media over QUIC Transport (MoQT) for Rust, built sans-io, running on either
 [quinn](https://github.com/quinn-rs/quinn) or

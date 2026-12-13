@@ -12,7 +12,7 @@ should cite the section of the draft they implement.
 
 ## Building
 
-You need Rust 1.85 or newer. The `quiche` backend also needs `cmake` and
+You need Rust 1.88 or newer. The `quiche` backend also needs `cmake` and
 `clang` to build BoringSSL.
 
 ```sh
