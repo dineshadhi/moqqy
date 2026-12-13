@@ -1,0 +1,39 @@
+[package]
+name = "moqqy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Media over QUIC Transport (draft-ietf-moq-transport-18) in Rust: sans-io core, quinn and quiche backends, WebTransport and raw QUIC"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dineshadhi/moqqy"
+homepage = "https://moqqy.com"
+keywords = ["moq", "quic", "webtransport", "media", "sans-io"]
+categories = ["network-programming", "multimedia"]
+publish = false
+
+[features]
+default = ["quinn"]
+# QUIC backend: quinn's sans-io core (quinn-proto) with rustls + aws-lc-rs.
+quinn = ["dep:quinn-proto", "dep:rustls", "dep:webpki-roots"]
+# QUIC backend: Cloudflare quiche (BoringSSL).
+quiche = ["dep:quiche", "dep:boring", "dep:webpki-root-certs"]
+
+[dependencies]
+bytes = "1"
+thiserror = "2"
+tracing = "0.1"
+url = "2"
+rustls-pki-types = { version = "1", features = ["std"] }
+rand = "0.9"
+
+quinn-proto = { version = "0.11.13", optional = true, default-features = false, features = ["rustls-aws-lc-rs", "log"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+webpki-roots = { version = "1", optional = true }
+
+quiche = { version = "0.30", optional = true }
+boring = { version = "5", optional = true }
+webpki-root-certs = { version = "1", optional = true }
+
+[dev-dependencies]
+rcgen = "0.14"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
