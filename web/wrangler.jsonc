@@ -1,0 +1,29 @@
+// moqqy.com: the project site and the browser MoQ demo, as one Worker that
+// serves the files in ./public and a small /api.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "moqqy",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    // The Worker adds security headers to every file it serves.
+    "run_worker_first": true
+  },
+  // Cloudflare creates the DNS records and certificates for these, as long
+  // as the moqqy.com zone is in the same account.
+  "routes": [
+    { "pattern": "moqqy.com", "custom_domain": true },
+    { "pattern": "www.moqqy.com", "custom_domain": true }
+  ],
+  "vars": {
+    // The relay the demo connects to. A token goes after the slash.
+    "MOQQY_RELAY_BASE": "https://draft-18.cloudflare.mediaoverquic.com"
+  },
+  // Optional secret, set with `npx wrangler secret put MOQQY_RELAY_SUB_TOKEN`:
+  // a subscribe-only relay token handed to viewers, so a watch link needs no
+  // token in it. Without it, viewers paste a token or open a link that has one.
+  "observability": { "enabled": true }
+}

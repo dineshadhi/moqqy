@@ -35,3 +35,17 @@ jobs:
         with:
           key: ${{ matrix.features }}
       - run: cargo test --no-default-features --features ${{ matrix.features }}
+
+  web:
+    # The browser library, the Worker and the local server. The shared wire
+    # vectors are also checked from Rust by tests/web_vectors.rs.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test

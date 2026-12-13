@@ -70,6 +70,15 @@ the relay refuses a publish made with the subscribe-only token. The
 `Live relay` workflow reads both from repository secrets of the same names.
 Without them the tests print a note and pass.
 
+## In the browser
+
+[`web/`](web/) holds moqqy.com: the project site, a dependency-free JavaScript
+port of the MoQT session for browsers, and a live video demo that publishes a
+camera or screen with WebCodecs and plays it in another browser. Shared wire
+vectors (`tests/web_vectors.rs`) keep the JavaScript port byte for byte
+compatible with this crate, and the `Live relay` workflow runs the demo in
+headless Chrome through the same relay. See [web/README.md](web/README.md).
+
 ## Features
 
 | Feature  | Default | What it adds |

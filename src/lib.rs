@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
 
 #[cfg(not(any(feature = "quinn", feature = "quiche")))]
 compile_error!("enable at least one QUIC backend: the `quinn` or `quiche` feature");
