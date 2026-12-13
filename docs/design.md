@@ -41,9 +41,32 @@ Key draft-18 facts the code relies on:
 | `coding`  | MoQT varints, key-value pairs, namespaces, reasons, locations |
 | `message` | Control messages and their framing |
 | `data`    | Subgroup streams, FETCH streams, datagrams; a sans-io stream decoder |
-| `quic`    | The backend-neutral QUIC API and both backends *(next)* |
+| `quic`    | The backend-neutral QUIC API (`Endpoint`) and both backends, plus an in-memory `Loopback` for tests |
 | `wt`      | HTTP/3 SETTINGS, QPACK (static table), extended CONNECT, WT streams *(next)* |
 | `session` | The MoQT session state machine *(next)* |
+
+## The QUIC API
+
+`quic::Endpoint` is one sans-io type for both backends. You pick the backend
+with `Backend::Quinn` or `Backend::Quiche` when you build it; the cargo
+features decide which of the two exist. The caller owns the socket and the
+clock: it passes received UDP payloads to `handle_datagram`, sends what
+`poll_transmit` writes, fires `handle_timeout` at `poll_timeout`, and reads
+`poll_event` for connections, streams and datagrams.
+
+* **TLS:** quinn uses rustls with aws-lc-rs; quiche uses BoringSSL. Both take
+  certificates and keys as `rustls-pki-types` values, and both trust the
+  Mozilla roots plus any extra roots you pass.
+* **Events are edge-triggered.** After `Readable`, read until `Blocked`,
+  `Fin` or an error; after a write returns less than you gave it, wait for
+  `Writable`.
+* **Stream ids** follow RFC 9000 on both backends, so a stream id means the
+  same thing whichever side or backend made it.
+* **Reading a peer stream that has not arrived yet** returns `Blocked` on
+  both backends.
+* **The clock:** quinn uses the `now` you pass. quiche reads the system clock
+  inside its timer code, so with quiche a timer only fires once real time has
+  reached it. The test `Loopback` waits for real time for that reason.
 
 ## Tests
 
