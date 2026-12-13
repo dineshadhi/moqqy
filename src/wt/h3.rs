@@ -97,7 +97,7 @@ impl H3Error {
 
 /// Reserved "grease" values (RFC 9114, section 7.2.8): 0x1f * N + 0x21.
 pub fn is_grease(v: u64) -> bool {
-    v >= 0x21 && (v - 0x21) % 0x1f == 0
+    v >= 0x21 && (v - 0x21).is_multiple_of(0x1f)
 }
 
 /// Appends a frame: type, length, payload.
@@ -470,7 +470,7 @@ pub fn wt_to_h3_code(code: u32) -> u64 {
 /// on a reserved (grease) slot.
 pub fn h3_to_wt_code(h3: u64) -> Option<u32> {
     let last = wt_to_h3_code(u32::MAX);
-    if !(WT_CODE_FIRST..=last).contains(&h3) || (h3 - 0x21) % 0x1f == 0 {
+    if !(WT_CODE_FIRST..=last).contains(&h3) || (h3 - 0x21).is_multiple_of(0x1f) {
         return None;
     }
     let shifted = h3 - WT_CODE_FIRST;

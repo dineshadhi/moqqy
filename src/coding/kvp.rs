@@ -80,7 +80,7 @@ impl KvpKind {
                 _ => {}
             }
         }
-        if key % 2 == 0 {
+        if key.is_multiple_of(2) {
             ValueShape::Varint
         } else {
             ValueShape::Bytes
