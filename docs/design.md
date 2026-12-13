@@ -42,7 +42,7 @@ Key draft-18 facts the code relies on:
 | `message` | Control messages and their framing |
 | `data`    | Subgroup streams, FETCH streams, datagrams; a sans-io stream decoder |
 | `quic`    | The backend-neutral QUIC API (`Endpoint`) and both backends, plus an in-memory `Loopback` for tests |
-| `wt`      | HTTP/3 SETTINGS, QPACK (static table), extended CONNECT, WT streams *(next)* |
+| `wt`      | HTTP/3 SETTINGS, QPACK (static table and Huffman), extended CONNECT with `wt-available-protocols`, WebTransport streams, datagrams and capsules, and the `WtConnection` session state machine |
 | `session` | The MoQT session state machine *(next)* |
 
 ## The QUIC API
@@ -67,6 +67,28 @@ clock: it passes received UDP payloads to `handle_datagram`, sends what
 * **The clock:** quinn uses the `now` you pass. quiche reads the system clock
   inside its timer code, so with quiche a timer only fires once real time has
   reached it. The test `Loopback` waits for real time for that reason.
+
+## WebTransport
+
+`wt::WtConnection` runs one WebTransport session on a QUIC connection whose
+ALPN is `h3`. It takes the connection's QUIC events and gives back
+WebTransport events; stream and datagram calls go through it so it can add
+and strip the stream headers (`0x54` + session id on unidirectional streams,
+`0x41` + session id on bidirectional ones) and the datagram quarter-stream-id.
+
+* The client waits for the server's SETTINGS before sending the extended
+  CONNECT, as RFC 9220 requires, and offers subprotocols in
+  `wt-available-protocols`. The server picks one in `wt-protocol`. MoQ uses
+  this to agree on `moqt-18`.
+* Both sides send SETTINGS in the current and older spellings (H3_DATAGRAM
+  and its draft-04 id, WT_MAX_SESSIONS and the draft-02/07 ids) so older peers
+  still recognise WebTransport.
+* QPACK uses only the static table; moqqy advertises a dynamic table of 0.
+* Stream reset and stop codes are 32-bit WebTransport codes, mapped into the
+  HTTP/3 range on the wire.
+* Capsules are written straight onto the CONNECT stream, as the common
+  WebTransport implementations do. CLOSE_WEBTRANSPORT_SESSION carries the
+  application's code and reason.
 
 ## Tests
 

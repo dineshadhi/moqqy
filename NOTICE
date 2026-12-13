@@ -10,3 +10,10 @@ file says so at the top, and such files keep their original notice.
   https://github.com/cloudflare/moq-rs
 * web-transport-proto (crate version 0.6.4)
   https://github.com/moq-dev/web-transport
+
+src/wt/tables.rs holds two tables of data defined by RFCs: the QPACK static
+table (RFC 9204, appendix A) and the HPACK Huffman code (RFC 7541, appendix
+B). The values were extracted by script from web-transport-proto 0.6.4
+(MIT OR Apache-2.0) and octets 0.3.7 (BSD-2-Clause, Copyright (C) 2018-2019
+Cloudflare, Inc.), and checked against the RFCs' own test vectors in the
+unit tests.
