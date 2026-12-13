@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live video demo · moqqy</title>
+  <meta name="description" content="Publish your camera or screen over Media over QUIC and watch it from another browser, through Cloudflare's MoQ relay.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/demo/demo.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="">moqqy</a>
+    <nav class="links">
+      <a href="/#why">Why</a>
+      <a href="/#start">Get started</a>
+      <a href="/demo/">Live demo</a>
+      <a href="https://github.com/dineshadhi/moqqy">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="demo wrap">
+  <h1>Live video over MoQ</h1>
+  <p class="sub">
+    Publish your camera or screen through a MoQ draft-18 relay and watch it in
+    another tab or on another device. Video is encoded in the browser with
+    WebCodecs and sent with moqqy's browser client over WebTransport.
+  </p>
+  <p id="support" class="status error" hidden></p>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-publish" aria-selected="true" aria-controls="panel-publish">Publish</button>
+    <button role="tab" id="tab-watch" aria-selected="false" aria-controls="panel-watch">Watch</button>
+  </div>
+
+  <div class="two">
+    <div>
+      <section class="panel" id="panel-publish" role="tabpanel">
+        <div class="form">
+          <label>Relay
+            <input id="pub-relay" type="url" spellcheck="false">
+          </label>
+          <label>Publish token (publish and subscribe)
+            <input id="pub-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your relay's publish token">
+          </label>
+          <label>Viewer token (subscribe only, optional, goes in the share link)
+            <input id="pub-view-token" type="password" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Broadcast name
+            <input id="pub-name" spellcheck="false">
+          </label>
+          <label>Quality
+            <select id="pub-quality">
+              <option value="480">480p · 0.8 Mbps</option>
+              <option value="720" selected>720p · 1.5 Mbps</option>
+              <option value="1080">1080p · 3 Mbps</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button class="button primary" id="pub-camera">Share camera</button>
+          <button class="button" id="pub-screen">Share screen</button>
+          <button class="button" id="pub-stop" disabled>Stop</button>
+        </div>
+        <p class="status" id="pub-status"></p>
+        <div class="share" id="pub-share" hidden>
+          <input id="pub-link" readonly aria-label="Watch link">
+          <button class="button" id="pub-copy">Copy link</button>
+        </div>
+        <p class="note">Tokens stay in this browser (local storage). Anyone with the share link can watch while you publish, so share a subscribe-only token, not your publish token.</p>
+      </section>
+
+      <section class="panel" id="panel-watch" role="tabpanel" hidden>
+        <div class="form">
+          <label>Relay
+            <input id="watch-relay" type="url" spellcheck="false">
+          </label>
+          <label>Watch token
+            <input id="watch-token" type="password" autocomplete="off" spellcheck="false" placeholder="A subscribe-only token">
+          </label>
+          <label>Broadcast name
+            <input id="watch-name" spellcheck="false">
+          </label>
+        </div>
+        <div class="row">
+          <button class="button primary" id="watch-start">Watch</button>
+          <button class="button" id="watch-stop" disabled>Stop</button>
+        </div>
+        <p class="status" id="watch-status"></p>
+      </section>
+    </div>
+
+    <div>
+      <div class="stage">
+        <video id="preview" muted playsinline hidden></video>
+        <canvas id="screen" hidden></canvas>
+        <div class="placeholder" id="placeholder">Nothing playing yet</div>
+      </div>
+      <div class="stats" id="stats"></div>
+    </div>
+  </div>
+
+  <p class="note">
+    Needs a browser with WebTransport and WebCodecs: Chrome, Edge or Firefox,
+    and Safari 18.4 or later where WebTransport is enabled. The delay figure
+    compares the publisher's and viewer's clocks, so it is only exact when both
+    clocks are in sync.
+  </p>
+</main>
+</body>
+</html>

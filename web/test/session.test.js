@@ -1,0 +1,157 @@
+// A browser MoQ session against another over an in-memory WebTransport:
+// SETUP, announcing, subscribing, objects, refusals and endings.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { webTransportPair } from "./fake-webtransport.js";
+import { MoqSession, MoqError, RequestErrorCode, PublishDoneCode, fromUtf8, utf8, getKvp, SetupOption } from "../public/js/moqqy/index.js";
+
+async function connected() {
+  const [a, b] = webTransportPair();
+  const client = new MoqSession(a, { role: "client", implementation: "client-test" });
+  const server = new MoqSession(b, { role: "server", implementation: "server-test" });
+  await Promise.all([client.start(), server.start()]);
+  return { client, server };
+}
+
+const withTimeout = (p, ms = 2000) =>
+  Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), ms))]);
+
+test("SETUP is exchanged both ways", async () => {
+  const { client, server } = await connected();
+  assert.equal(fromUtf8(getKvp(client.peerOptions, SetupOption.MOQT_IMPLEMENTATION)), "server-test");
+  assert.equal(fromUtf8(getKvp(server.peerOptions, SetupOption.MOQT_IMPLEMENTATION)), "client-test");
+  client.close();
+});
+
+test("a publisher's objects reach a subscriber, in order within each group", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack("demo/cam", "video");
+  await publisher.publishNamespace("demo/cam");
+
+  const sub = await subscriber.subscribe("demo/cam", "video");
+  assert.equal(track.subscriberCount, 1);
+  assert.equal(sub.requestId % 2, 1, "server request ids are odd");
+
+  for (let g = 0; g < 3; g++) {
+    const group = track.appendGroup();
+    for (let o = 0; o < 4; o++) group.write(utf8(`g${g}o${o}`));
+    group.close();
+  }
+  const got = [];
+  for await (const object of sub) {
+    got.push(`${object.group}/${object.objectId}=${fromUtf8(object.payload)}`);
+    if (got.length === 12) break;
+  }
+  // Groups travel on separate streams and may interleave; within a group,
+  // objects arrive in order.
+  for (let g = 0; g < 3; g++) {
+    assert.deepEqual(
+      got.filter((s) => s.startsWith(`${g}/`)),
+      [0, 1, 2, 3].map((o) => `${g}/${o}=g${g}o${o}`),
+    );
+  }
+  publisher.close();
+});
+
+test("onobject delivers objects as they arrive", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["x"], "t");
+  const sub = await subscriber.subscribe(["x"], "t");
+  const seen = [];
+  const all = new Promise((resolve) => {
+    sub.onobject = (o) => {
+      seen.push(fromUtf8(o.payload));
+      if (seen.length === 2) resolve();
+    };
+  });
+  const group = track.appendGroup();
+  group.write(utf8("one"));
+  group.write(utf8("two"));
+  await withTimeout(all);
+  assert.deepEqual(seen, ["one", "two"]);
+  publisher.close();
+});
+
+test("a subscriber that joins mid-group starts at the next group", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["live"], "v");
+  const g0 = track.appendGroup();
+  g0.write(utf8("before"));
+  const sub = await subscriber.subscribe(["live"], "v");
+  g0.write(utf8("mid-group")); // not sent: this subscriber joined late
+  g0.close();
+  const g1 = track.appendGroup();
+  g1.write(utf8("key"));
+  const first = await withTimeout(sub[Symbol.asyncIterator]().next());
+  assert.equal(first.value.group, 1);
+  assert.equal(fromUtf8(first.value.payload), "key");
+  publisher.close();
+});
+
+test("onsubscribe lets a publisher start a group for a new viewer", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["live"], "v");
+  let asked = 0;
+  track.onsubscribe = () => asked++;
+  await subscriber.subscribe(["live"], "v");
+  assert.equal(asked, 1);
+  publisher.close();
+});
+
+test("the largest object is reported in SUBSCRIBE_OK", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["l"], "v");
+  const g = track.appendGroup();
+  g.write(utf8("a"));
+  g.write(utf8("b"));
+  const sub = await subscriber.subscribe(["l"], "v");
+  assert.deepEqual(sub.largest, { group: 0, object: 1 });
+  publisher.close();
+});
+
+test("subscribing to an unknown track is refused", async () => {
+  const { client, server } = await connected();
+  await assert.rejects(client.subscribe("nobody/here", "video"), (e) => e instanceof MoqError && e.code === RequestErrorCode.DOES_NOT_EXIST);
+  client.close();
+});
+
+test("a refused announcement rejects with the relay's reason", async () => {
+  const { client, server } = await connected();
+  server.onannounce = () => false;
+  await assert.rejects(client.publishNamespace("demo/cam"), (e) => e instanceof MoqError && e.code === RequestErrorCode.UNAUTHORIZED);
+  client.close();
+});
+
+test("unsubscribing removes the subscriber and stops delivery", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["u"], "v");
+  const sub = await subscriber.subscribe(["u"], "v");
+  await sub.unsubscribe();
+  for (let i = 0; i < 50 && track.subscriberCount; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(track.subscriberCount, 0);
+  const done = await sub.done;
+  assert.equal(done.status, PublishDoneCode.SUBSCRIPTION_ENDED);
+  publisher.close();
+});
+
+test("ending a track sends PUBLISH_DONE", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["e"], "v");
+  const sub = await subscriber.subscribe(["e"], "v");
+  await track.end();
+  const done = await withTimeout(sub.done);
+  assert.equal(done.status, PublishDoneCode.TRACK_ENDED);
+  assert.equal(done.reason, "track ended");
+  publisher.close();
+});
+
+test("closing the session ends its subscriptions", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  publisher.publishTrack(["c"], "v");
+  const sub = await subscriber.subscribe(["c"], "v");
+  publisher.close(0, "bye");
+  const done = await withTimeout(sub.done);
+  assert.equal(done.status, PublishDoneCode.INTERNAL_ERROR);
+  assert.ok(await withTimeout(subscriber.closed));
+});

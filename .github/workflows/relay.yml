@@ -43,3 +43,26 @@ jobs:
         with:
           key: relay
       - run: cargo test --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }}_ -- --nocapture --test-threads=1
+
+  browser:
+    # The moqqy.com video demo in headless Chrome: one tab publishes a fake
+    # camera through the relay, another watches it and must decode frames.
+    runs-on: ubuntu-latest
+    env:
+      MOQQY_RELAY_PUB_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_PUB_SUB_TOKEN }}
+      MOQQY_RELAY_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_SUB_TOKEN }}
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Mask the relay secrets
+        working-directory: .
+        run: |
+          if [ -n "$MOQQY_RELAY_PUB_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_PUB_SUB_TOKEN"; fi
+          if [ -n "$MOQQY_RELAY_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_SUB_TOKEN"; fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: google-chrome --version
+      - run: node e2e/browser.mjs
