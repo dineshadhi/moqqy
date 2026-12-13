@@ -1,0 +1,45 @@
+name: Live relay
+
+# Publishes and subscribes through a real MoQT draft-18 relay (Cloudflare's)
+# on every backend pair, over WebTransport and raw QUIC, and checks that the
+# relay refuses a publish made with the subscribe-only token. The relay URLs
+# are built from two repository secrets: MOQQY_RELAY_PUB_SUB_TOKEN and
+# MOQQY_RELAY_SUB_TOKEN. The tests never print a URL past its host.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    env:
+      MOQQY_RELAY_PUB_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_PUB_SUB_TOKEN }}
+      MOQQY_RELAY_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_SUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        transport: [webtransport, raw_quic]
+    steps:
+      - name: Check the relay secrets
+        run: |
+          if [ -n "$MOQQY_RELAY_PUB_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_PUB_SUB_TOKEN"; fi
+          if [ -n "$MOQQY_RELAY_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_SUB_TOKEN"; fi
+          if [ -z "$MOQQY_RELAY_PUB_SUB_TOKEN" ]; then
+            echo "::warning::MOQQY_RELAY_PUB_SUB_TOKEN is not set, so the live relay test is skipped."
+          fi
+          if [ -z "$MOQQY_RELAY_SUB_TOKEN" ]; then
+            echo "::warning::MOQQY_RELAY_SUB_TOKEN is not set, so the refusal test is skipped."
+          fi
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y cmake clang
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: relay
+      - run: cargo test --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }}_ -- --nocapture --test-threads=1

@@ -130,3 +130,17 @@ methods.
   flushed as flow control opens (`Writable`), so the application never has
   to handle a short write. `buffered(stream)` shows how much is waiting, for
   a publisher that wants to drop instead of queue.
+
+## The blocking client (`io`)
+
+`moqqy::io::Client` is the thinnest loop that turns the sans-io pieces into
+a working client: one `std::net::UdpSocket`, one connection, one session.
+The URL picks the transport (`https://` for WebTransport, `moqt://` for raw
+QUIC). `poll(timeout)` sends what is queued, waits for a packet or a timer,
+and returns the next `SessionEvent`; `session()` gives the `Session` and its
+`Endpoint` for calls such as `subscribe`. It exists for examples, tests and
+command-line tools; it is not the only way to run moqqy.
+
+`tests/io.rs` runs it over real UDP on localhost against a publisher on
+another thread, for every backend pair and both transports.
+`tests/relay.rs` and the `Live relay` workflow use it against a live relay.

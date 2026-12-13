@@ -21,6 +21,55 @@ WebTransport on HTTP/3 (`https://`).
   provider; quiche uses its built-in BoringSSL. Certificates and keys are
   passed in once, as `rustls-pki-types` values, and each backend converts them.
 
+## Quick start
+
+The `io` module has a small blocking client on a UDP socket, enough for
+tools and tests. Applications with their own event loop drive
+`quic::Endpoint` and `session::Session` directly.
+
+```rust,no_run
+use moqqy::coding::{Kvps, TrackNamespace};
+use moqqy::io::{Client, ClientOptions};
+use moqqy::session::SessionEvent;
+use std::time::Duration;
+
+let mut client = Client::connect(
+    "https://draft-18.cloudflare.mediaoverquic.com/<token>",
+    ClientOptions::default(),
+    Duration::from_secs(10),
+)?;
+let (session, ep) = client.session();
+session.subscribe(ep, TrackNamespace::from_path("moqqy/clock"), "now", Kvps::new())?;
+while let Some(event) = client.poll(Duration::from_secs(5))? {
+    if let SessionEvent::Object(o) = event {
+        println!("{}", String::from_utf8_lossy(&o.payload));
+    }
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`examples/clock.rs` publishes the time every second and subscribes to it:
+
+```text
+cargo run --example clock -- pub https://draft-18.cloudflare.mediaoverquic.com/<token>
+cargo run --example clock -- sub https://draft-18.cloudflare.mediaoverquic.com/<token>
+```
+
+## Testing
+
+`cargo test` runs everything in memory or on localhost: the wire format,
+both QUIC backends against each other in all four pairings, WebTransport and
+the MoQT session over both raw QUIC and WebTransport.
+
+`tests/relay.rs` publishes and subscribes through a live relay. Cloudflare's
+draft-18 relay is at `https://draft-18.cloudflare.mediaoverquic.com/<token>`,
+with a publish-and-subscribe token and a subscribe-only token per relay. Set
+`MOQQY_RELAY_PUB_SUB_TOKEN` and `MOQQY_RELAY_SUB_TOKEN` and the tests build
+both URLs, publish with the first, subscribe with the second, and check that
+the relay refuses a publish made with the subscribe-only token. The
+`Live relay` workflow reads both from repository secrets of the same names.
+Without them the tests print a note and pass.
+
 ## Features
 
 | Feature  | Default | What it adds |
