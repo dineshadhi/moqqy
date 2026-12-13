@@ -37,6 +37,25 @@ pub struct ClientOptions {
     pub extra_roots: Vec<CertificateDer<'static>>,
     /// Sent as MOQT_IMPLEMENTATION.
     pub implementation: Option<String>,
+    /// Connect to this address instead of resolving the URL's host. The
+    /// host still names the server for TLS.
+    pub remote: Option<SocketAddr>,
+}
+
+/// The host's first IPv4 address, or its first address if it has none.
+/// Many hosts resolve `localhost` and dual-stack names to IPv6 first, where
+/// UDP often goes nowhere; trying addresses in turn would cost a handshake
+/// timeout each, so prefer IPv4.
+fn resolve(host: &str, port: u16) -> Result<SocketAddr, IoError> {
+    let addrs: Vec<SocketAddr> = (host.trim_start_matches('[').trim_end_matches(']'), port)
+        .to_socket_addrs()?
+        .collect();
+    addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(addrs.first())
+        .copied()
+        .ok_or_else(|| IoError::Url(format!("{host} has no address")))
 }
 
 /// A connected MoQT client.
@@ -71,10 +90,10 @@ impl Client {
             .ok_or_else(|| IoError::Url("no host".into()))?
             .to_string();
         let port = url.port().unwrap_or(443);
-        let remote = (host.trim_start_matches('[').trim_end_matches(']'), port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| IoError::Url(format!("{host} has no address")))?;
+        let remote = match options.remote {
+            Some(r) => r,
+            None => resolve(&host, port)?,
+        };
         let local: SocketAddr = if remote.is_ipv4() {
             "0.0.0.0:0"
         } else {

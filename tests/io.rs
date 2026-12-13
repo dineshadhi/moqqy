@@ -113,6 +113,7 @@ fn client_subscribes_over_udp() {
                 backend: Some(cb),
                 extra_roots: vec![pki.ca],
                 implementation: None,
+                remote: None,
             };
             let mut c = Client::connect(&url, options, Duration::from_secs(5)).unwrap();
             let (s, ep) = c.session();
