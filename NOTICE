@@ -1,0 +1,12 @@
+moqqy
+Copyright (c) 2026 The moqqy authors
+
+moqqy is written from the IETF drafts. Where the drafts were unclear, the
+wire format was checked against the following open-source projects, which
+are dual-licensed MIT OR Apache-2.0. No code was copied from them unless a
+file says so at the top, and such files keep their original notice.
+
+* moq-transport (Cloudflare's draft-18 implementation, crate version 0.17.1)
+  https://github.com/cloudflare/moq-rs
+* web-transport-proto (crate version 0.6.4)
+  https://github.com/moq-dev/web-transport
