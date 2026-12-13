@@ -1,0 +1,686 @@
+//! MoQ Transport sessions over raw QUIC and WebTransport, on every backend
+//! pair, in memory.
+
+mod common;
+
+use bytes::Bytes;
+use common::{backend_pairs, pair};
+use moqqy::coding::{setup_option, Kvps, Location, TrackNamespace};
+use moqqy::data::{Datagram, DatagramContent, ObjectStatus, SubgroupHeader};
+use moqqy::message::{publish_done, request_error};
+use moqqy::quic::loopback::Loopback;
+use moqqy::quic::{Backend, Event};
+use moqqy::session::{
+    ReceivedObject, Session, SessionConfig, SessionEvent, Transport, ALPN, H3_ALPN,
+};
+
+#[derive(Debug, Clone, Copy)]
+enum Mode {
+    Quic,
+    WebTransport,
+}
+
+struct Moq {
+    lo: Loopback,
+    c: Session,
+    s: Option<Session>,
+    mode: Mode,
+    cev: Vec<SessionEvent>,
+    sev: Vec<SessionEvent>,
+}
+
+impl Moq {
+    fn new(cb: Backend, sb: Backend, mode: Mode) -> Moq {
+        let mut m = Moq::start(cb, sb, mode, "/room?token=t");
+        m.run(|m| m.c.is_ready() && m.s.as_ref().is_some_and(|s| s.is_ready()));
+        m
+    }
+
+    fn start(cb: Backend, sb: Backend, mode: Mode, path: &str) -> Moq {
+        eprintln!("pair {cb:?}->{sb:?} over {mode:?}");
+        let alpn: &[u8] = match mode {
+            Mode::Quic => ALPN,
+            Mode::WebTransport => H3_ALPN,
+        };
+        let (lo, ch) = pair(cb, sb, &[alpn], &[alpn]);
+        let config = SessionConfig {
+            path: Some(path.into()),
+            authority: Some("localhost".into()),
+            implementation: None,
+        };
+        let transport = match mode {
+            Mode::Quic => Transport::quic(ch),
+            Mode::WebTransport => {
+                let url = url::Url::parse(&format!("https://localhost{path}")).unwrap();
+                Transport::webtransport_client(ch, &url).unwrap()
+            }
+        };
+        Moq {
+            lo,
+            c: Session::client(transport, config),
+            s: None,
+            mode,
+            cev: Vec::new(),
+            sev: Vec::new(),
+        }
+    }
+
+    fn s(&mut self) -> &mut Session {
+        self.s.as_mut().unwrap()
+    }
+
+    fn pump(&mut self) {
+        while let Some((h, e)) = self.lo.a.poll_event() {
+            self.c.handle(&mut self.lo.a, self.lo.now, h, &e);
+        }
+        while let Some((h, e)) = self.lo.b.poll_event() {
+            if matches!(e, Event::Accepted { .. }) {
+                let t = match self.mode {
+                    Mode::Quic => Transport::quic(h),
+                    Mode::WebTransport => Transport::webtransport_server(h),
+                };
+                self.s = Some(Session::server(t));
+            }
+            if let Some(s) = &mut self.s {
+                s.handle(&mut self.lo.b, self.lo.now, h, &e);
+            }
+        }
+        while let Some(e) = self.c.poll_event() {
+            self.cev.push(e);
+        }
+        if let Some(s) = &mut self.s {
+            while let Some(e) = s.poll_event() {
+                if let SessionEvent::Requested { path, .. } = &e {
+                    if path.contains("refuse") {
+                        s.reject(&mut self.lo.b, 404).unwrap();
+                    } else {
+                        s.accept(&mut self.lo.b).unwrap();
+                    }
+                }
+                self.sev.push(e);
+            }
+        }
+    }
+
+    fn run(&mut self, mut done: impl FnMut(&mut Moq) -> bool) {
+        let started = std::time::Instant::now();
+        loop {
+            self.pump();
+            if done(self) {
+                return;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(8),
+                "ran too long: client {:?} server {:?}",
+                self.cev,
+                self.sev
+            );
+            if !self.lo.step() {
+                self.pump();
+                assert!(
+                    done(self),
+                    "went idle: client {:?} server {:?}",
+                    self.cev,
+                    self.sev
+                );
+                return;
+            }
+        }
+    }
+
+    fn client_objects(&self) -> Vec<ReceivedObject> {
+        objects(&self.cev)
+    }
+}
+
+fn objects(evs: &[SessionEvent]) -> Vec<ReceivedObject> {
+    evs.iter()
+        .filter_map(|e| match e {
+            SessionEvent::Object(o) => Some(o.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn each(f: impl Fn(Backend, Backend, Mode)) {
+    for (c, s) in backend_pairs() {
+        for mode in [Mode::Quic, Mode::WebTransport] {
+            f(c, s, mode);
+        }
+    }
+}
+
+fn ns() -> TrackNamespace {
+    TrackNamespace::from_path("moqqy/test")
+}
+
+#[test]
+fn setup_completes() {
+    each(|cb, sb, mode| {
+        let m = Moq::new(cb, sb, mode);
+        let peer = m
+            .sev
+            .iter()
+            .find_map(|e| match e {
+                SessionEvent::Ready { peer_options } => Some(peer_options.clone()),
+                _ => None,
+            })
+            .expect("server Ready");
+        match mode {
+            Mode::Quic => {
+                assert_eq!(
+                    peer.get_bytes(setup_option::PATH).map(|v| v.to_vec()),
+                    Some(b"/room?token=t".to_vec())
+                );
+                assert_eq!(
+                    peer.get_bytes(setup_option::AUTHORITY).map(|v| v.to_vec()),
+                    Some(b"localhost".to_vec())
+                );
+            }
+            Mode::WebTransport => {
+                assert!(peer.get(setup_option::PATH).is_none());
+                assert!(m.sev.iter().any(
+                    |e| matches!(e, SessionEvent::Requested { path, authority } if path == "/room?token=t" && authority == "localhost")
+                ));
+            }
+        }
+        assert!(peer.get(setup_option::MOQT_IMPLEMENTATION).is_some());
+        assert!(m
+            .cev
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Ready { .. })));
+    });
+}
+
+#[test]
+fn subscribe_and_receive_a_group() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid =
+            m.c.subscribe(&mut m.lo.a, ns(), "clock", Kvps::new())
+                .unwrap();
+        assert_eq!(rid, 0, "client request ids start at 0");
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { .. }))
+        });
+        let (srid, name) = m
+            .sev
+            .iter()
+            .find_map(|e| match e {
+                SessionEvent::SubscribeRequested {
+                    request_id,
+                    namespace,
+                    name,
+                    ..
+                } => {
+                    assert_eq!(namespace, &ns());
+                    Some((*request_id, name.clone()))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((srid, name.as_slice()), (0, &b"clock"[..]));
+
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        s.accept_subscribe(&mut lo.b, srid, 7, Some(Location::new(4, 0)), Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeOk { .. }))
+        });
+        assert!(m.cev.iter().any(|e| matches!(
+            e,
+            SessionEvent::SubscribeOk {
+                request_id: 0,
+                track_alias: 7,
+                ..
+            }
+        )));
+
+        // One group: two small objects, one large, then end of group.
+        let big: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        let st = s
+            .open_subgroup(&mut lo.b, &SubgroupHeader::new(7, 5, 0, 10))
+            .unwrap();
+        s.write_object(&mut lo.b, st, 0, &Kvps::new(), b"tick")
+            .unwrap();
+        s.write_object(&mut lo.b, st, 1, &Kvps::new(), b"tock")
+            .unwrap();
+        s.write_object(&mut lo.b, st, 2, &Kvps::new(), &big)
+            .unwrap();
+        s.write_status(&mut lo.b, st, 3, ObjectStatus::EndOfGroup)
+            .unwrap();
+        s.close_subgroup(&mut lo.b, st).unwrap();
+        m.run(|m| m.client_objects().len() == 4);
+
+        let objs = m.client_objects();
+        for (i, o) in objs.iter().enumerate() {
+            assert_eq!(
+                (o.track_alias, o.request_id, o.group_id, o.object_id),
+                (7, Some(0), 5, i as u64)
+            );
+            assert_eq!(o.subgroup_id, Some(0));
+            assert_eq!(o.publisher_priority, Some(10));
+            assert!(!o.datagram);
+        }
+        assert_eq!(&objs[0].payload[..], b"tick");
+        assert_eq!(&objs[1].payload[..], b"tock");
+        assert_eq!(objs[2].payload.len(), big.len());
+        assert_eq!(&objs[2].payload[..], &big[..]);
+        assert_eq!(objs[3].status, Some(ObjectStatus::EndOfGroup));
+
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .publish_done(&mut lo.b, srid, publish_done::TRACK_ENDED, 1, "done")
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishDone { .. }))
+        });
+        assert!(m.cev.iter().any(|e| matches!(e,
+            SessionEvent::PublishDone { request_id: 0, status_code, stream_count: 1, reason }
+                if *status_code == publish_done::TRACK_ENDED && reason == "done")));
+    });
+}
+
+#[test]
+fn datagrams_carry_objects() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        m.c.subscribe(&mut m.lo.a, ns(), "dg", Kvps::new()).unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_subscribe(&mut lo.b, 0, 3, None, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeOk { .. }))
+        });
+        let dg = Datagram {
+            track_alias: 3,
+            group_id: 9,
+            object_id: 0,
+            publisher_priority: None,
+            properties: Kvps::new(),
+            end_of_group: false,
+            content: DatagramContent::Payload(Bytes::from_static(b"over datagram")),
+        };
+        let lo = &mut m.lo;
+        m.s.as_mut().unwrap().send_datagram(&mut lo.b, &dg).unwrap();
+        m.run(|m| !m.client_objects().is_empty());
+        let o = &m.client_objects()[0];
+        assert!(o.datagram);
+        assert_eq!(
+            (o.track_alias, o.request_id, o.group_id, o.subgroup_id),
+            (3, Some(0), 9, None)
+        );
+        assert_eq!(&o.payload[..], b"over datagram");
+    });
+}
+
+#[test]
+fn rejected_subscribe() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        m.c.subscribe(&mut m.lo.a, ns(), "missing", Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .reject_request(&mut lo.b, 0, request_error::DOES_NOT_EXIST, "no such track")
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::RequestError { .. }))
+        });
+        assert!(m.cev.iter().any(|e| matches!(e,
+            SessionEvent::RequestError { request_id: 0, code, reason, .. }
+                if *code == request_error::DOES_NOT_EXIST && reason == "no such track")));
+        // The next request still works and uses the next even id.
+        assert_eq!(
+            m.c.subscribe(&mut m.lo.a, ns(), "other", Kvps::new())
+                .unwrap(),
+            2
+        );
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { request_id: 2, .. }))
+        });
+        assert!(m.c.is_ready());
+    });
+}
+
+#[test]
+fn unsubscribe_reaches_the_publisher() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        m.c.subscribe(&mut m.lo.a, ns(), "t", Kvps::new()).unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_subscribe(&mut lo.b, 0, 1, None, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeOk { .. }))
+        });
+        m.c.unsubscribe(&mut m.lo.a, 0).unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Unsubscribed { request_id: 0 }))
+        });
+        assert_eq!(
+            m.sev
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::Unsubscribed { .. }))
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn publish_namespace_and_withdraw_it() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid =
+            m.c.publish_namespace(&mut m.lo.a, ns(), Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::NamespacePublished { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_request(&mut lo.b, rid, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::RequestOk { .. }))
+        });
+        m.c.publish_namespace_done(&mut m.lo.a, rid).unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::NamespaceDone { .. }))
+        });
+    });
+}
+
+#[test]
+fn server_subscribes_to_the_client() {
+    // A relay subscribes to a publishing client: server-side request ids are odd.
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let lo = &mut m.lo;
+        let rid =
+            m.s.as_mut()
+                .unwrap()
+                .subscribe(&mut lo.b, ns(), "cam", Kvps::new())
+                .unwrap();
+        assert_eq!(rid, 1);
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { request_id: 1, .. }))
+        });
+        m.c.accept_subscribe(&mut m.lo.a, 1, 42, None, Kvps::new())
+            .unwrap();
+        let st =
+            m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(42, 0, 0, 0))
+                .unwrap();
+        m.c.write_object(&mut m.lo.a, st, 0, &Kvps::new(), b"frame")
+            .unwrap();
+        m.c.close_subgroup(&mut m.lo.a, st).unwrap();
+        m.run(|m| !objects(&m.sev).is_empty());
+        let o = &objects(&m.sev)[0];
+        assert_eq!(
+            (o.track_alias, o.request_id, &o.payload[..]),
+            (42, Some(1), &b"frame"[..])
+        );
+    });
+}
+
+#[test]
+fn publish_pushes_a_track() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid =
+            m.c.publish(&mut m.lo.a, ns(), "push", 11, Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishRequested { .. }))
+        });
+        assert!(m.sev.iter().any(|e| matches!(e, SessionEvent::PublishRequested { track_alias: 11, name, .. } if name == b"push")));
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_publish(&mut lo.b, rid, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishOk { .. }))
+        });
+        let st =
+            m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(11, 2, 0, 0))
+                .unwrap();
+        m.c.write_object(&mut m.lo.a, st, 0, &Kvps::new(), b"pushed")
+            .unwrap();
+        m.c.close_subgroup(&mut m.lo.a, st).unwrap();
+        m.run(|m| !objects(&m.sev).is_empty());
+        assert_eq!(objects(&m.sev)[0].request_id, Some(rid));
+    });
+}
+
+#[test]
+fn goaway_and_close() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .go_away(&mut lo.b, b"moqt://elsewhere")
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::GoAway { .. }))
+        });
+        let now = m.lo.now;
+        m.c.close(&mut m.lo.a, now, 0, "bye");
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Closed { .. }))
+        });
+        assert!(m.c.is_closed());
+        assert!(m.s().is_closed());
+    });
+}
+
+#[test]
+fn webtransport_server_can_refuse_the_session() {
+    for (cb, sb) in backend_pairs() {
+        let mut m = Moq::start(cb, sb, Mode::WebTransport, "/refuse");
+        m.run(|m| m.c.is_closed());
+        assert!(m.s().is_closed());
+        assert!(!m
+            .cev
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Ready { .. })));
+    }
+}
+
+/// A raw-QUIC client written by hand, to send what `Session` never would.
+struct Raw {
+    lo: moqqy::quic::loopback::Loopback,
+    ch: moqqy::quic::ConnectionHandle,
+    s: Option<Session>,
+    sev: Vec<SessionEvent>,
+}
+
+impl Raw {
+    fn new(cb: Backend, sb: Backend) -> Raw {
+        let (lo, ch) = pair(cb, sb, &[ALPN], &[ALPN]);
+        let mut r = Raw {
+            lo,
+            ch,
+            s: None,
+            sev: Vec::new(),
+        };
+        r.run(|r| r.s.is_some() && r.lo.a.poll_timeout().is_some());
+        // Our SETUP.
+        let ctl =
+            r.lo.a
+                .open_stream(r.ch, moqqy::quic::Dir::Uni)
+                .unwrap()
+                .unwrap();
+        let mut buf = Vec::new();
+        moqqy::message::Setup::default().encode(&mut buf).unwrap();
+        r.lo.a.write(r.ch, ctl, &buf, false).unwrap();
+        r.run(|r| r.s.as_ref().is_some_and(|s| s.is_ready()));
+        r
+    }
+
+    fn pump(&mut self) {
+        while self.lo.a.poll_event().is_some() {}
+        while let Some((h, e)) = self.lo.b.poll_event() {
+            if matches!(e, Event::Accepted { .. }) {
+                self.s = Some(Session::server(Transport::quic(h)));
+            }
+            if let Some(s) = &mut self.s {
+                s.handle(&mut self.lo.b, self.lo.now, h, &e);
+                while let Some(e) = s.poll_event() {
+                    self.sev.push(e);
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, mut done: impl FnMut(&mut Raw) -> bool) {
+        let started = std::time::Instant::now();
+        loop {
+            self.pump();
+            if done(self) {
+                return;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(8),
+                "ran too long: {:?}",
+                self.sev
+            );
+            if !self.lo.step() {
+                self.pump();
+                assert!(done(self), "went idle: {:?}", self.sev);
+                return;
+            }
+        }
+    }
+
+    fn request(&mut self, msg: moqqy::message::Message) -> moqqy::quic::StreamId {
+        let id = self
+            .lo
+            .a
+            .open_stream(self.ch, moqqy::quic::Dir::Bi)
+            .unwrap()
+            .unwrap();
+        self.lo
+            .a
+            .write(self.ch, id, &msg.to_vec().unwrap(), false)
+            .unwrap();
+        id
+    }
+
+    /// Reads whatever arrived on `id`.
+    fn read(&mut self, id: moqqy::quic::StreamId) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 1024];
+        while let Ok(moqqy::quic::Read::Data(n)) = self.lo.a.read(self.ch, id, &mut buf) {
+            out.extend_from_slice(&buf[..n]);
+        }
+        out
+    }
+}
+
+#[test]
+fn unsupported_requests_get_not_supported() {
+    use moqqy::message::{Fetch, FetchKind, Message};
+    for (cb, sb) in backend_pairs() {
+        let mut r = Raw::new(cb, sb);
+        let id = r.request(Message::Fetch(Fetch {
+            request_id: 0,
+            kind: FetchKind::Standalone {
+                namespace: ns(),
+                name: b"t".to_vec(),
+                start: Location::new(0, 0),
+                end: Location::new(1, 0),
+            },
+            params: Kvps::new(),
+        }));
+        let mut got = Vec::new();
+        r.run(|r| {
+            got.extend(r.read(id));
+            Message::parse(&got).unwrap().is_some()
+        });
+        match Message::parse(&got).unwrap().unwrap().0 {
+            Message::RequestError(e) => assert_eq!(e.error_code, request_error::NOT_SUPPORTED),
+            m => panic!("got {m:?}"),
+        }
+        assert!(r.s.as_ref().unwrap().is_ready(), "the session carries on");
+    }
+}
+
+#[test]
+fn wrong_request_id_parity_closes_the_session() {
+    use moqqy::message::{Message, Subscribe};
+    for (cb, sb) in backend_pairs() {
+        let mut r = Raw::new(cb, sb);
+        // Client request ids are even; 1 belongs to the server.
+        r.request(Message::Subscribe(Subscribe {
+            request_id: 1,
+            namespace: ns(),
+            name: b"t".to_vec(),
+            params: Kvps::new(),
+        }));
+        r.run(|r| r.s.as_ref().unwrap().is_closed());
+        assert!(r
+            .sev
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Closed { reason } if reason.contains("parity"))));
+    }
+}

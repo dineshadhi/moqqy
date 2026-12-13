@@ -236,6 +236,24 @@ impl QuinnEndpoint {
         }
     }
 
+    /// The connection, if `id` can be used in that direction: quinn panics
+    /// on reading a stream it may only send on, and the other way round.
+    fn conn_for(
+        &mut self,
+        h: ConnectionHandle,
+        id: StreamId,
+        sending: bool,
+    ) -> Result<&mut qp::Connection, Error> {
+        let conn = self.conn(h)?;
+        if id.is_uni() {
+            let ours = id.is_client_initiated() == (conn.side() == qp::Side::Client);
+            if ours != sending {
+                return Err(Error::UnknownStream);
+            }
+        }
+        Ok(conn)
+    }
+
     fn conn(&mut self, h: ConnectionHandle) -> Result<&mut qp::Connection, Error> {
         match self.conns.get_mut(&h.0) {
             Some(c) if !c.closed => Ok(&mut c.conn),
@@ -380,7 +398,7 @@ impl EndpointImpl for QuinnEndpoint {
         data: &[u8],
         fin: bool,
     ) -> Result<usize, Error> {
-        let conn = self.conn(h)?;
+        let conn = self.conn_for(h, id, true)?;
         let mut s = conn.send_stream(sid(id));
         let n = if data.is_empty() {
             0
@@ -399,12 +417,12 @@ impl EndpointImpl for QuinnEndpoint {
     }
 
     fn finish(&mut self, h: ConnectionHandle, id: StreamId) -> Result<(), Error> {
-        let conn = self.conn(h)?;
+        let conn = self.conn_for(h, id, true)?;
         finish(&mut conn.send_stream(sid(id)))
     }
 
     fn read(&mut self, h: ConnectionHandle, id: StreamId, buf: &mut [u8]) -> Result<Read, Error> {
-        let conn = self.conn(h)?;
+        let conn = self.conn_for(h, id, false)?;
         let mut rs = conn.recv_stream(sid(id));
         let mut chunks = rs.read(true).map_err(|_| Error::UnknownStream)?;
         let r = match chunks.next(buf.len()) {
@@ -423,7 +441,7 @@ impl EndpointImpl for QuinnEndpoint {
 
     fn reset(&mut self, h: ConnectionHandle, id: StreamId, code: u64) -> Result<(), Error> {
         let code = varint(code)?;
-        self.conn(h)?
+        self.conn_for(h, id, true)?
             .send_stream(sid(id))
             .reset(code)
             .map_err(|_| Error::UnknownStream)
@@ -431,7 +449,7 @@ impl EndpointImpl for QuinnEndpoint {
 
     fn stop(&mut self, h: ConnectionHandle, id: StreamId, code: u64) -> Result<(), Error> {
         let code = varint(code)?;
-        self.conn(h)?
+        self.conn_for(h, id, false)?
             .recv_stream(sid(id))
             .stop(code)
             .map_err(|_| Error::UnknownStream)
