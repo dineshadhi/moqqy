@@ -21,4 +21,7 @@ jobs:
           echo "accounts the token sees: $(api '/accounts?per_page=50') $(jq -c '{n: (.result|length), has_secret_account: ([.result[]?.id] | index(env.A) != null)}' /tmp/r.json)"
           echo "the secret is a zone id instead?: $(api "/zones/$A") $(jq -c '{success, zone: .result.name}' /tmp/r.json)"
           echo "zones the token sees: $(api '/zones?per_page=50') $(jq -c '{names: [.result[]?.name], accounts_match: ([.result[]?.account.id] | map(. == env.A))}' /tmp/r.json)"
+          id=$(curl -s -H "Authorization: Bearer $T" https://api.cloudflare.com/client/v4/user/tokens/verify | jq -r .result.id)
+          echo "token's own policies: $(api /user/tokens/$id) $(jq -c '{success, errors: [.errors[]?.code], policies: [.result.policies[]? | {effect, perms: [.permission_groups[].name], res: (.resources|keys|map(sub("[0-9a-f]{32}";"ID")))}]}' /tmp/r.json)"
+          echo "existing primrose-website settings read: $(api /accounts/$A/workers/scripts/primrose-website/settings) $(jq -c '{success}' /tmp/r.json)"
           echo "list workers in account: $(api /accounts/$A/workers/scripts) $(jq -c '{success, n: (.result|length), names: [.result[]?.id], errors: [.errors[]? | {code, message}]}' /tmp/r.json)"
