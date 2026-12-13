@@ -1,8 +1,10 @@
 name: Live relay
 
 # Publishes and subscribes through a real MoQT draft-18 relay (Cloudflare's)
-# on every backend pair, over WebTransport and raw QUIC. The relay URL, with
-# its token, comes from the MOQQY_RELAY_URL repository secret.
+# on every backend pair, over WebTransport and raw QUIC, and checks that the
+# relay refuses a publish made with the subscribe-only token. The relay URLs
+# are built from two repository secrets: MOQQY_RELAY_PUB_SUB_TOKEN and
+# MOQQY_RELAY_SUB_TOKEN. The tests never print a URL past its host.
 
 on:
   push:
@@ -17,16 +19,22 @@ jobs:
   relay:
     runs-on: ubuntu-latest
     env:
-      MOQQY_RELAY_URL: ${{ secrets.MOQQY_RELAY_URL }}
+      MOQQY_RELAY_PUB_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_PUB_SUB_TOKEN }}
+      MOQQY_RELAY_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_SUB_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
-        transport: [relay_over_webtransport, relay_over_raw_quic]
+        transport: [webtransport, raw_quic]
     steps:
-      - name: Check the relay secret
+      - name: Check the relay secrets
         run: |
-          if [ -z "$MOQQY_RELAY_URL" ]; then
-            echo "::warning::MOQQY_RELAY_URL is not set, so the live relay test is skipped."
+          if [ -n "$MOQQY_RELAY_PUB_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_PUB_SUB_TOKEN"; fi
+          if [ -n "$MOQQY_RELAY_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_SUB_TOKEN"; fi
+          if [ -z "$MOQQY_RELAY_PUB_SUB_TOKEN" ]; then
+            echo "::warning::MOQQY_RELAY_PUB_SUB_TOKEN is not set, so the live relay test is skipped."
+          fi
+          if [ -z "$MOQQY_RELAY_SUB_TOKEN" ]; then
+            echo "::warning::MOQQY_RELAY_SUB_TOKEN is not set, so the refusal test is skipped."
           fi
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,6 +42,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: relay
-      - run: cargo test --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }} -- --nocapture --test-threads=1
-        env:
-          RUST_LOG: moqqy=debug
+      - run: cargo test --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }}_ -- --nocapture --test-threads=1

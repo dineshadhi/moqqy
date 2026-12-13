@@ -61,10 +61,14 @@ cargo run --example clock -- sub https://draft-18.cloudflare.mediaoverquic.com/<
 both QUIC backends against each other in all four pairings, WebTransport and
 the MoQT session over both raw QUIC and WebTransport.
 
-`tests/relay.rs` publishes and subscribes through a live relay when
-`MOQQY_RELAY_URL` is set (for example to a Cloudflare draft-18 relay URL
-with its token). The `Live relay` workflow runs it from the repository
-secret of the same name.
+`tests/relay.rs` publishes and subscribes through a live relay. Cloudflare's
+draft-18 relay is at `https://draft-18.cloudflare.mediaoverquic.com/<token>`,
+with a publish-and-subscribe token and a subscribe-only token per relay. Set
+`MOQQY_RELAY_PUB_SUB_TOKEN` and `MOQQY_RELAY_SUB_TOKEN` and the tests build
+both URLs, publish with the first, subscribe with the second, and check that
+the relay refuses a publish made with the subscribe-only token. The
+`Live relay` workflow reads both from repository secrets of the same names.
+Without them the tests print a note and pass.
 
 ## Features
 

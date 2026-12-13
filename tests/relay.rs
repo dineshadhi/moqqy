@@ -1,30 +1,81 @@
 //! End to end through a live MoQT draft-18 relay, such as Cloudflare's.
 //!
-//! Set `MOQQY_RELAY_URL` to the relay's WebTransport URL, for example
-//! `https://draft-18.cloudflare.mediaoverquic.com/<token>`. Without it these
-//! tests print a note and pass, so `cargo test` works offline. CI sets it
-//! from a repository secret.
+//! Cloudflare's relay takes a connection token in the URL path:
+//! `https://draft-18.cloudflare.mediaoverquic.com/<token>`. Each relay has a
+//! publish-and-subscribe token and a subscribe-only token. Set
+//! `MOQQY_RELAY_PUB_SUB_TOKEN` and `MOQQY_RELAY_SUB_TOKEN` (and optionally
+//! `MOQQY_RELAY_BASE` for another relay) and these tests build both URLs.
+//! `MOQQY_RELAY_URL` still works for a relay with one URL for both roles.
+//! With none of them set the tests print a note and pass, so `cargo test`
+//! works offline. CI sets the tokens from repository secrets.
 //!
-//! Each test connects a publisher and a subscriber through the relay, on
-//! every backend pair, and checks that objects published on one arrive on
-//! the other.
+//! The tests never print a URL past its host, so tokens stay out of logs.
+//!
+//! Each pub/sub test connects a publisher (pub/sub token) and a subscriber
+//! (subscribe-only token) through the relay, on every backend pair, and
+//! checks that objects published on one arrive on the other. The refusal
+//! tests check that the relay turns down a publish made with the
+//! subscribe-only token.
 
 use moqqy::coding::{Kvps, TrackNamespace};
 use moqqy::data::SubgroupHeader;
-use moqqy::io::{Client, ClientOptions};
+use moqqy::io::{Client, ClientOptions, IoError};
 use moqqy::message::{ParamsExt, SubscriptionFilter};
 use moqqy::quic::{Backend, StreamId};
 use moqqy::session::SessionEvent;
 use std::time::{Duration, Instant};
 
-fn relay_url() -> Option<String> {
-    let url = std::env::var("MOQQY_RELAY_URL")
+const DEFAULT_BASE: &str = "https://draft-18.cloudflare.mediaoverquic.com";
+
+/// The URLs the tests use: one for publishing, one for subscribing.
+struct Relay {
+    publish: String,
+    subscribe: String,
+    /// True when the subscribe URL carries a subscribe-only token.
+    subscribe_only: bool,
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name)
         .ok()
-        .filter(|u| !u.is_empty());
-    if url.is_none() {
-        eprintln!("MOQQY_RELAY_URL is not set; skipping the live relay test");
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn relay(raw_quic: bool) -> Option<Relay> {
+    let base = env("MOQQY_RELAY_BASE").unwrap_or_else(|| DEFAULT_BASE.to_string());
+    let base = base.trim_end_matches('/');
+    let relay = match (
+        env("MOQQY_RELAY_PUB_SUB_TOKEN"),
+        env("MOQQY_RELAY_SUB_TOKEN"),
+    ) {
+        (Some(ps), sub) => Some(Relay {
+            publish: format!("{base}/{ps}"),
+            subscribe_only: sub.is_some(),
+            subscribe: format!("{base}/{}", sub.unwrap_or(ps)),
+        }),
+        (None, _) => env("MOQQY_RELAY_URL").map(|u| Relay {
+            publish: u.clone(),
+            subscribe: u,
+            subscribe_only: false,
+        }),
+    };
+    let Some(mut relay) = relay else {
+        eprintln!(
+            "MOQQY_RELAY_PUB_SUB_TOKEN (or MOQQY_RELAY_URL) is not set; skipping the live relay test"
+        );
+        return None;
+    };
+    if raw_quic {
+        relay.publish = relay.publish.replacen("https://", "moqt://", 1);
+        relay.subscribe = relay.subscribe.replacen("https://", "moqt://", 1);
     }
-    url
+    Some(relay)
+}
+
+/// The scheme and host of a URL, without the token in its path.
+fn host_of(url: &str) -> String {
+    url.split('/').take(3).collect::<Vec<_>>().join("/")
 }
 
 fn connect(url: &str, backend: Backend, role: &str) -> Client {
@@ -38,15 +89,15 @@ fn connect(url: &str, backend: Backend, role: &str) -> Client {
 }
 
 /// Publishes through the relay with `pb` and subscribes with `sb`.
-fn pub_sub(url: &str, pb: Backend, sb: Backend) {
+fn pub_sub(relay: &Relay, pb: Backend, sb: Backend) {
     eprintln!(
         "publisher {} subscriber {} via {}",
         pb.name(),
         sb.name(),
-        url.split('/').take(3).collect::<Vec<_>>().join("/")
+        host_of(&relay.publish)
     );
     let ns = TrackNamespace::from_path(&format!("moqqy-e2e/{:016x}", rand::random::<u64>()));
-    let mut p = connect(url, pb, "pub");
+    let mut p = connect(&relay.publish, pb, "pub");
     let (s, ep) = p.session();
     s.publish_namespace(ep, ns.clone(), Kvps::new()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -64,7 +115,7 @@ fn pub_sub(url: &str, pb: Backend, sb: Backend) {
         }
     }
 
-    let mut c = connect(url, sb, "sub");
+    let mut c = connect(&relay.subscribe, sb, "sub");
     let (s, ep) = c.session();
     let mut params = Kvps::new();
     params.set_subscription_filter(SubscriptionFilter::NextGroupStart);
@@ -161,19 +212,93 @@ fn pairs() -> Vec<(Backend, Backend)> {
     v
 }
 
-#[test]
-fn relay_over_webtransport() {
-    let Some(url) = relay_url() else { return };
+/// Tries to publish a namespace with the subscribe-only token and checks
+/// that the relay turns it down, by refusing the request, closing the
+/// session or refusing the connection.
+fn subscribe_token_cannot_publish(relay: &Relay, backend: Backend) {
+    eprintln!(
+        "publish with the subscribe-only token on {} via {}",
+        backend.name(),
+        host_of(&relay.subscribe)
+    );
+    let options = ClientOptions {
+        backend: Some(backend),
+        implementation: Some("moqqy-e2e-sub-only".into()),
+        ..Default::default()
+    };
+    let mut c = match Client::connect(&relay.subscribe, options, Duration::from_secs(15)) {
+        Ok(c) => c,
+        Err(e) => panic!("the subscribe-only token could not connect: {e}"),
+    };
+    let ns = TrackNamespace::from_path(&format!("moqqy-e2e/{:016x}", rand::random::<u64>()));
+    let (s, ep) = c.session();
+    s.publish_namespace(ep, ns, Kvps::new()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the relay neither accepted nor refused PUBLISH_NAMESPACE"
+        );
+        match c.poll(Duration::from_millis(100)) {
+            Ok(Some(SessionEvent::RequestOk { .. })) => {
+                panic!("the relay accepted a publish with the subscribe-only token")
+            }
+            Ok(Some(SessionEvent::RequestError { code, reason, .. })) => {
+                eprintln!("refused as expected: {code:#x} {reason}");
+                break;
+            }
+            Ok(Some(SessionEvent::Closed { reason })) => {
+                eprintln!("session closed as expected: {reason}");
+                return;
+            }
+            Ok(_) => {}
+            Err(IoError::Closed(reason)) => {
+                eprintln!("connection closed as expected: {reason}");
+                return;
+            }
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+    let _ = c.close(0, "done");
+}
+
+fn pub_sub_all(raw_quic: bool) {
+    let Some(relay) = relay(raw_quic) else { return };
+    if !relay.subscribe_only {
+        eprintln!("no subscribe-only token; the subscriber uses the pub/sub URL");
+    }
     for (pb, sb) in pairs() {
-        pub_sub(&url, pb, sb);
+        pub_sub(&relay, pb, sb);
+    }
+}
+
+fn refusal_all(raw_quic: bool) {
+    let Some(relay) = relay(raw_quic) else { return };
+    if !relay.subscribe_only {
+        eprintln!("MOQQY_RELAY_SUB_TOKEN is not set; skipping the refusal test");
+        return;
+    }
+    for backend in Backend::all() {
+        subscribe_token_cannot_publish(&relay, backend);
     }
 }
 
 #[test]
-fn relay_over_raw_quic() {
-    let Some(url) = relay_url() else { return };
-    let url = url.replacen("https://", "moqt://", 1);
-    for (pb, sb) in pairs() {
-        pub_sub(&url, pb, sb);
-    }
+fn webtransport_pub_sub() {
+    pub_sub_all(false);
+}
+
+#[test]
+fn raw_quic_pub_sub() {
+    pub_sub_all(true);
+}
+
+#[test]
+fn webtransport_subscribe_token_cannot_publish() {
+    refusal_all(false);
+}
+
+#[test]
+fn raw_quic_subscribe_token_cannot_publish() {
+    refusal_all(true);
 }
