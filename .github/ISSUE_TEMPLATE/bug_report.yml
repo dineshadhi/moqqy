@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in moqqy does not work as expected.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: moqqy version or commit
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      options: [quinn, quiche, both, browser client (web/)]
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      options: [WebTransport (https://), raw QUIC (moqt://), not sure]
+  - type: input
+    id: peer
+    attributes:
+      label: Relay or peer
+      description: For example Cloudflare's draft-18 relay, or another implementation and its version. Leave tokens out.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or a reproduction
+      description: Run with RUST_LOG=moqqy=debug if you can. Remove tokens and other secrets first.
+      render: text
