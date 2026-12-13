@@ -1,0 +1,24 @@
+name: Cloudflare token check (temporary)
+on:
+  push:
+    branches: [cf-diag]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check what the token can reach (prints only status codes, no IDs)
+        env:
+          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          api() { curl -s -o /tmp/r.json -w '%{http_code}' -H "Authorization: Bearer $T" "https://api.cloudflare.com/client/v4$1"; }
+          echo "account id length: ${#A} (32 expected), hex only: $([[ "$A" =~ ^[0-9a-f]{32}$ ]] && echo yes || echo no)"
+          echo "token length: ${#T}"
+          echo "user token verify: $(api /user/tokens/verify) $(jq -c '{success, status: .result.status, errors: [.errors[]?.code]}' /tmp/r.json)"
+          echo "account token verify: $(api /accounts/$A/tokens/verify) $(jq -c '{success, status: .result.status, errors: [.errors[]?.code]}' /tmp/r.json)"
+          echo "accounts the token sees: $(api '/accounts?per_page=50') $(jq -c '{n: (.result|length), has_secret_account: ([.result[]?.id] | index(env.A) != null)}' /tmp/r.json)"
+          echo "the secret is a zone id instead?: $(api "/zones/$A") $(jq -c '{success, zone: .result.name}' /tmp/r.json)"
+          echo "zones the token sees: $(api '/zones?per_page=50') $(jq -c '{names: [.result[]?.name], accounts_match: ([.result[]?.account.id] | map(. == env.A))}' /tmp/r.json)"
+          echo "list workers in account: $(api /accounts/$A/workers/scripts) $(jq -c '{success, n: (.result|length), names: [.result[]?.id], errors: [.errors[]? | {code, message}]}' /tmp/r.json)"
