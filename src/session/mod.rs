@@ -1,0 +1,1496 @@
+//! The MoQ Transport session (draft-18), sans-io.
+//!
+//! A [`Session`] runs over a [`Transport`]: raw QUIC or WebTransport. Feed
+//! it the QUIC events for its connection with [`Session::handle`], read
+//! [`Session::poll_event`], and call its methods to subscribe, publish and
+//! send objects. Writes are buffered inside the session and flushed as flow
+//! control allows, so the application never sees a partial write.
+//!
+//! What it does:
+//!
+//! * SETUP on each side's unidirectional control stream; GOAWAY.
+//! * Requests on their own bidirectional streams: SUBSCRIBE, PUBLISH,
+//!   PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE and TRACK_STATUS, with their
+//!   answers (SUBSCRIBE_OK, PUBLISH_OK, REQUEST_OK, REQUEST_ERROR) and
+//!   follow-ups (PUBLISH_DONE, UNSUBSCRIBE, PUBLISH_NAMESPACE_DONE).
+//!   Requests the session does not serve get REQUEST_ERROR NOT_SUPPORTED.
+//! * Objects on subgroup streams and in datagrams, both ways.
+
+mod transport;
+
+pub use transport::{Transport, TransportError, TransportEvent, ALPN, H3_ALPN, PROTOCOL};
+
+use crate::coding::{
+    setup_option, Decode, DecodeError, EncodeError, Kvps, Location, Reason, TrackNamespace,
+};
+use crate::data::{
+    DataEvent, DataStreamDecoder, Datagram, DatagramContent, ObjectHeader, ObjectStatus,
+    SubgroupEncoder, SubgroupHeader, SubgroupId,
+};
+use crate::message::{
+    self, request_error, GoAway, Message, ParamsExt, Publish, PublishDone, PublishNamespace,
+    PublishOk, RequestError, RequestOk, Setup, Subscribe, SubscribeNamespace, SubscribeOk,
+    TrackStatus,
+};
+use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
+use bytes::Bytes;
+use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
+
+/// MoQT session termination codes (draft-18, section 3.4).
+pub mod close_code {
+    pub const NO_ERROR: u64 = 0x0;
+    pub const INTERNAL_ERROR: u64 = 0x1;
+    pub const UNAUTHORIZED: u64 = 0x2;
+    pub const PROTOCOL_VIOLATION: u64 = 0x3;
+    pub const GOAWAY_TIMEOUT: u64 = 0x10;
+}
+
+/// The largest object this session will assemble in memory.
+pub const MAX_OBJECT: usize = 16 * 1024 * 1024;
+/// The largest control message buffered on one stream.
+const MAX_CONTROL: usize = 64 * 1024;
+
+/// How a client session introduces itself.
+#[derive(Debug, Clone, Default)]
+pub struct SessionConfig {
+    /// Over raw QUIC: the PATH setup option (path and query). Ignored over
+    /// WebTransport, where the CONNECT carries the path.
+    pub path: Option<String>,
+    /// Over raw QUIC: the AUTHORITY setup option.
+    pub authority: Option<String>,
+    /// Sent as MOQT_IMPLEMENTATION.
+    pub implementation: Option<String>,
+}
+
+/// An object that arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedObject {
+    pub track_alias: u64,
+    /// The subscription (or PUBLISH) the alias belongs to, if known.
+    pub request_id: Option<u64>,
+    pub group_id: u64,
+    /// `None` for datagrams.
+    pub subgroup_id: Option<u64>,
+    pub object_id: u64,
+    pub publisher_priority: Option<u8>,
+    pub properties: Kvps,
+    pub payload: Bytes,
+    /// Set for objects that carry a status instead of a payload.
+    pub status: Option<ObjectStatus>,
+    pub datagram: bool,
+}
+
+/// Things that happened on the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// Server over WebTransport: a client asked for a session at `path`
+    /// (path and query). Answer with [`Session::accept`] or
+    /// [`Session::reject`]. Over raw QUIC the path is in the client's SETUP
+    /// instead, in [`SessionEvent::Ready`]'s options.
+    Requested {
+        authority: String,
+        path: String,
+    },
+    /// Both SETUPs are exchanged; requests can be sent.
+    Ready {
+        peer_options: Kvps,
+    },
+
+    /// The peer wants a track we publish. Answer with
+    /// [`Session::accept_subscribe`] or [`Session::reject_request`].
+    SubscribeRequested {
+        request_id: u64,
+        namespace: TrackNamespace,
+        name: Vec<u8>,
+        params: Kvps,
+    },
+    /// The peer announced a namespace. Answer with [`Session::accept_request`]
+    /// or [`Session::reject_request`].
+    NamespacePublished {
+        request_id: u64,
+        namespace: TrackNamespace,
+        params: Kvps,
+    },
+    /// The peer wants to push a track to us. Answer with
+    /// [`Session::accept_publish`] or [`Session::reject_request`].
+    PublishRequested {
+        request_id: u64,
+        namespace: TrackNamespace,
+        name: Vec<u8>,
+        track_alias: u64,
+        params: Kvps,
+    },
+    /// The peer wants to hear about namespaces under `prefix`.
+    NamespaceSubscribeRequested {
+        request_id: u64,
+        prefix: TrackNamespace,
+        params: Kvps,
+    },
+    /// The peer asked for a track's status.
+    TrackStatusRequested {
+        request_id: u64,
+        namespace: TrackNamespace,
+        name: Vec<u8>,
+        params: Kvps,
+    },
+    /// The peer cancelled a subscription we serve.
+    Unsubscribed {
+        request_id: u64,
+    },
+    /// The peer withdrew a namespace it had published.
+    NamespaceDone {
+        request_id: u64,
+    },
+
+    SubscribeOk {
+        request_id: u64,
+        track_alias: u64,
+        params: Kvps,
+        track_properties: Kvps,
+    },
+    PublishOk {
+        request_id: u64,
+        params: Kvps,
+    },
+    /// REQUEST_OK for a PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE or TRACK_STATUS.
+    RequestOk {
+        request_id: u64,
+        params: Kvps,
+        track_properties: Kvps,
+    },
+    RequestError {
+        request_id: u64,
+        code: u64,
+        retry_interval: u64,
+        reason: String,
+    },
+    /// The publisher finished a subscription.
+    PublishDone {
+        request_id: u64,
+        status_code: u64,
+        stream_count: u64,
+        reason: String,
+    },
+    /// A request's stream ended or was reset with no answer to report.
+    RequestClosed {
+        request_id: u64,
+    },
+
+    Object(ReceivedObject),
+    /// The peer asked us to move to `uri` (empty means reconnect to the same).
+    GoAway {
+        uri: Vec<u8>,
+    },
+    /// The session is over.
+    Closed {
+        reason: String,
+    },
+}
+
+/// A session call failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SessionError {
+    #[error("the session is not ready")]
+    NotReady,
+    #[error("no such request {0}")]
+    UnknownRequest(u64),
+    #[error("no such stream")]
+    UnknownStream,
+    #[error("the peer allows no more streams now; wait for StreamsAvailable")]
+    StreamLimit,
+    #[error("cannot encode: {0}")]
+    Encode(#[from] EncodeError),
+    #[error("transport: {0}")]
+    Transport(#[from] TransportError),
+    #[error("the session is closed")]
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Client,
+    Server,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Connecting,
+    /// Our SETUP is sent (client) or not yet (server); waiting for theirs.
+    SetupSent,
+    Ready,
+    Closed,
+}
+
+/// What a request stream is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReqKind {
+    // We sent the request.
+    Subscribe,
+    Publish,
+    PublishNamespace,
+    SubscribeNamespace,
+    TrackStatus,
+    // The peer sent the request.
+    Subscribed,
+    PublishReceived,
+    NamespacePublished,
+    NamespaceSubscribed,
+    TrackStatusAsked,
+    /// Not known yet: waiting for the first message.
+    Unknown,
+}
+
+#[derive(Debug)]
+struct ReqStream {
+    request_id: Option<u64>,
+    kind: ReqKind,
+    inbuf: Vec<u8>,
+    /// We have answered (incoming) or been answered (outgoing).
+    answered: bool,
+    /// Its final message was seen; the stream ending says nothing more.
+    done: bool,
+}
+
+#[derive(Debug, Default)]
+struct OutBuf {
+    data: VecDeque<u8>,
+    fin: bool,
+}
+
+#[derive(Debug)]
+struct InData {
+    dec: DataStreamDecoder,
+    header: Option<SubgroupHeader>,
+    subgroup_id: Option<u64>,
+    current: Option<(ObjectHeader, Vec<u8>)>,
+}
+
+/// A MoQ Transport session on one connection.
+#[derive(Debug)]
+pub struct Session {
+    transport: Transport,
+    role: Role,
+    state: State,
+    config: SessionConfig,
+    next_request_id: u64,
+    control_out: Option<StreamId>,
+    control_in: Option<StreamId>,
+    /// Peer uni streams whose first varint has not arrived.
+    pending_uni: HashMap<StreamId, Vec<u8>>,
+    control_buf: Vec<u8>,
+    out: HashMap<StreamId, OutBuf>,
+    requests: HashMap<StreamId, ReqStream>,
+    by_request: HashMap<u64, StreamId>,
+    /// Track alias to the request it arrived under.
+    aliases: HashMap<u64, u64>,
+    data_in: HashMap<StreamId, InData>,
+    subgroups_out: HashMap<StreamId, SubgroupEncoder>,
+    events: VecDeque<SessionEvent>,
+    /// Objects whose alias is not known yet, held while a SUBSCRIBE of ours
+    /// waits for its answer (the data can overtake SUBSCRIBE_OK).
+    held: Vec<ReceivedObject>,
+    held_bytes: usize,
+}
+
+impl Session {
+    /// A client session. It sends SETUP once the transport is ready.
+    pub fn client(transport: Transport, config: SessionConfig) -> Session {
+        Session::new(transport, Role::Client, config)
+    }
+
+    /// A server session. It answers the client's SETUP with its own.
+    pub fn server(transport: Transport) -> Session {
+        Session::new(transport, Role::Server, SessionConfig::default())
+    }
+
+    fn new(transport: Transport, role: Role, config: SessionConfig) -> Session {
+        Session {
+            transport,
+            role,
+            state: State::Connecting,
+            config,
+            next_request_id: if role == Role::Client { 0 } else { 1 },
+            control_out: None,
+            control_in: None,
+            pending_uni: HashMap::new(),
+            control_buf: Vec::new(),
+            out: HashMap::new(),
+            requests: HashMap::new(),
+            by_request: HashMap::new(),
+            aliases: HashMap::new(),
+            data_in: HashMap::new(),
+            subgroups_out: HashMap::new(),
+            events: VecDeque::new(),
+            held: Vec::new(),
+            held_bytes: 0,
+        }
+    }
+
+    pub fn connection(&self) -> ConnectionHandle {
+        self.transport.connection()
+    }
+
+    pub fn transport(&self) -> &Transport {
+        &self.transport
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.state == State::Ready
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state == State::Closed
+    }
+
+    pub fn poll_event(&mut self) -> Option<SessionEvent> {
+        self.events.pop_front()
+    }
+
+    // ---------------------------------------------------------------
+    // Input
+    // ---------------------------------------------------------------
+
+    /// Handles one QUIC event. Events for other connections are ignored.
+    pub fn handle(
+        &mut self,
+        ep: &mut Endpoint,
+        now: Instant,
+        conn: ConnectionHandle,
+        event: &Event,
+    ) {
+        if conn != self.connection() || self.state == State::Closed {
+            return;
+        }
+        let mut tev = Vec::new();
+        self.transport.handle(ep, now, conn, event, &mut tev);
+        for e in tev {
+            if let Err(reason) = self.on_transport(ep, e) {
+                self.fail(ep, now, close_code::PROTOCOL_VIOLATION, &reason);
+                return;
+            }
+        }
+    }
+
+    fn fail(&mut self, ep: &mut Endpoint, now: Instant, code: u64, reason: &str) {
+        tracing::debug!(code, reason, "closing MoQT session");
+        self.transport.close(ep, now, code, reason);
+        self.closed(reason.to_string());
+    }
+
+    fn closed(&mut self, reason: String) {
+        if self.state != State::Closed {
+            self.state = State::Closed;
+            self.events.push_back(SessionEvent::Closed { reason });
+        }
+    }
+
+    fn on_transport(&mut self, ep: &mut Endpoint, e: TransportEvent) -> Result<(), String> {
+        match e {
+            TransportEvent::Requested(req) => {
+                self.events.push_back(SessionEvent::Requested {
+                    path: req.path,
+                    authority: req.authority,
+                });
+            }
+            TransportEvent::Ready => self.on_ready(ep).map_err(|e| e.to_string())?,
+            TransportEvent::StreamOpened(id) => {
+                if id.is_uni() {
+                    self.pending_uni.insert(id, Vec::new());
+                } else {
+                    self.requests.insert(
+                        id,
+                        ReqStream {
+                            request_id: None,
+                            kind: ReqKind::Unknown,
+                            inbuf: Vec::new(),
+                            answered: false,
+                            done: false,
+                        },
+                    );
+                }
+                self.on_readable(ep, id)?;
+            }
+            TransportEvent::Readable(id) => self.on_readable(ep, id)?,
+            TransportEvent::Writable(id) => self.flush(ep, id),
+            TransportEvent::StreamStopped { id, .. } => {
+                self.out.remove(&id);
+                self.subgroups_out.remove(&id);
+                if Some(id) == self.control_out {
+                    return Err("peer stopped our control stream".into());
+                }
+            }
+            TransportEvent::StreamsAvailable(_) => {}
+            TransportEvent::DatagramReceived => {
+                while let Some(d) = self.transport.recv_datagram(ep) {
+                    let dg = Datagram::decode(&d).map_err(|e| format!("bad datagram: {e}"))?;
+                    let (payload, status) = match dg.content {
+                        DatagramContent::Payload(p) => (p, None),
+                        DatagramContent::Status(s) => (Bytes::new(), Some(s)),
+                    };
+                    self.emit_object(ReceivedObject {
+                        track_alias: dg.track_alias,
+                        request_id: None,
+                        group_id: dg.group_id,
+                        subgroup_id: None,
+                        object_id: dg.object_id,
+                        publisher_priority: dg.publisher_priority,
+                        properties: dg.properties,
+                        payload,
+                        status,
+                        datagram: true,
+                    });
+                }
+            }
+            TransportEvent::Closed(reason) => self.closed(reason),
+        }
+        Ok(())
+    }
+
+    /// Server over WebTransport: accepts the session that
+    /// [`SessionEvent::Requested`] asked for, agreeing on `moqt-18`.
+    pub fn accept(&mut self, ep: &mut Endpoint) -> Result<(), SessionError> {
+        self.transport.accept(ep)?;
+        Ok(())
+    }
+
+    /// Server over WebTransport: refuses the session that
+    /// [`SessionEvent::Requested`] asked for with an HTTP status.
+    pub fn reject(&mut self, ep: &mut Endpoint, status: u16) -> Result<(), SessionError> {
+        self.transport.reject(ep, status)?;
+        self.closed(format!("rejected with {status}"));
+        Ok(())
+    }
+
+    fn on_ready(&mut self, ep: &mut Endpoint) -> Result<(), SessionError> {
+        if self.state != State::Connecting {
+            return Ok(());
+        }
+        self.state = State::SetupSent;
+        if self.role == Role::Client {
+            self.send_setup(ep)?;
+        }
+        Ok(())
+    }
+
+    fn send_setup(&mut self, ep: &mut Endpoint) -> Result<(), SessionError> {
+        let id = self
+            .transport
+            .open_stream(ep, Dir::Uni)?
+            .ok_or(SessionError::StreamLimit)?;
+        self.control_out = Some(id);
+        let mut setup = Setup::default();
+        if self.role == Role::Client && !self.transport.is_webtransport() {
+            if let Some(p) = &self.config.path {
+                setup
+                    .options
+                    .set_bytes(setup_option::PATH, p.as_bytes().to_vec());
+            }
+            if let Some(a) = &self.config.authority {
+                setup
+                    .options
+                    .set_bytes(setup_option::AUTHORITY, a.as_bytes().to_vec());
+            }
+        }
+        let imp = self
+            .config
+            .implementation
+            .clone()
+            .unwrap_or_else(|| format!("moqqy/{}", env!("CARGO_PKG_VERSION")));
+        setup
+            .options
+            .set_bytes(setup_option::MOQT_IMPLEMENTATION, imp.into_bytes());
+        let mut buf = Vec::new();
+        setup.encode(&mut buf)?;
+        self.send(ep, id, &buf, false);
+        Ok(())
+    }
+
+    fn on_readable(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
+        if self.pending_uni.contains_key(&id) {
+            return self.classify_uni(ep, id);
+        }
+        if Some(id) == self.control_in {
+            return self.read_control(ep, id);
+        }
+        if self.data_in.contains_key(&id) {
+            return self.read_data(ep, id);
+        }
+        if self.requests.contains_key(&id) {
+            return self.read_request(ep, id);
+        }
+        Ok(())
+    }
+
+    /// Reads everything available into `buf`; returns true at FIN, and an
+    /// error if the stream was reset.
+    fn read_all(
+        &mut self,
+        ep: &mut Endpoint,
+        id: StreamId,
+        buf: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<bool, TransportError> {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if buf.len() > limit {
+                return Err(TransportError::Other("too much buffered".into()));
+            }
+            match self.transport.read(ep, id, &mut chunk)? {
+                Read::Data(n) => buf.extend_from_slice(&chunk[..n]),
+                Read::Fin => return Ok(true),
+                Read::Blocked => return Ok(false),
+            }
+        }
+    }
+
+    fn classify_uni(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
+        let mut buf = self.pending_uni.remove(&id).unwrap_or_default();
+        // Read only a little: the first varint decides what the stream is.
+        let mut chunk = [0u8; 16];
+        let ty = loop {
+            match u64::decode(&mut &buf[..]) {
+                Ok(t) => break t,
+                Err(DecodeError::Short) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            match self.transport.read(ep, id, &mut chunk) {
+                Ok(Read::Data(n)) => buf.extend_from_slice(&chunk[..n]),
+                Ok(Read::Blocked) => {
+                    self.pending_uni.insert(id, buf);
+                    return Ok(());
+                }
+                Ok(Read::Fin) | Err(_) => return Ok(()),
+            }
+        };
+        if ty == message::SETUP_TYPE {
+            if self.control_in.is_some() {
+                return Err("second control stream".into());
+            }
+            self.control_in = Some(id);
+            self.control_buf = buf;
+            return self.read_control(ep, id);
+        }
+        let mut dec = DataStreamDecoder::new();
+        dec.push(&buf);
+        self.data_in.insert(
+            id,
+            InData {
+                dec,
+                header: None,
+                subgroup_id: None,
+                current: None,
+            },
+        );
+        self.read_data(ep, id)
+    }
+
+    fn read_control(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
+        let mut buf = std::mem::take(&mut self.control_buf);
+        let fin = self
+            .read_all(ep, id, &mut buf, MAX_CONTROL)
+            .map_err(|e| format!("control stream: {e}"))?;
+        loop {
+            if self.state != State::Ready {
+                match Setup::parse(&buf).map_err(|e| format!("SETUP: {e}"))? {
+                    Some((setup, used)) => {
+                        buf.drain(..used);
+                        if self.role == Role::Server {
+                            self.send_setup(ep).map_err(|e| e.to_string())?;
+                        }
+                        self.state = State::Ready;
+                        self.events.push_back(SessionEvent::Ready {
+                            peer_options: setup.options,
+                        });
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            match Message::parse(&buf).map_err(|e| format!("control stream: {e}"))? {
+                Some((Message::GoAway(GoAway { uri }), used)) => {
+                    buf.drain(..used);
+                    self.events.push_back(SessionEvent::GoAway { uri });
+                }
+                Some((m, _)) => return Err(format!("{} on the control stream", m.name())),
+                None => break,
+            }
+        }
+        self.control_buf = buf;
+        if fin {
+            return Err("peer closed its control stream".into());
+        }
+        Ok(())
+    }
+
+    fn read_data(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
+        let mut buf = Vec::new();
+        let fin = match self.read_all(ep, id, &mut buf, usize::MAX) {
+            Ok(f) => f,
+            Err(_) => {
+                // A reset data stream just ends; objects already seen stand.
+                self.data_in.remove(&id);
+                return Ok(());
+            }
+        };
+        let Some(d) = self.data_in.get_mut(&id) else {
+            return Ok(());
+        };
+        d.dec.push(&buf);
+        if fin {
+            d.dec.finish();
+        }
+        let mut got = Vec::new();
+        let mut failed = None;
+        loop {
+            let ev = match d.dec.poll() {
+                Ok(Some(ev)) => ev,
+                Ok(None) => break,
+                Err(e) => {
+                    failed = Some(format!("data stream: {e}"));
+                    break;
+                }
+            };
+            match ev {
+                DataEvent::Subgroup(h) => {
+                    d.subgroup_id = match h.subgroup_id {
+                        SubgroupId::Zero => Some(0),
+                        SubgroupId::Explicit(s) => Some(s),
+                        SubgroupId::FirstObject => None,
+                    };
+                    d.header = Some(h);
+                }
+                DataEvent::Object(oh) => {
+                    if d.subgroup_id.is_none() {
+                        d.subgroup_id = Some(oh.object_id);
+                    }
+                    if oh.payload_len as usize > MAX_OBJECT {
+                        failed = Some("object too large".into());
+                        break;
+                    }
+                    if oh.status.is_some() || oh.payload_len == 0 {
+                        let h = d.header.as_ref().expect("header before objects");
+                        let obj = ReceivedObject {
+                            track_alias: h.track_alias,
+                            request_id: None,
+                            group_id: h.group_id,
+                            subgroup_id: d.subgroup_id,
+                            object_id: oh.object_id,
+                            publisher_priority: h.publisher_priority,
+                            properties: oh.properties,
+                            payload: Bytes::new(),
+                            status: oh.status,
+                            datagram: false,
+                        };
+                        got.push(obj);
+                    } else {
+                        let cap = oh.payload_len as usize;
+                        d.current = Some((oh, Vec::with_capacity(cap)));
+                    }
+                }
+                DataEvent::Payload(p) => {
+                    if let Some((_, b)) = &mut d.current {
+                        b.extend_from_slice(&p);
+                    }
+                }
+                DataEvent::ObjectEnd => {
+                    if let (Some((oh, payload)), Some(h)) = (d.current.take(), d.header.as_ref()) {
+                        got.push(ReceivedObject {
+                            track_alias: h.track_alias,
+                            request_id: None,
+                            group_id: h.group_id,
+                            subgroup_id: d.subgroup_id,
+                            object_id: oh.object_id,
+                            publisher_priority: h.publisher_priority,
+                            properties: oh.properties,
+                            payload: Bytes::from(payload),
+                            status: None,
+                            datagram: false,
+                        });
+                    }
+                }
+                // FETCH streams are decoded but not surfaced yet.
+                DataEvent::Fetch { .. } | DataEvent::FetchRecord(_) => {}
+            }
+        }
+        for o in got {
+            self.emit_object(o);
+        }
+        if let Some(reason) = failed {
+            self.data_in.remove(&id);
+            let _ = self.transport.stop(ep, id, 0);
+            return Err(reason);
+        }
+        if fin || self.data_in.get(&id).is_some_and(|d| d.dec.is_done()) {
+            self.data_in.remove(&id);
+            self.transport.forget(id);
+        }
+        Ok(())
+    }
+
+    /// Queues an object, or holds it while its alias may still be unknown.
+    fn emit_object(&mut self, mut o: ReceivedObject) {
+        o.request_id = self.aliases.get(&o.track_alias).copied();
+        if o.request_id.is_none()
+            && self.awaiting_subscribe_ok()
+            && self.held_bytes + o.payload.len() <= MAX_OBJECT
+            && self.held.len() < 1024
+        {
+            self.held_bytes += o.payload.len();
+            self.held.push(o);
+            return;
+        }
+        self.events.push_back(SessionEvent::Object(o));
+    }
+
+    fn awaiting_subscribe_ok(&self) -> bool {
+        self.requests
+            .values()
+            .any(|r| r.kind == ReqKind::Subscribe && !r.answered)
+    }
+
+    /// Releases held objects that now have a known alias, and all of them
+    /// once no SUBSCRIBE waits for an answer.
+    fn release_held(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let waiting = self.awaiting_subscribe_ok();
+        let held = std::mem::take(&mut self.held);
+        self.held_bytes = 0;
+        for mut o in held {
+            o.request_id = self.aliases.get(&o.track_alias).copied();
+            if o.request_id.is_none() && waiting {
+                self.held_bytes += o.payload.len();
+                self.held.push(o);
+            } else {
+                self.events.push_back(SessionEvent::Object(o));
+            }
+        }
+    }
+
+    fn read_request(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
+        let mut buf = std::mem::take(&mut self.requests.get_mut(&id).expect("request").inbuf);
+        let r = self.read_all(ep, id, &mut buf, MAX_CONTROL);
+        let fin = match r {
+            Ok(f) => f,
+            Err(TransportError::Reset(_)) | Err(TransportError::Closed) => {
+                self.request_gone(id);
+                return Ok(());
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        loop {
+            let parsed = Message::parse(&buf).map_err(|e| format!("request stream: {e}"))?;
+            let Some((msg, used)) = parsed else { break };
+            buf.drain(..used);
+            self.on_request_message(ep, id, msg)?;
+            if !self.requests.contains_key(&id) {
+                return Ok(());
+            }
+        }
+        if let Some(r) = self.requests.get_mut(&id) {
+            r.inbuf = buf;
+        }
+        if fin {
+            self.request_gone(id);
+        }
+        Ok(())
+    }
+
+    /// The peer ended its side of a request stream.
+    fn request_gone(&mut self, id: StreamId) {
+        let Some(r) = self.requests.remove(&id) else {
+            return;
+        };
+        let Some(rid) = r.request_id else { return };
+        self.by_request.remove(&rid);
+        self.out.remove(&id);
+        self.transport.forget(id);
+        let ev = match r.kind {
+            ReqKind::Subscribed => SessionEvent::Unsubscribed { request_id: rid },
+            ReqKind::NamespacePublished => SessionEvent::NamespaceDone { request_id: rid },
+            _ => SessionEvent::RequestClosed { request_id: rid },
+        };
+        if !r.done {
+            self.events.push_back(ev);
+        }
+        self.aliases.retain(|_, v| *v != rid);
+        self.release_held();
+    }
+
+    fn on_request_message(
+        &mut self,
+        ep: &mut Endpoint,
+        id: StreamId,
+        msg: Message,
+    ) -> Result<(), String> {
+        let req = self.requests.get_mut(&id).expect("request");
+        if req.kind == ReqKind::Unknown {
+            let rid = msg
+                .request_id()
+                .ok_or_else(|| format!("{} opened a request stream", msg.name()))?;
+            if rid % 2 == self.next_request_id % 2 {
+                return Err("peer used our request id parity".into());
+            }
+            if self.by_request.contains_key(&rid) {
+                return Err("duplicate request id".into());
+            }
+            req.request_id = Some(rid);
+            self.by_request.insert(rid, id);
+            let (kind, ev) = match msg {
+                Message::Subscribe(Subscribe {
+                    request_id,
+                    namespace,
+                    name,
+                    params,
+                }) => (
+                    ReqKind::Subscribed,
+                    SessionEvent::SubscribeRequested {
+                        request_id,
+                        namespace,
+                        name,
+                        params,
+                    },
+                ),
+                Message::PublishNamespace(PublishNamespace {
+                    request_id,
+                    namespace,
+                    params,
+                }) => (
+                    ReqKind::NamespacePublished,
+                    SessionEvent::NamespacePublished {
+                        request_id,
+                        namespace,
+                        params,
+                    },
+                ),
+                Message::Publish(Publish {
+                    request_id,
+                    namespace,
+                    name,
+                    track_alias,
+                    params,
+                    ..
+                }) => {
+                    self.aliases.insert(track_alias, request_id);
+                    (
+                        ReqKind::PublishReceived,
+                        SessionEvent::PublishRequested {
+                            request_id,
+                            namespace,
+                            name,
+                            track_alias,
+                            params,
+                        },
+                    )
+                }
+                Message::SubscribeNamespace(SubscribeNamespace {
+                    request_id,
+                    prefix,
+                    params,
+                }) => (
+                    ReqKind::NamespaceSubscribed,
+                    SessionEvent::NamespaceSubscribeRequested {
+                        request_id,
+                        prefix,
+                        params,
+                    },
+                ),
+                Message::TrackStatus(TrackStatus {
+                    request_id,
+                    namespace,
+                    name,
+                    params,
+                }) => (
+                    ReqKind::TrackStatusAsked,
+                    SessionEvent::TrackStatusRequested {
+                        request_id,
+                        namespace,
+                        name,
+                        params,
+                    },
+                ),
+                other => {
+                    // FETCH, SUBSCRIBE_TRACKS and the rest: not served here.
+                    let rid = other.request_id().unwrap_or_default();
+                    req.kind = ReqKind::TrackStatusAsked;
+                    req.done = true;
+                    self.answer_error(
+                        ep,
+                        id,
+                        request_error::NOT_SUPPORTED,
+                        "not supported by moqqy",
+                    );
+                    self.by_request.remove(&rid);
+                    return Ok(());
+                }
+            };
+            let req = self.requests.get_mut(&id).expect("request");
+            req.kind = kind;
+            self.events.push_back(ev);
+            return Ok(());
+        }
+
+        let rid = req.request_id.expect("known request");
+        let kind = req.kind;
+        let answered = req.answered;
+        let ev = match (kind, msg) {
+            (
+                ReqKind::Subscribe,
+                Message::SubscribeOk(SubscribeOk {
+                    track_alias,
+                    params,
+                    track_properties,
+                }),
+            ) if !answered => {
+                self.aliases.insert(track_alias, rid);
+                SessionEvent::SubscribeOk {
+                    request_id: rid,
+                    track_alias,
+                    params,
+                    track_properties,
+                }
+            }
+            (ReqKind::Publish, Message::PublishOk(PublishOk { params })) if !answered => {
+                SessionEvent::PublishOk {
+                    request_id: rid,
+                    params,
+                }
+            }
+            (
+                ReqKind::PublishNamespace | ReqKind::SubscribeNamespace | ReqKind::TrackStatus,
+                Message::RequestOk(RequestOk {
+                    params,
+                    track_properties,
+                }),
+            ) if !answered => SessionEvent::RequestOk {
+                request_id: rid,
+                params,
+                track_properties,
+            },
+            (
+                ReqKind::Subscribe
+                | ReqKind::Publish
+                | ReqKind::PublishNamespace
+                | ReqKind::SubscribeNamespace
+                | ReqKind::TrackStatus,
+                Message::RequestError(RequestError {
+                    error_code,
+                    retry_interval,
+                    reason,
+                }),
+            ) if !answered => SessionEvent::RequestError {
+                request_id: rid,
+                code: error_code,
+                retry_interval,
+                reason: reason.0,
+            },
+            (
+                ReqKind::Subscribe,
+                Message::PublishDone(PublishDone {
+                    status_code,
+                    stream_count,
+                    reason,
+                }),
+            ) => SessionEvent::PublishDone {
+                request_id: rid,
+                status_code,
+                stream_count,
+                reason: reason.0,
+            },
+            (ReqKind::Subscribed, Message::Unsubscribe) => {
+                SessionEvent::Unsubscribed { request_id: rid }
+            }
+            (ReqKind::NamespacePublished, Message::PublishNamespaceDone) => {
+                SessionEvent::NamespaceDone { request_id: rid }
+            }
+            // REQUEST_UPDATE is accepted and ignored for now; NAMESPACE and
+            // NAMESPACE_DONE on a namespace subscription likewise.
+            (_, Message::RequestUpdate(_))
+            | (ReqKind::SubscribeNamespace, Message::Namespace(_) | Message::NamespaceDone(_)) => {
+                return Ok(())
+            }
+            (_, m) => return Err(format!("unexpected {} on a request stream", m.name())),
+        };
+        let ends = matches!(
+            ev,
+            SessionEvent::RequestError { .. }
+                | SessionEvent::PublishDone { .. }
+                | SessionEvent::Unsubscribed { .. }
+                | SessionEvent::NamespaceDone { .. }
+        );
+        if let Some(r) = self.requests.get_mut(&id) {
+            r.answered = true;
+            r.done |= ends;
+        }
+        self.events.push_back(ev);
+        // Objects that overtook SUBSCRIBE_OK follow it.
+        self.release_held();
+        if ends {
+            // Close our side too; the request is over.
+            self.finish(ep, id);
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------
+    // Output plumbing
+    // ---------------------------------------------------------------
+
+    fn send(&mut self, ep: &mut Endpoint, id: StreamId, data: &[u8], fin: bool) {
+        let o = self.out.entry(id).or_default();
+        o.data.extend(data);
+        o.fin |= fin;
+        self.flush(ep, id);
+    }
+
+    fn finish(&mut self, ep: &mut Endpoint, id: StreamId) {
+        self.send(ep, id, &[], true);
+    }
+
+    fn flush(&mut self, ep: &mut Endpoint, id: StreamId) {
+        let Some(o) = self.out.get_mut(&id) else {
+            return;
+        };
+        loop {
+            o.data.make_contiguous();
+            let (a, _) = o.data.as_slices();
+            if a.is_empty() {
+                break;
+            }
+            let len = a.len();
+            match self.transport.write(ep, id, a, o.fin) {
+                Ok(0) => return,
+                Ok(n) => {
+                    o.data.drain(..n);
+                    if n < len {
+                        return;
+                    }
+                    if o.fin {
+                        // The write that took the last byte carried FIN.
+                        self.out.remove(&id);
+                        self.transport.forget_writer(id);
+                        return;
+                    }
+                }
+                Err(_) => {
+                    self.out.remove(&id);
+                    return;
+                }
+            }
+        }
+        if o.fin {
+            let _ = self.transport.finish(ep, id);
+            self.out.remove(&id);
+            self.transport.forget_writer(id);
+        }
+    }
+
+    /// Bytes queued on a stream and not yet accepted by the transport.
+    pub fn buffered(&self, id: StreamId) -> usize {
+        self.out.get(&id).map_or(0, |o| o.data.len())
+    }
+
+    fn ready(&self) -> Result<(), SessionError> {
+        match self.state {
+            State::Ready => Ok(()),
+            State::Closed => Err(SessionError::Closed),
+            _ => Err(SessionError::NotReady),
+        }
+    }
+
+    fn new_request(
+        &mut self,
+        ep: &mut Endpoint,
+        kind: ReqKind,
+        build: impl FnOnce(u64) -> Message,
+    ) -> Result<u64, SessionError> {
+        self.ready()?;
+        let id = self
+            .transport
+            .open_stream(ep, Dir::Bi)?
+            .ok_or(SessionError::StreamLimit)?;
+        let rid = self.next_request_id;
+        self.next_request_id += 2;
+        let bytes = build(rid).to_vec()?;
+        self.requests.insert(
+            id,
+            ReqStream {
+                request_id: Some(rid),
+                kind,
+                inbuf: Vec::new(),
+                answered: false,
+                done: false,
+            },
+        );
+        self.by_request.insert(rid, id);
+        self.send(ep, id, &bytes, false);
+        Ok(rid)
+    }
+
+    fn request_stream(&self, rid: u64) -> Result<StreamId, SessionError> {
+        self.by_request
+            .get(&rid)
+            .copied()
+            .ok_or(SessionError::UnknownRequest(rid))
+    }
+
+    fn reply(
+        &mut self,
+        ep: &mut Endpoint,
+        rid: u64,
+        msg: Message,
+        fin: bool,
+    ) -> Result<(), SessionError> {
+        let id = self.request_stream(rid)?;
+        let bytes = msg.to_vec()?;
+        if let Some(r) = self.requests.get_mut(&id) {
+            r.answered = true;
+            // Ending our side ends the request; its stream closing is no news.
+            r.done |= fin;
+        }
+        self.send(ep, id, &bytes, fin);
+        Ok(())
+    }
+
+    fn answer_error(&mut self, ep: &mut Endpoint, id: StreamId, code: u64, reason: &str) {
+        let msg = Message::RequestError(RequestError {
+            error_code: code,
+            retry_interval: 0,
+            reason: Reason::new(reason),
+        });
+        if let Ok(bytes) = msg.to_vec() {
+            self.send(ep, id, &bytes, true);
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Subscriber
+    // ---------------------------------------------------------------
+
+    /// Subscribes to a track. Set the subscription filter and other
+    /// parameters in `params` (see [`crate::message::ParamsExt`]). Returns
+    /// the request id; the answer is [`SessionEvent::SubscribeOk`] or
+    /// [`SessionEvent::RequestError`].
+    pub fn subscribe(
+        &mut self,
+        ep: &mut Endpoint,
+        namespace: TrackNamespace,
+        name: impl Into<Vec<u8>>,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        let name = name.into();
+        self.new_request(ep, ReqKind::Subscribe, |request_id| {
+            Message::Subscribe(Subscribe {
+                request_id,
+                namespace,
+                name,
+                params,
+            })
+        })
+    }
+
+    /// Cancels a subscription: sends UNSUBSCRIBE and ends the stream.
+    pub fn unsubscribe(&mut self, ep: &mut Endpoint, request_id: u64) -> Result<(), SessionError> {
+        self.reply(ep, request_id, Message::Unsubscribe, true)?;
+        self.aliases.retain(|_, v| *v != request_id);
+        Ok(())
+    }
+
+    /// Accepts a PUBLISH from the peer.
+    pub fn accept_publish(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        params: Kvps,
+    ) -> Result<(), SessionError> {
+        self.reply(
+            ep,
+            request_id,
+            Message::PublishOk(PublishOk { params }),
+            false,
+        )
+    }
+
+    /// Asks to hear about namespaces under `prefix`.
+    pub fn subscribe_namespace(
+        &mut self,
+        ep: &mut Endpoint,
+        prefix: TrackNamespace,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        self.new_request(ep, ReqKind::SubscribeNamespace, |request_id| {
+            Message::SubscribeNamespace(SubscribeNamespace {
+                request_id,
+                prefix,
+                params,
+            })
+        })
+    }
+
+    /// Asks for a track's status.
+    pub fn track_status(
+        &mut self,
+        ep: &mut Endpoint,
+        namespace: TrackNamespace,
+        name: impl Into<Vec<u8>>,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        let name = name.into();
+        self.new_request(ep, ReqKind::TrackStatus, |request_id| {
+            Message::TrackStatus(TrackStatus {
+                request_id,
+                namespace,
+                name,
+                params,
+            })
+        })
+    }
+
+    // ---------------------------------------------------------------
+    // Publisher
+    // ---------------------------------------------------------------
+
+    /// Announces a namespace. The answer is [`SessionEvent::RequestOk`] or
+    /// [`SessionEvent::RequestError`].
+    pub fn publish_namespace(
+        &mut self,
+        ep: &mut Endpoint,
+        namespace: TrackNamespace,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        self.new_request(ep, ReqKind::PublishNamespace, |request_id| {
+            Message::PublishNamespace(PublishNamespace {
+                request_id,
+                namespace,
+                params,
+            })
+        })
+    }
+
+    /// Withdraws a namespace announced with [`Session::publish_namespace`].
+    pub fn publish_namespace_done(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+    ) -> Result<(), SessionError> {
+        self.reply(ep, request_id, Message::PublishNamespaceDone, true)
+    }
+
+    /// Offers a track to the peer without waiting for a SUBSCRIBE. Objects
+    /// use `track_alias`, which this session must not reuse.
+    pub fn publish(
+        &mut self,
+        ep: &mut Endpoint,
+        namespace: TrackNamespace,
+        name: impl Into<Vec<u8>>,
+        track_alias: u64,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        let name = name.into();
+        self.new_request(ep, ReqKind::Publish, |request_id| {
+            Message::Publish(Publish {
+                request_id,
+                namespace,
+                name,
+                track_alias,
+                params,
+                track_properties: Kvps::new(),
+            })
+        })
+    }
+
+    /// Accepts a subscription, naming the alias objects will carry and, if
+    /// any objects exist, the largest one.
+    pub fn accept_subscribe(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        track_alias: u64,
+        largest: Option<Location>,
+        track_properties: Kvps,
+    ) -> Result<(), SessionError> {
+        let mut params = Kvps::new();
+        if let Some(l) = largest {
+            params.set_largest_object(l);
+        }
+        self.reply(
+            ep,
+            request_id,
+            Message::SubscribeOk(SubscribeOk {
+                track_alias,
+                params,
+                track_properties,
+            }),
+            false,
+        )
+    }
+
+    /// Answers a PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE or TRACK_STATUS with
+    /// REQUEST_OK.
+    pub fn accept_request(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        params: Kvps,
+    ) -> Result<(), SessionError> {
+        let id = self.request_stream(request_id)?;
+        let fin = self
+            .requests
+            .get(&id)
+            .is_some_and(|r| r.kind == ReqKind::TrackStatusAsked);
+        self.reply(
+            ep,
+            request_id,
+            Message::RequestOk(RequestOk {
+                params,
+                track_properties: Kvps::new(),
+            }),
+            fin,
+        )
+    }
+
+    /// Refuses any request from the peer with REQUEST_ERROR.
+    pub fn reject_request(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        code: u64,
+        reason: &str,
+    ) -> Result<(), SessionError> {
+        let msg = Message::RequestError(RequestError {
+            error_code: code,
+            retry_interval: 0,
+            reason: Reason::new(reason),
+        });
+        self.reply(ep, request_id, msg, true)?;
+        self.forget_request(request_id);
+        Ok(())
+    }
+
+    /// Ends a subscription we serve with PUBLISH_DONE.
+    pub fn publish_done(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        status_code: u64,
+        stream_count: u64,
+        reason: &str,
+    ) -> Result<(), SessionError> {
+        let msg = Message::PublishDone(PublishDone {
+            status_code,
+            stream_count,
+            reason: Reason::new(reason),
+        });
+        self.reply(ep, request_id, msg, true)?;
+        self.forget_request(request_id);
+        Ok(())
+    }
+
+    fn forget_request(&mut self, rid: u64) {
+        if let Some(id) = self.by_request.remove(&rid) {
+            self.requests.remove(&id);
+        }
+    }
+
+    /// Opens a subgroup stream. Returns its stream id, used with
+    /// [`Session::write_object`] and [`Session::close_subgroup`].
+    pub fn open_subgroup(
+        &mut self,
+        ep: &mut Endpoint,
+        header: &SubgroupHeader,
+    ) -> Result<StreamId, SessionError> {
+        self.ready()?;
+        let id = self
+            .transport
+            .open_stream(ep, Dir::Uni)?
+            .ok_or(SessionError::StreamLimit)?;
+        let mut buf = Vec::new();
+        let enc = SubgroupEncoder::new(header, &mut buf)?;
+        self.subgroups_out.insert(id, enc);
+        self.send(ep, id, &buf, false);
+        Ok(id)
+    }
+
+    /// Writes one object to a subgroup stream. Object ids must increase.
+    pub fn write_object(
+        &mut self,
+        ep: &mut Endpoint,
+        stream: StreamId,
+        object_id: u64,
+        properties: &Kvps,
+        payload: &[u8],
+    ) -> Result<(), SessionError> {
+        let enc = self
+            .subgroups_out
+            .get_mut(&stream)
+            .ok_or(SessionError::UnknownStream)?;
+        let mut buf = Vec::with_capacity(payload.len() + 16);
+        enc.object(object_id, properties, payload.len() as u64, &mut buf)?;
+        buf.extend_from_slice(payload);
+        self.send(ep, stream, &buf, false);
+        Ok(())
+    }
+
+    /// Writes an object that carries a status (such as end of group).
+    pub fn write_status(
+        &mut self,
+        ep: &mut Endpoint,
+        stream: StreamId,
+        object_id: u64,
+        status: ObjectStatus,
+    ) -> Result<(), SessionError> {
+        let enc = self
+            .subgroups_out
+            .get_mut(&stream)
+            .ok_or(SessionError::UnknownStream)?;
+        let mut buf = Vec::new();
+        enc.status(object_id, &Kvps::new(), status, &mut buf)?;
+        self.send(ep, stream, &buf, false);
+        Ok(())
+    }
+
+    /// Ends a subgroup stream once its objects are sent.
+    pub fn close_subgroup(
+        &mut self,
+        ep: &mut Endpoint,
+        stream: StreamId,
+    ) -> Result<(), SessionError> {
+        self.subgroups_out
+            .remove(&stream)
+            .ok_or(SessionError::UnknownStream)?;
+        self.finish(ep, stream);
+        Ok(())
+    }
+
+    /// Sends an object as a datagram.
+    pub fn send_datagram(
+        &mut self,
+        ep: &mut Endpoint,
+        datagram: &Datagram,
+    ) -> Result<(), SessionError> {
+        self.ready()?;
+        let bytes = datagram.to_vec()?;
+        self.transport.send_datagram(ep, Bytes::from(bytes))?;
+        Ok(())
+    }
+
+    /// Asks the peer to move to `uri`.
+    pub fn go_away(&mut self, ep: &mut Endpoint, uri: &[u8]) -> Result<(), SessionError> {
+        self.ready()?;
+        let id = self.control_out.ok_or(SessionError::NotReady)?;
+        let bytes = Message::GoAway(GoAway { uri: uri.to_vec() }).to_vec()?;
+        self.send(ep, id, &bytes, false);
+        Ok(())
+    }
+
+    /// Ends the session and closes the connection.
+    pub fn close(&mut self, ep: &mut Endpoint, now: Instant, code: u64, reason: &str) {
+        if self.state == State::Closed {
+            return;
+        }
+        self.transport.close(ep, now, code, reason);
+        self.closed(format!("closed locally: {reason}"));
+    }
+}

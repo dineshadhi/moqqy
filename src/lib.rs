@@ -7,4 +7,5 @@ pub mod coding;
 pub mod data;
 pub mod message;
 pub mod quic;
+pub mod session;
 pub mod wt;

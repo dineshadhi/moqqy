@@ -152,6 +152,13 @@ fn uni_streams_both_ways() {
         assert_eq!(b, b"to server");
         assert!(has(&cev, |e| *e == Event::StreamOpened(down)));
         assert!(has(&sev, |e| *e == Event::StreamOpened(up)));
+
+        // The wrong direction of a uni stream is an error, never a panic.
+        let mut buf = [0u8; 4];
+        assert!(lo.a.read(ch, up, &mut buf).is_err());
+        assert!(lo.a.stop(ch, up, 0).is_err());
+        assert!(lo.b.write(sh, up, b"x", false).is_err());
+        assert!(lo.b.reset(sh, up, 0).is_err());
     }
 }
 

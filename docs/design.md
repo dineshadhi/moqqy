@@ -99,3 +99,34 @@ and strip the stream headers (`0x54` + session id on unidirectional streams,
   QUIC and over WebTransport.
 * End-to-end tests publish and subscribe through Cloudflare's relay. They run
   in GitHub Actions and read the relay URL from a repository secret.
+
+## The MoQ Transport session
+
+`moqqy::session::Session` speaks MoQT draft-18 over a `Transport`, which is
+either raw QUIC (ALPN `moqt-18`) or a WebTransport session (ALPN `h3`,
+subprotocol `moqt-18`). Like everything below it, it does no I/O: hand it the
+QUIC events for its connection with `handle`, read `poll_event`, and call its
+methods.
+
+- **Setup.** Each side opens a unidirectional control stream and sends SETUP;
+  the client goes first and the server answers once it has read the client's.
+  Over raw QUIC the client puts PATH and AUTHORITY in its SETUP; over
+  WebTransport they are the CONNECT request's, which the server sees as
+  `SessionEvent::Requested` and answers with `accept` or `reject`.
+- **Requests.** Every request opens its own bidirectional stream, and its
+  replies and follow-ups travel on that stream with no request id. Client ids
+  are even from 0, server ids odd from 1; a peer that uses the wrong parity
+  or repeats an id is a protocol violation (session closed with 0x3).
+  Served: SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE and
+  TRACK_STATUS. FETCH and SUBSCRIBE_TRACKS are answered with REQUEST_ERROR
+  NOT_SUPPORTED for now.
+- **Objects.** `open_subgroup`, `write_object`, `write_status` and
+  `close_subgroup` write a subgroup stream; `send_datagram` sends one object.
+  Incoming objects arrive whole as `SessionEvent::Object`, tagged with the
+  request their track alias belongs to. Data can overtake SUBSCRIBE_OK, so
+  objects with an unknown alias are held (up to 16 MiB) while one of our
+  SUBSCRIBEs waits for its answer, and released right after it.
+- **Writes never block the caller.** Each stream has an output buffer that is
+  flushed as flow control opens (`Writable`), so the application never has
+  to handle a short write. `buffered(stream)` shows how much is waiting, for
+  a publisher that wants to drop instead of queue.
