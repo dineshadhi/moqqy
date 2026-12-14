@@ -659,6 +659,17 @@ details.more[open] summary::before { transform: rotate(90deg); }
 details.more summary:hover { color: var(--text); }
 details.more .fields { margin-top: 1rem; }
 .bot-check:not(:empty) { margin-top: 1rem; }
+
+.switch { position: relative; display: inline-flex; align-items: center; gap: 0.6rem; width: fit-content; font-size: 0.9rem; font-weight: 500; color: var(--text-2); cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.switch-track { position: relative; flex: none; width: 36px; height: 20px; border-radius: 999px; background: color-mix(in srgb, var(--text-3) 55%, transparent); transition: background 0.15s ease; }
+.switch-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); transition: transform 0.15s ease; }
+.switch input:checked + .switch-track { background: var(--violet); }
+.switch input:checked + .switch-track::after { transform: translateX(16px); }
+.switch input:focus-visible + .switch-track { box-shadow: 0 0 0 3px color-mix(in srgb, var(--violet) 30%, transparent); }
+.switch input:disabled + .switch-track { opacity: 0.45; }
+.switch:has(input:disabled) { cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) { .switch-track, .switch-track::after { transition: none; } }
 .field input[readonly] { color: var(--text-2); cursor: default; }
 
 .actions-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1.25rem; }

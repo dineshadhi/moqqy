@@ -201,7 +201,7 @@
         <article class="feature" data-reveal>
           <div class="icon amber"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l2 2-2 2M13 18h3"/></svg></div>
           <h3>Browser client</h3>
-          <p>A JavaScript port of the session, with no dependencies, runs over the browser's WebTransport. The demo encodes and decodes video with WebCodecs. Shared test vectors check its encoding against the crate's, byte for byte.</p>
+          <p>A JavaScript port of the session, with no dependencies, runs over the browser's WebTransport. The demo encodes and decodes video and Opus audio with WebCodecs. Shared test vectors check its encoding against the crate's, byte for byte.</p>
         </article>
       </div>
     </div>
@@ -259,7 +259,7 @@ moqqy = { version = <span class="s">"0.1"</span>, features = [<span class="s">"q
           </li>
           <li data-reveal>
             <h3>Watch it in a browser</h3>
-            <p>The <a href="/demo/">live demo</a> publishes your camera through the same relay with the browser client.</p>
+            <p>The <a href="/demo/">live demo</a> publishes your camera and microphone through the same relay with the browser client.</p>
           </li>
         </ol>
       </div>
@@ -354,7 +354,7 @@ session.<span class="f">subscribe</span>(
         <div class="status-row"><b>Subgroup streams and datagrams</b><span class="state">Done</span><span class="note">Objects with properties and status</span></div>
         <div class="status-row"><b>quinn and quiche backends</b><span class="state">Done</span><span class="note">All four client and server pairings tested</span></div>
         <div class="status-row"><b>Cloudflare relay interop</b><span class="state">Passing</span><span class="note">Live in CI on every change</span></div>
-        <div class="status-row"><b>Browser client and video demo</b><span class="state">Done</span><span class="note">WebTransport and WebCodecs</span></div>
+        <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Done</span><span class="note">WebTransport and WebCodecs</span></div>
         <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state todo">Not yet</span><span class="note">Wire format done; the session answers NOT_SUPPORTED</span></div>
       </div>
     </div>
@@ -365,7 +365,7 @@ session.<span class="f">subscribe</span>(
       <div class="cta-band" data-reveal>
         <div>
           <h2>Live demo</h2>
-          <p>Publish a camera or screen from the browser through Cloudflare's relay, and watch it from another browser.</p>
+          <p>Publish a camera or screen with sound from the browser through Cloudflare's relay, and watch it from another browser.</p>
         </div>
         <div class="actions">
           <a class="button primary" href="/demo/">Open the live demo</a>

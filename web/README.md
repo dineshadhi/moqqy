@@ -1,37 +1,42 @@
 # moqqy.com
 
-The project site and a live video demo, served by a Cloudflare Worker with
+The project site and a live video and audio demo, served by a Cloudflare Worker with
 static assets. Everything here is plain JavaScript with no dependencies and no
 build step.
 
 | Path | What it is |
 | --- | --- |
 | `public/` | The site: the home page, `/demo/`, the 404 page, one stylesheet (`styles.css`) and small page scripts (`site.js`), plus the browser client |
-| `public/js/moqqy/` | The browser MoQ client (draft-18 over WebTransport) and the WebCodecs video publisher and player |
+| `public/js/moqqy/` | The browser MoQ client (draft-18 over WebTransport) and the WebCodecs video and audio publishers and players |
 | `worker/index.js` | The Worker: security headers, `www` redirect, `/api/relay` |
 | `wrangler.jsonc` | Worker config, including the `moqqy.com` custom domains |
 | `serve.js` | Runs the same Worker locally under Node, with `public/` as the assets |
 | `test/` | Unit tests (`node --test`), including wire vectors shared with the Rust crate |
-| `e2e/browser.mjs` | Headless Chrome or Firefox publishes a fake camera through a live relay the way a visitor does, and a second tab, in either browser, watches it |
+| `e2e/browser.mjs` | Headless Chrome or Firefox publishes a fake camera and microphone through a live relay the way a visitor does, and a second tab, in either browser, must show the pictures and play the sound |
 | `e2e/chrome.mjs`, `e2e/firefox.mjs` | Drive Chrome over the DevTools protocol and Firefox over WebDriver BiDi, with no packages |
 | `e2e/screenshots.mjs` | Full-page screenshots of every page at desktop and phone sizes, dark and light; CI keeps them as the `site-screenshots` artifact |
 
 ## The browser client
 
 ```js
-import { MoqSession, VideoPublisher, VideoPlayer } from "/js/moqqy/index.js";
+import { MoqSession, VideoPublisher, VideoPlayer, AudioPublisher, AudioPlayer, Playout } from "/js/moqqy/index.js";
 
-// Publish a camera.
+// Publish a camera and microphone.
 const session = await MoqSession.connect("https://draft-18.cloudflare.mediaoverquic.com/<token>");
-const publisher = new VideoPublisher(session, "moqqy/demo/hello");
+const video = new VideoPublisher(session, "moqqy/demo/hello");
+const audio = new AudioPublisher(session, "moqqy/demo/hello");
 await session.publishNamespace("moqqy/demo/hello");
-const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-await publisher.start(stream.getVideoTracks()[0]);
+const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+await video.start(stream.getVideoTracks()[0]);
+await audio.start(stream.getAudioTracks()[0]);
 
-// Watch it somewhere else.
+// Watch and listen somewhere else, with pictures and sound in step.
 const viewer = await MoqSession.connect("https://draft-18.cloudflare.mediaoverquic.com/<subscribe token>");
-const player = new VideoPlayer(document.querySelector("canvas"));
+const playout = new Playout();
+const player = new VideoPlayer(document.querySelector("canvas"), { playout });
+const sound = new AudioPlayer({ playout });
 const subscription = await player.play(viewer, "moqqy/demo/hello");
+await sound.play(viewer, "moqqy/demo/hello");
 await subscription.done; // the broadcast ended
 ```
 
@@ -39,6 +44,14 @@ await subscription.done; // the broadcast ended
 `appendGroup()` and `GroupWriter.write()`) and `subscribe`, which returns an
 async iterator of objects. Each video frame is one object; each keyframe starts
 a new group, so a viewer that joins late starts at the next keyframe.
+
+Sound is the `audio` track: Opus, one packet (about 20 ms) per object, mono,
+with a new group every second and whenever a viewer subscribes. It is sent
+ahead of video when the network is short. Every object of both tracks
+carries its capture time, and a `Playout` shared by the two players plays
+each at its capture time plus one delay, which follows how late the sound
+arrives, so pictures and sound stay in step. Without sound, pictures show as
+soon as they are decoded.
 
 ## Run it locally
 

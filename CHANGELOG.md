@@ -24,6 +24,11 @@ break the API).
 - The browser demo says plainly when the camera gives no frames or the
   video cannot be encoded or decoded, instead of sitting silent.
 - The browser end-to-end test runs in Chrome and Firefox, each way round.
+- The browser client sends and plays sound: `AudioPublisher` and
+  `AudioPlayer` carry Opus on an `audio` track, and a `Playout` shared with
+  `VideoPlayer` keeps pictures and sound in step. The demo has a microphone
+  switch for publishers and a sound switch for viewers, and the browser
+  end-to-end test checks that sound plays in Chrome and Firefox.
 - moqqy.com's demo works without a token: the Worker can hold the relay
   tokens, and hands out the publish URL after a Turnstile check, with a
   per-visitor rate limit, a random broadcast name, and a 5-minute, 720p cap.

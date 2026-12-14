@@ -15,7 +15,7 @@ moqqy speaks **draft-ietf-moq-transport-18**, the version Cloudflare's MoQ
 relay supports. It works over raw QUIC (`moqt://`, ALPN `moqt-18`) and over
 WebTransport on HTTP/3 (`https://`).
 
-Website and live video demo: **[moqqy.com](https://moqqy.com)**
+Website and live video and audio demo: **[moqqy.com](https://moqqy.com)**
 
 ## Design
 
@@ -82,8 +82,9 @@ Without them the tests print a note and pass.
 ## In the browser
 
 [`web/`](https://github.com/dineshadhi/moqqy/blob/main/web) holds moqqy.com: the project site, a dependency-free JavaScript
-port of the MoQT session for browsers, and a live video demo that publishes a
-camera or screen with WebCodecs and plays it in another browser. Shared wire
+port of the MoQT session for browsers, and a live demo that publishes a
+camera or screen and the microphone with WebCodecs (video plus Opus audio)
+and plays both, in step, in another browser. Shared wire
 vectors (`tests/web_vectors.rs`) keep the JavaScript port byte for byte
 compatible with this crate, and the `Live relay` workflow runs the demo in
 headless Chrome and Firefox, each publishing to the other, through the same
