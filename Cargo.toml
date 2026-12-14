@@ -41,7 +41,7 @@ thiserror = "2"
 tracing = "0.1"
 url = "2"
 rustls-pki-types = { version = "1", features = ["std"] }
-rand = "0.9"
+rand = "0.10"
 
 quinn-proto = { version = "0.11.13", optional = true, default-features = false, features = ["rustls-aws-lc-rs", "log"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "std", "logging"] }
