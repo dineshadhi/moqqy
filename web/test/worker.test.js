@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { relayInfo, streamName, OPEN_LIMITS } from "../worker/index.js";
+import worker, { relayInfo, relayToken, streamName, OPEN_LIMITS } from "../worker/index.js";
 
 const assets = { fetch: async (req) => new Response(`asset ${new URL(req.url).pathname}`, { headers: { "Content-Type": "text/html" } }) };
 
@@ -166,4 +166,54 @@ test("/api/publish has a per-visitor backstop without the binding", async () => 
 test("stream names vary", () => {
   const names = new Set(Array.from({ length: 50 }, streamName));
   assert.ok(names.size > 45);
+});
+
+test("relayToken cleans up a pasted token", () => {
+  const jwt = "eyJh.eyJh.sig-_x";
+  assert.equal(relayToken(jwt), jwt);
+  assert.equal(relayToken(` ${jwt}\n`), jwt);
+  assert.equal(relayToken(`"${jwt}"`), jwt);
+  assert.equal(relayToken(`Bearer ${jwt}`), jwt);
+  assert.equal(relayToken(`https://draft-18.cloudflare.mediaoverquic.com/${jwt}`), jwt);
+  assert.equal(relayToken(`https://draft-18.cloudflare.mediaoverquic.com/${jwt}/\n`), jwt);
+  assert.equal(relayToken(undefined), "");
+  assert.equal(relayToken("  \n"), "");
+});
+
+test("tokens with stray whitespace still make clean relay URLs", async () => {
+  const info = relayInfo({ MOQQY_RELAY_SUB_TOKEN: "sub-tok\n" });
+  assert.equal(info.watchUrl, "https://draft-18.cloudflare.mediaoverquic.com/sub-tok");
+  const env = {
+    MOQQY_RELAY_PUB_SUB_TOKEN: " https://draft-18.cloudflare.mediaoverquic.com/pub-tok \n",
+    TURNSTILE_SITE_KEY: "site ",
+    TURNSTILE_SECRET_KEY: " secret\n",
+  };
+  assert.equal(relayInfo(env).open.turnstileSiteKey, "site");
+  const original = globalThis.fetch;
+  let secret;
+  globalThis.fetch = async (_url, init) => {
+    secret = init.body.get("secret");
+    return new Response(JSON.stringify({ success: true, action: "publish" }));
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://moqqy.com/api/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ turnstile: "t" }),
+      }),
+      env,
+    );
+    const body = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(body.url, "https://draft-18.cloudflare.mediaoverquic.com/pub-tok");
+    assert.equal(secret, "secret");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a token that is only whitespace does not turn open publishing on", () => {
+  const env = { MOQQY_RELAY_PUB_SUB_TOKEN: " \n", TURNSTILE_SITE_KEY: "s", TURNSTILE_SECRET_KEY: "k" };
+  assert.equal(relayInfo(env).open, null);
 });
