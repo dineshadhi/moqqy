@@ -1,4 +1,5 @@
-//! A clock served straight from a MoQT server, with no relay in between.
+//! A clock served straight from a MoQT server, with no relay in between,
+//! using [`moqqy::pubsub::Publisher`].
 //! Clients over raw QUIC and WebTransport share one UDP port.
 //!
 //! ```text
@@ -9,19 +10,18 @@
 //!
 //! With no `--cert` and `--key` (PEM files), the server makes a throwaway
 //! CA and a `localhost` certificate, and writes the CA to
-//! `moqqy-server-ca.pem` for clients to trust. Any namespace works; the
-//! track is `now`. Add `--backend quiche` to use quiche, and `--seconds N`
+//! `moqqy-server-ca.pem` for clients to trust. The namespace is
+//! `moqqy/clock` (the clock example's default) and the track is `now`. Add `--backend quiche` to use quiche, and `--seconds N`
 //! to stop after N seconds.
 
-use moqqy::coding::Kvps;
-use moqqy::data::SubgroupHeader;
-use moqqy::io::{Server, ServerOptions, SessionId};
+use moqqy::coding::{Kvps, TrackNamespace};
+use moqqy::io::{Server, ServerOptions};
 use moqqy::message::request_error;
+use moqqy::pubsub::{Publisher, PublisherEvent};
 use moqqy::quic::Backend;
 use moqqy::session::SessionEvent;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -67,45 +67,38 @@ fn main() {
     let mut server = Server::bind(listen, options).expect("bind");
     eprintln!("listening on {}", server.local_addr().unwrap());
 
-    // Subscriptions per session: request id -> track alias.
-    let mut subs: BTreeMap<SessionId, BTreeMap<u64, u64>> = BTreeMap::new();
-    let mut next_alias = 1;
+    let mut clock = Publisher::new(TrackNamespace::from_path("moqqy/clock"));
+    clock.add_track("now", 0);
     let stop_at = seconds.map(|s| Instant::now() + Duration::from_secs(s));
     let mut last_tick = 0;
     while stop_at.is_none_or(|t| Instant::now() < t) {
         if let Some((id, event)) = server.poll(Duration::from_millis(100)).expect("socket") {
-            let Some((s, ep)) = server.session(id) else {
-                // The last event of a session that has gone.
-                if let SessionEvent::Closed { reason } = event {
-                    eprintln!("{id:?} left: {reason}");
-                    subs.remove(&id);
-                }
-                continue;
-            };
-            match event {
-                SessionEvent::Requested { path, .. } => {
-                    eprintln!("{id:?} asked for {path}");
-                    s.accept(ep).ok();
-                }
-                SessionEvent::Ready { .. } => eprintln!("{id:?} is ready"),
-                SessionEvent::SubscribeRequested {
-                    request_id, name, ..
-                } if name == b"now" => {
-                    s.accept_subscribe(ep, request_id, next_alias, None, Kvps::new())
-                        .ok();
-                    subs.entry(id).or_default().insert(request_id, next_alias);
-                    next_alias += 1;
-                }
-                SessionEvent::SubscribeRequested { request_id, .. } => {
-                    s.reject_request(ep, request_id, request_error::DOES_NOT_EXIST, "only 'now'")
-                        .ok();
-                }
-                SessionEvent::Unsubscribed { request_id } => {
-                    if let Some(m) = subs.get_mut(&id) {
-                        m.remove(&request_id);
+            match clock.handle(&mut server, id, &event) {
+                Some(PublisherEvent::Subscribed { .. }) => eprintln!("{id:?} subscribed"),
+                Some(e) => eprintln!("{id:?}: {e:?}"),
+                None => match event {
+                    SessionEvent::Requested { path, .. } => {
+                        eprintln!("{id:?} asked for {path}");
+                        if let Some((s, ep)) = server.session(id) {
+                            s.accept(ep).ok();
+                        }
                     }
-                }
-                _ => {}
+                    SessionEvent::Ready { .. } => eprintln!("{id:?} is ready"),
+                    SessionEvent::SubscribeRequested { request_id, .. } => {
+                        // Not this publisher's namespace.
+                        if let Some((s, ep)) = server.session(id) {
+                            s.reject_request(
+                                ep,
+                                request_id,
+                                request_error::DOES_NOT_EXIST,
+                                "only moqqy/clock is here",
+                            )
+                            .ok();
+                        }
+                    }
+                    SessionEvent::Closed { reason } => eprintln!("{id:?} left: {reason}"),
+                    _ => {}
+                },
             }
         }
         let now = SystemTime::now()
@@ -116,24 +109,18 @@ fn main() {
             continue;
         }
         last_tick = now;
-        // A group per second, so each object reaches new subscribers whole.
+        // A group per second, so each new subscriber starts on a fresh
+        // object; the group number is the time, so it keeps rising.
         let text = format!(
             "{:02}:{:02}:{:02} UTC",
             now / 3600 % 24,
             now / 60 % 60,
             now % 60
         );
-        for (&id, m) in &subs {
-            let Some((s, ep)) = server.session(id) else {
-                continue;
-            };
-            for &alias in m.values() {
-                if let Ok(st) = s.open_subgroup(ep, &SubgroupHeader::new(alias, now, 0, 0)) {
-                    s.write_object(ep, st, 0, &Kvps::new(), text.as_bytes())
-                        .ok();
-                    s.close_subgroup(ep, st).ok();
-                }
-            }
+        if clock.start_group(&mut server, b"now", now).is_ok() {
+            clock
+                .write(&mut server, b"now", false, Kvps::new(), text)
+                .expect("the track exists");
         }
         server.flush().ok();
     }

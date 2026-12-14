@@ -155,3 +155,33 @@ then are held and replayed into the new session. `poll(timeout)` returns
 the server's table when it reports `Closed`. `tests/io.rs` connects a raw
 QUIC client and a WebTransport client to one port at once, and has the
 server refuse a third by path.
+
+## Publishing and subscribing (`pubsub`)
+
+`Session` works message by message, which keeps it small and exact, but
+leaves every application to write the same publisher bookkeeping.
+`moqqy::pubsub` holds that once, still sans-io:
+
+- **`Publisher`** owns the tracks of one namespace. It answers SUBSCRIBE for
+  them (refusing unknown tracks with DOES_NOT_EXIST and ranges that have
+  already passed with INVALID_RANGE), picks track aliases, and sends each
+  object written with `write` to every subscriber of the track, on one
+  subgroup stream per group per subscriber, so a slow subscriber holds up
+  only itself. It keeps the objects of the group in progress, and nothing
+  older, so a subscriber asking for the largest object starts at that
+  group's first object (`JoinAt::GroupStart`, the default, which is what a
+  video decoder needs) or at the latest one (`JoinAt::LargestObject`).
+  `start_group` lets the caller number groups, for example by time, so
+  numbers keep rising across restarts. `announce` sends PUBLISH_NAMESPACE,
+  for publishing through a relay. When a subscriber's session cannot open
+  another stream, it misses the rest of that group and picks up at the next.
+- **`Subscriber`** remembers the subscriptions one side made and turns
+  SUBSCRIBE_OK, objects, REQUEST_ERROR and PUBLISH_DONE about them into
+  `SubscriberEvent`s.
+
+Both take every session event and say whether it was theirs, so they sit
+alongside the application's own handling. They find sessions through the
+`SessionSet` trait, which `io::Client`, `io::Server` and `pubsub::One` (one
+session driven by hand) implement. `tests/pubsub.rs` runs a publisher on an
+`io::Server` with raw QUIC and WebTransport subscribers, on every backend
+pair.

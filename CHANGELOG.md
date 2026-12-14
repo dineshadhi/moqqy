@@ -14,6 +14,10 @@ break the API).
   session, and hands back every session's events in turn.
 - `examples/server.rs` serves a clock straight to subscribers, with no relay.
   `examples/clock.rs` takes `--ca` to trust such a server's own CA.
+- `pubsub::Publisher` and `pubsub::Subscriber`: sans-io helpers that answer
+  SUBSCRIBE, fan objects out to every subscriber of a track on any number of
+  sessions, start late joiners at the group in progress, and turn session
+  events into subscription events. Both examples now use them.
 
 ### Changed
 
