@@ -1,16 +1,19 @@
-//! A clock over MoQ: one side publishes the time every second, the other
-//! subscribes and prints it. Works through any draft-18 relay.
+//! A MoQT client on the blocking [`moqqy::io::Client`]. As `pub` it publishes
+//! the time every second, through any draft-18 relay; as `sub` it subscribes
+//! and prints it, from a relay or straight from the `server` example.
+//! `tokio_client` is the same program on tokio.
 //!
 //! ```text
-//! cargo run --example clock -- pub https://relay.example/<token>
-//! cargo run --example clock -- sub https://relay.example/<token>
+//! cargo run --example client -- pub https://relay.example/<token>
+//! cargo run --example client -- sub https://relay.example/<token>
+//! cargo run --example client -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
 //! ```
 //!
 //! `https://` uses WebTransport, `moqt://` uses raw QUIC. Add
 //! `--backend quiche` (with that feature built) to use quiche instead of quinn,
-//! `--namespace` to pick the namespace (default `moqqy/clock`) and
+//! `--namespace` to pick the namespace (default `moqqy/clock`, track `now`),
 //! `--seconds N` to stop after N seconds, and `--ca file.pem` to trust a
-//! server's own CA, such as the one `examples/server.rs` writes.
+//! server's own CA, such as the one the `server` example writes.
 
 use moqqy::coding::{Kvps, TrackNamespace};
 use moqqy::io::{Client, ClientOptions};
@@ -32,7 +35,7 @@ struct Args {
 fn args() -> Args {
     let mut it = std::env::args().skip(1);
     let usage =
-        "usage: clock (pub|sub) <url> [--backend quinn|quiche] [--namespace ns] [--seconds n] [--ca pem]";
+        "usage: client (pub|sub) <url> [--backend quinn|quiche] [--namespace ns] [--seconds n] [--ca pem]";
     let role = it.next().expect(usage);
     let url = it.next().expect(usage);
     let mut a = Args {

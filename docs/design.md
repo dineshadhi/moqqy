@@ -239,4 +239,5 @@ WebTransport requests accepted at any path, and a log line per relay event.
 It sits in its own crate so the library does not depend on `rcgen`.
 `tests/moqqy_relay.rs` runs a publisher, a raw QUIC subscriber and a
 WebTransport subscriber through it on every backend pair, and the Relay CI
-step runs the clock example through the program.
+step publishes through the program with both client examples and
+subscribes with both.

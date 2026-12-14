@@ -1,10 +1,10 @@
-//! The clock server from the `server` example, on tokio: one task, with
-//! `moqqy::tokio::Server` and a one-second interval in a `tokio::select!`.
+//! The `server` example on tokio: one task, with `moqqy::tokio::Server` and a
+//! one-second interval in a `tokio::select!`.
 //!
 //! ```text
 //! cargo run --example tokio_server --features tokio -- --listen 127.0.0.1:4443
-//! cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
-//! cargo run --example clock -- sub https://localhost:4443/ --ca moqqy-server-ca.pem
+//! cargo run --example client -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
+//! cargo run --example client -- sub https://localhost:4443/ --ca moqqy-server-ca.pem
 //! ```
 //!
 //! It takes the same flags as the `server` example: `--cert` and `--key`
