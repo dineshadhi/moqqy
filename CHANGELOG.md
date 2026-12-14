@@ -18,6 +18,12 @@ break the API).
   SUBSCRIBE, fan objects out to every subscriber of a track on any number of
   sessions, start late joiners at the group in progress, and turn session
   events into subscription events. Both examples now use them.
+- `relay::Relay`, a sans-io relay: routes SUBSCRIBE to the session that
+  announced the namespace, holds one upstream subscription per track, fans
+  objects out, and starts late subscribers at the group in progress.
+- `moqqy-relay`, a relay program on one UDP port for raw QUIC and
+  WebTransport clients (in the repository's `moqqy-relay/` crate).
+- `Publisher::write_at`, `remove_track`, `has_track` and `is_empty`.
 
 ### Changed
 

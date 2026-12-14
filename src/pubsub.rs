@@ -24,6 +24,11 @@ use crate::quic::{ConnectionHandle, Endpoint, StreamId};
 use crate::session::{Session, SessionError, SessionEvent};
 use bytes::Bytes;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Track aliases come from one counter for the whole process, so any
+/// number of publishers can share a session without their aliases clashing.
+static NEXT_ALIAS: AtomicU64 = AtomicU64::new(1);
 
 /// Names a session in a [`SessionSet`]: its QUIC connection.
 pub type SessionId = ConnectionHandle;
@@ -134,7 +139,6 @@ pub struct Publisher {
     subs: BTreeMap<(SessionId, u64), Sub>,
     /// PUBLISH_NAMESPACE requests in flight: session -> request id.
     announcing: BTreeMap<SessionId, u64>,
-    next_alias: u64,
 }
 
 impl Publisher {
@@ -145,7 +149,6 @@ impl Publisher {
             tracks: BTreeMap::new(),
             subs: BTreeMap::new(),
             announcing: BTreeMap::new(),
-            next_alias: 1,
         }
     }
 
@@ -323,8 +326,7 @@ impl Publisher {
                 track: name.to_vec(),
             };
         }
-        let alias = self.next_alias;
-        self.next_alias += 1;
+        let alias = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
         if s.accept_subscribe(ep, request_id, alias, largest, Kvps::new())
             .is_err()
         {
@@ -379,14 +381,54 @@ impl Publisher {
             let group = t.group.map_or(0, |g| g + 1);
             self.begin_group(sessions, track, group);
         }
-        let t = self.tracks.get_mut(track).expect("checked above");
-        let group = t.group.expect("a group was started");
+        let t = self.tracks.get(track).expect("checked above");
+        let at = Location::new(t.group.expect("a group was started"), t.next_object);
+        self.emit(sessions, track, at, properties, payload.into());
+        Ok(at)
+    }
+
+    /// Writes an object at a location the caller chooses, as a relay does
+    /// with what it receives. A later group starts that group; within the
+    /// group in progress, the object id must not go backwards. Ids may skip.
+    pub fn write_at(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        at: Location,
+        properties: Kvps,
+        payload: impl Into<Bytes>,
+    ) -> Result<(), PublishError> {
+        let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
+        match t.group {
+            Some(g) if at.group < g => return Err(PublishError::GroupNotAfter),
+            Some(g) if at.group == g && at.object < t.next_object => {
+                return Err(PublishError::ObjectNotAfter)
+            }
+            Some(g) if at.group == g => {}
+            _ => self.begin_group(sessions, track, at.group),
+        }
+        self.emit(sessions, track, at, properties, payload.into());
+        Ok(())
+    }
+
+    /// Sends one object at `at` (in the group in progress) to every
+    /// subscriber that wants it, and caches it for late joiners.
+    fn emit(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        at: Location,
+        properties: Kvps,
+        payload: Bytes,
+    ) {
+        let t = self.tracks.get_mut(track).expect("caller checked");
+        let group = at.group;
         let o = Cached {
-            id: t.next_object,
+            id: at.object,
             properties,
-            payload: payload.into(),
+            payload,
         };
-        t.next_object += 1;
+        t.next_object = at.object + 1;
         let priority = t.priority;
         for (&(session, _), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
             if sub.start_group > group || (sub.start_group == group && o.id < sub.start_object) {
@@ -396,9 +438,24 @@ impl Publisher {
                 send(s, ep, sub, priority, group, &o);
             }
         }
-        let at = Location::new(group, o.id);
         t.cache.push(o);
-        Ok(at)
+    }
+
+    /// Removes a track, ending its subscriptions as [`Publisher::end_track`]
+    /// does. Later SUBSCRIBEs for it are refused.
+    pub fn remove_track(&mut self, sessions: &mut impl SessionSet, track: &[u8]) {
+        self.end_track(sessions, track);
+        self.tracks.remove(track);
+    }
+
+    /// Whether the publisher has no tracks.
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
+    /// Whether a track exists.
+    pub fn has_track(&self, track: &[u8]) -> bool {
+        self.tracks.contains_key(track)
     }
 
     /// Starts a group with a number of your choosing, such as a timestamp,
@@ -528,6 +585,8 @@ pub enum PublishError {
     UnknownTrack,
     #[error("a new group must come after the group in progress")]
     GroupNotAfter,
+    #[error("an object must come after the last one written in its group")]
+    ObjectNotAfter,
 }
 
 /// What happened to a subscription made through a [`Subscriber`].
