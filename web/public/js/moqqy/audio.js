@@ -78,6 +78,15 @@ export async function opusEncoderConfig(sampleRate, bitrate = 64_000) {
   return null;
 }
 
+/** Waits for `promise`, but fails with `message` after `ms`. */
+function within(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(message)), ms))),
+  ]).finally(() => clearTimeout(timer));
+}
+
 function toBase64(bytes) {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
@@ -144,7 +153,12 @@ async function sampleSource(track, onSamples, onError) {
       if (!options.sampleRate) throw e;
     }
   }
-  await ctx.audioWorklet.addModule(new URL("./capture-worklet.js", import.meta.url));
+  try {
+    await within(ctx.audioWorklet.addModule(new URL("./capture-worklet.js", import.meta.url)), 5000, "the audio capture did not load");
+  } catch (e) {
+    ctx.close().catch(() => {});
+    throw e;
+  }
   const node = new AudioWorkletNode(ctx, "moqqy-capture", { numberOfOutputs: 1 });
   let samples = 0;
   node.port.onmessage = ({ data }) => {
@@ -154,13 +168,20 @@ async function sampleSource(track, onSamples, onError) {
   node.onprocessorerror = () => onError(new Error("the audio capture stopped"));
   source.connect(node);
   node.connect(ctx.destination); // silent: the processor writes no output
-  await ctx.resume().catch(() => {});
-  return () => {
+  const stop = () => {
     node.port.onmessage = null;
     source.disconnect();
     node.disconnect();
     ctx.close().catch(() => {});
   };
+  // Web Audio runs on the sound card's clock, so with no way to play sound
+  // (or before the page has been clicked) it may never start.
+  await within(ctx.resume(), 3000, "the browser did not start its audio").catch(() => {});
+  if (ctx.state !== "running") {
+    stop();
+    throw new Error("the browser did not start its audio");
+  }
+  return stop;
 }
 
 /**

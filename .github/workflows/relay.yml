@@ -82,4 +82,13 @@ jobs:
         with:
           node-version: 22
       - run: google-chrome --version && firefox --version
+      # The runner has no sound card. Chrome fakes one, but Firefox runs Web
+      # Audio on a real output's clock, so give it a silent PulseAudio sink.
+      - name: Start a silent sound server
+        working-directory: .
+        run: |
+          sudo apt-get update && sudo apt-get install -y pulseaudio
+          pulseaudio --daemonize --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=silent
+          pactl set-default-sink silent
       - run: node e2e/browser.mjs ${{ matrix.publisher }} ${{ matrix.watcher }}

@@ -266,20 +266,21 @@ async function startPublishing(kind) {
     track.onended = () => stopPublishing();
     pub = { session, publisher, announcement, stream, name, mic, audio, soundNote: micNote };
     if (audio) {
-      try {
-        await audio.start(mic);
-        audio.onerror = (e) => {
-          if (pub?.audio !== audio) return;
-          pub.soundNote = ` No sound: ${e.message}`;
-          setStatus(status, liveMessage(), false, true);
-        };
-      } catch (e) {
-        pub.soundNote = ` No sound: ${e.message}`;
-        pub.audio = null;
+      // Sound starts alongside; the pictures never wait for it.
+      const p = pub;
+      const noSound = (e) => {
+        if (p.audio !== audio) return;
+        p.soundNote = ` No sound: ${e.message}`;
+        p.audio = null;
         audio.stop().catch(() => {});
         mic.stop();
-        pub.mic = null;
-      }
+        p.mic = null;
+        if (pub !== p) return;
+        $("pub-mic").disabled = true;
+        if (p.limitNote !== undefined) setStatus(status, liveMessage(), false, true);
+      };
+      audio.onerror = noSound;
+      audio.start(mic).catch(noSound);
     }
     $("pub-mic").disabled = !pub.mic;
     const deadline = limits.maxSeconds ? Date.now() + limits.maxSeconds * 1000 : null;
