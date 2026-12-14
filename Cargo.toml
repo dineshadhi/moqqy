@@ -54,3 +54,8 @@ webpki-root-certs = { version = "1", optional = true }
 [dev-dependencies]
 rcgen = "0.14"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# The relay program lives beside the library in its own crate, so the
+# library pulls in nothing it needs only to run a server.
+[workspace]
+members = [".", "moqqy-relay"]

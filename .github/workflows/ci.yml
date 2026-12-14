@@ -27,7 +27,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake clang
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --features quinn,quiche -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features quinn,quiche -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.features }}
-      - run: cargo test --no-default-features --features ${{ matrix.features }}
+      - run: cargo test --workspace --no-default-features --features ${{ matrix.features }}
       # The server example and the clock example talk to each other over raw
       # QUIC and WebTransport on one port.
       - name: Examples
@@ -52,6 +52,17 @@ jobs:
           for _ in $(seq 50); do [ -f moqqy-server-ca.pem ] && break; sleep 0.2; done
           ./target/debug/examples/clock sub moqt://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
           ./target/debug/examples/clock sub https://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
+      # The clock publishes through moqqy-relay to a subscriber on each
+      # transport.
+      - name: Relay
+        run: |
+          cargo build -p moqqy-relay --no-default-features --features ${{ matrix.features }}
+          ./target/debug/moqqy-relay --listen 127.0.0.1:4444 --seconds 40 &
+          for _ in $(seq 50); do [ -f moqqy-relay-ca.pem ] && break; sleep 0.2; done
+          ./target/debug/examples/clock pub moqt://localhost:4444/ --ca moqqy-relay-ca.pem --seconds 20 &
+          sleep 1
+          ./target/debug/examples/clock sub moqt://localhost:4444/ --ca moqqy-relay-ca.pem --seconds 4
+          ./target/debug/examples/clock sub https://localhost:4444/ --ca moqqy-relay-ca.pem --seconds 4
 
   msrv:
     # The oldest Rust that Cargo.toml's rust-version promises.
@@ -67,7 +78,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
-      - run: cargo check --all-targets --features quinn,quiche
+      - run: cargo check --workspace --all-targets --features quinn,quiche
 
   package:
     # What would be uploaded to crates.io builds on its own, and the docs build

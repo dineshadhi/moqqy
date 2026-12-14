@@ -10,5 +10,6 @@ pub mod io;
 pub mod message;
 pub mod pubsub;
 pub mod quic;
+pub mod relay;
 pub mod session;
 pub mod wt;

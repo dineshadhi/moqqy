@@ -1,0 +1,21 @@
+[package]
+name = "moqqy-relay"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "A Media over QUIC (draft-18) relay built on moqqy"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dineshadhi/moqqy"
+homepage = "https://moqqy.com"
+# Built from the repository for now; not published to crates.io.
+publish = false
+
+[features]
+default = ["quinn"]
+quinn = ["moqqy/quinn"]
+quiche = ["moqqy/quiche"]
+
+[dependencies]
+moqqy = { path = "..", default-features = false }
+rcgen = "0.14"
+rustls-pki-types = { version = "1", features = ["std"] }

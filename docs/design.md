@@ -185,3 +185,37 @@ alongside the application's own handling. They find sessions through the
 session driven by hand) implement. `tests/pubsub.rs` runs a publisher on an
 `io::Server` with raw QUIC and WebTransport subscribers, on every backend
 pair.
+
+## The relay (`relay`, `moqqy-relay`)
+
+`moqqy::relay::Relay` is a relay with no I/O of its own: it takes every
+session event from every session and reaches sessions through `SessionSet`,
+like the `pubsub` types.
+
+- **Routing.** PUBLISH_NAMESPACE is accepted and recorded; a namespace
+  announced again by another session moves to the newer one (a publisher
+  that reconnects should not wait out its old session's idle timeout). A
+  SUBSCRIBE goes to the session that announced the longest prefix of the
+  track's namespace, or is refused with DOES_NOT_EXIST.
+- **One upstream subscription per track.** The first SUBSCRIBE for a track
+  makes the relay subscribe upstream (asking for the largest object);
+  SUBSCRIBEs that arrive before the publisher answers wait, and are served
+  or refused with the publisher's answer.
+- **Fan-out** uses a `pubsub::Publisher` per track namespace, fed with
+  `Publisher::write_at` at the locations the publisher used. It keeps the
+  group in progress, so later subscribers start at its first object.
+  Objects that arrive out of order within a group are dropped.
+- **Teardown.** When a track's last subscriber leaves, the relay
+  unsubscribes upstream. When the publisher ends the track or its session
+  closes, subscribers get PUBLISH_DONE. PUBLISH_NAMESPACE_DONE only stops new
+  subscriptions; tracks already flowing carry on, as the draft describes.
+
+Track aliases come from one counter for the process, so the relay's
+publishers (one per namespace) never hand out the same alias on a session.
+
+`moqqy-relay/` is a small program around it: an `io::Server`, a `Relay`,
+WebTransport requests accepted at any path, and a log line per relay event.
+It sits in its own crate so the library does not depend on `rcgen`.
+`tests/moqqy_relay.rs` runs a publisher, a raw QUIC subscriber and a
+WebTransport subscriber through it on every backend pair, and the Relay CI
+step runs the clock example through the program.

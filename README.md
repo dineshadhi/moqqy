@@ -136,6 +136,32 @@ cargo run --example server -- --listen 127.0.0.1:4443
 cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
 ```
 
+### Running a relay
+
+`moqqy-relay` is a relay program in this repository, built on
+`moqqy::relay`. Publishers announce a namespace (PUBLISH_NAMESPACE) and
+subscribers subscribe to its tracks, over raw QUIC or WebTransport on one
+port. The relay holds one subscription to the publisher per track, however
+many subscribers it has, and starts late subscribers at the group in
+progress.
+
+```text
+cargo run --release -p moqqy-relay -- --listen 0.0.0.0:4443 --cert cert.pem --key key.pem
+```
+
+Without `--cert` and `--key` it makes a throwaway certificate for
+`localhost` and writes its CA to `moqqy-relay-ca.pem`, which is handy for
+trying it out:
+
+```text
+cargo run -p moqqy-relay -- --listen 127.0.0.1:4443
+cargo run --example clock -- pub moqt://localhost:4443/ --ca moqqy-relay-ca.pem
+cargo run --example clock -- sub https://localhost:4443/ --ca moqqy-relay-ca.pem
+```
+
+It accepts every client, so keep it private or put access control in front
+of it. SUBSCRIBE_NAMESPACE, PUBLISH and TRACK_STATUS are refused for now.
+
 ## Status
 
 | Area | State |
@@ -146,6 +172,7 @@ cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
 | Live interop with Cloudflare's draft-18 relay | Passing in CI on every backend pair |
 | Blocking client and server (`io::Client`, `io::Server`) | Done; the server takes both transports on one port |
 | Publisher and subscriber helpers (`pubsub`) | Done; fan-out, late joiners at the group in progress |
+| Relay (`relay`, `moqqy-relay`) | Done for SUBSCRIBE and PUBLISH_NAMESPACE; no auth, no SUBSCRIBE_NAMESPACE yet |
 | FETCH, SUBSCRIBE_TRACKS | Parsed; requests answered with NOT_SUPPORTED |
 | Async runtime adapters (tokio and others) | Not yet; drive the sans-io types or use `io::Client` |
 
