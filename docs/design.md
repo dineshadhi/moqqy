@@ -156,6 +156,27 @@ the server's table when it reports `Closed`. `tests/io.rs` connects a raw
 QUIC client and a WebTransport client to one port at once, and has the
 server refuse a third by path.
 
+## The tokio drivers (`tokio`)
+
+`moqqy::tokio::Client` and `moqqy::tokio::Server`, behind the `tokio`
+feature, are the async twins of the `io` ones. They share everything but
+the socket with them: `io` keeps the URL parsing, the endpoint and session
+set-up (`Target`), the client's event pump and the server's session table
+(`ServerState`) in crate-private pieces, and each driver adds only its loop.
+The tokio loop sends what is queued, then waits in a `select!` for a
+datagram or the endpoint's next timer, feeds the endpoint, and pumps the
+sessions.
+
+`next_event`, `flush` and `connect` are cancel-safe. Events wait in a queue
+until a call returns them, received datagrams are handed to the endpoint
+in the same poll that took them off the socket, and a packet taken from the
+endpoint that did not fit in the socket buffer is kept and sent first next
+time. The drivers spawn nothing, so they run on a current-thread runtime as
+well as a multi-thread one. `tests/tokio.rs` runs a `Publisher` and a
+`Relay` on a tokio server with tokio clients, on every backend pair and both
+transports, and drops every `next_event` that is not ready on its first
+poll while 200 objects stream through; none may be lost or reordered.
+
 ## Publishing and subscribing (`pubsub`)
 
 `Session` works message by message, which keeps it small and exact, but
