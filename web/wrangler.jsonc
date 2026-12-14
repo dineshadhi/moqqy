@@ -22,8 +22,24 @@
     // The relay the demo connects to. A token goes after the slash.
     "MOQQY_RELAY_BASE": "https://draft-18.cloudflare.mediaoverquic.com"
   },
-  // Optional secret, set with `npx wrangler secret put MOQQY_RELAY_SUB_TOKEN`:
-  // a subscribe-only relay token handed to viewers, so a watch link needs no
-  // token in it. Without it, viewers paste a token or open a link that has one.
+  // Secrets, set in the dashboard (Workers & Pages > moqqy > Settings >
+  // Variables and Secrets) or with `npx wrangler secret put <NAME>`. Deploys
+  // keep them. All are optional; see web/README.md.
+  //
+  //   MOQQY_RELAY_SUB_TOKEN      subscribe-only relay token for viewers, so a
+  //                              watch link needs no token in it
+  //   MOQQY_RELAY_PUB_SUB_TOKEN  publish token the site hands out after a
+  //                              Turnstile check, so visitors can broadcast
+  //                              without a token of their own
+  //   TURNSTILE_SITE_KEY         the Turnstile widget's site key
+  //   TURNSTILE_SECRET_KEY       the Turnstile widget's secret key
+  //
+  // Open publishing turns on only when the last three are all set.
+
+  // How many broadcasts one visitor (IP address) may start per minute
+  // without a token of their own. Counted per Cloudflare location.
+  "ratelimits": [
+    { "name": "PUBLISH_LIMIT", "namespace_id": "71001", "simple": { "limit": 3, "period": 60 } }
+  ],
   "observability": { "enabled": true }
 }

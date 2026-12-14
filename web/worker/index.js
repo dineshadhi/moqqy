@@ -1,14 +1,27 @@
 // The moqqy.com Worker: serves ./public with security headers, redirects
-// www to the bare domain, and answers /api/relay for the demo.
+// www to the bare domain, and answers the demo's small API:
+//
+//   GET  /api/relay    the relay, a watch URL and whether open publishing is on
+//   POST /api/publish  a publish URL and a stream name, after a Turnstile check
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
 const DEFAULT_RELAY = "https://draft-18.cloudflare.mediaoverquic.com";
+const TURNSTILE = "https://challenges.cloudflare.com";
+const SITEVERIFY = `${TURNSTILE}/turnstile/v0/siteverify`;
+
+/** Limits on a broadcast started without the visitor's own token. */
+export const OPEN_LIMITS = { maxSeconds: 300, maxHeight: 720 };
+
+/** Publish URLs handed out per visitor per minute, where no binding limits it. */
+const FALLBACK_LIMIT = 3;
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy": [
     "default-src 'self'",
-    "script-src 'self'",
+    // Turnstile's script and its challenge frame.
+    `script-src 'self' ${TURNSTILE}`,
+    `frame-src ${TURNSTILE}`,
     "style-src 'self'",
     "img-src 'self' data:",
     // WebTransport to any relay the visitor chooses.
@@ -31,25 +44,107 @@ function withHeaders(response, extra = {}) {
   return r;
 }
 
-function json(body, status = 200) {
+function json(body, status = 200, extra = {}) {
   return withHeaders(
     new Response(JSON.stringify(body), {
       status,
       headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
     }),
+    extra,
   );
+}
+
+function relayBase(env) {
+  return (env.MOQQY_RELAY_BASE || DEFAULT_RELAY).replace(/\/+$/, "");
+}
+
+/** Open publishing needs a publish token and both Turnstile keys. */
+export function openPublishing(env) {
+  return !!(env.MOQQY_RELAY_PUB_SUB_TOKEN && env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY);
 }
 
 /** What the demo needs to know about the relay. */
 export function relayInfo(env) {
-  const base = (env.MOQQY_RELAY_BASE || DEFAULT_RELAY).replace(/\/+$/, "");
+  const base = relayBase(env);
   const token = env.MOQQY_RELAY_SUB_TOKEN;
   return {
     relay: base,
     draft: "draft-ietf-moq-transport-18",
     // A subscribe-only URL, only when the site owner chose to share one.
-    watchUrl: token ? `${base}/${token}` : null,
+    watchUrl: token ? `${base}/${encodeURIComponent(token)}` : null,
+    // Set when visitors can publish without a token of their own. The site
+    // key is public by design: the page needs it to show the check.
+    open: openPublishing(env) ? { turnstileSiteKey: env.TURNSTILE_SITE_KEY, ...OPEN_LIMITS } : null,
   };
+}
+
+const WORDS = [
+  "amber", "brisk", "cobalt", "dune", "ember", "fjord", "gale", "harbor", "iris", "juniper", "kelp", "lumen",
+  "maple", "nova", "opal", "pine", "quartz", "reef", "sage", "tide", "umber", "vale", "wren", "zephyr",
+];
+
+/** A stream name nobody else is likely to have: two words and five digits. */
+export function streamName() {
+  const n = crypto.getRandomValues(new Uint32Array(3));
+  return `${WORDS[n[0] % WORDS.length]}-${WORDS[n[1] % WORDS.length]}-${String(n[2] % 100000).padStart(5, "0")}`;
+}
+
+// Used only where the Worker has no PUBLISH_LIMIT binding (local runs).
+// Counts are per isolate, so this is a backstop, not the real limit.
+const fallbackCounts = new Map();
+
+async function allowed(env, key, now = Date.now()) {
+  if (env.PUBLISH_LIMIT) return (await env.PUBLISH_LIMIT.limit({ key })).success;
+  const minute = Math.floor(now / 60_000);
+  const entry = fallbackCounts.get(key);
+  if (!entry || entry.minute !== minute) {
+    if (fallbackCounts.size > 10_000) fallbackCounts.clear();
+    fallbackCounts.set(key, { minute, count: 1 });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= FALLBACK_LIMIT;
+}
+
+async function verifyTurnstile(env, token, ip) {
+  const form = new FormData();
+  form.append("secret", env.TURNSTILE_SECRET_KEY);
+  form.append("response", token);
+  if (ip) form.append("remoteip", ip);
+  try {
+    const r = await fetch(SITEVERIFY, { method: "POST", body: form });
+    const outcome = await r.json();
+    // Cloudflare's test keys report no action, so only a different one fails.
+    return outcome.success === true && (!outcome.action || outcome.action === "publish");
+  } catch {
+    return false;
+  }
+}
+
+async function publish(request, env) {
+  if (request.method !== "POST") return json({ error: "method not allowed" }, 405, { Allow: "POST" });
+  if (!openPublishing(env)) return json({ error: "Publishing without a token is not set up on this site." }, 404);
+  const ip = request.headers.get("CF-Connecting-IP") || "";
+  if (!(await allowed(env, `publish:${ip || "unknown"}`))) {
+    return json({ error: "Too many broadcasts from here in the last minute. Wait a minute and try again." }, 429, {
+      "Retry-After": "60",
+    });
+  }
+  let token = "";
+  try {
+    token = String((await request.json()).turnstile ?? "");
+  } catch {
+    // Handled below as a missing token.
+  }
+  if (!token || token.length > 2048) return json({ error: "The bot check did not run. Reload the page and try again." }, 400);
+  if (!(await verifyTurnstile(env, token, ip))) {
+    return json({ error: "The bot check failed. Reload the page and try again." }, 403);
+  }
+  return json({
+    url: `${relayBase(env)}/${encodeURIComponent(env.MOQQY_RELAY_PUB_SUB_TOKEN)}`,
+    name: streamName(),
+    ...OPEN_LIMITS,
+  });
 }
 
 export default {
@@ -60,9 +155,10 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
     if (url.pathname === "/api/relay") {
-      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405, { Allow: "GET" });
       return json(relayInfo(env));
     }
+    if (url.pathname === "/api/publish") return publish(request, env);
     if (url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
     const response = await env.ASSETS.fetch(request);
     const extra = url.pathname.startsWith("/js/") ? { "Cache-Control": "public, max-age=300" } : {};

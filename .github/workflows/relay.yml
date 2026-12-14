@@ -56,13 +56,19 @@ jobs:
   browser:
     # The moqqy.com video demo in headless Chrome and Firefox, each way round:
     # one tab publishes a fake camera through the relay, another watches it
-    # and must decode frames.
-    name: browser (${{ matrix.publisher }} to ${{ matrix.watcher }})
+    # and must decode frames. The publisher goes live the way a visitor does,
+    # with no token of its own; one more run types the token in instead.
+    name: browser (${{ matrix.publisher }} to ${{ matrix.watcher }}${{ matrix.mode == 'own-token' && ', own token' || '' }})
     strategy:
       fail-fast: false
       matrix:
         publisher: [chrome, firefox]
         watcher: [chrome, firefox]
+        mode: [open]
+        include:
+          - publisher: chrome
+            watcher: chrome
+            mode: own-token
     runs-on: ubuntu-latest
     env:
       MOQQY_RELAY_PUB_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_PUB_SUB_TOKEN }}
@@ -81,4 +87,4 @@ jobs:
         with:
           node-version: 22
       - run: google-chrome --version && firefox --version
-      - run: node e2e/browser.mjs ${{ matrix.publisher }} ${{ matrix.watcher }}
+      - run: node e2e/browser.mjs ${{ matrix.publisher }} ${{ matrix.watcher }} ${{ matrix.mode }}

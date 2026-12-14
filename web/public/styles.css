@@ -658,6 +658,8 @@ details.more summary::before {
 details.more[open] summary::before { transform: rotate(90deg); }
 details.more summary:hover { color: var(--text); }
 details.more .fields { margin-top: 1rem; }
+.bot-check:not(:empty) { margin-top: 1rem; }
+.field input[readonly] { color: var(--text-2); cursor: default; }
 
 .actions-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1.25rem; }
 .actions-row .button { flex: 1 1 auto; }
