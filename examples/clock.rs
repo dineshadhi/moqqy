@@ -9,7 +9,8 @@
 //! `https://` uses WebTransport, `moqt://` uses raw QUIC. Add
 //! `--backend quiche` (with that feature built) to use quiche instead of quinn,
 //! `--namespace` to pick the namespace (default `moqqy/clock`) and
-//! `--seconds N` to stop after N seconds.
+//! `--seconds N` to stop after N seconds, and `--ca file.pem` to trust a
+//! server's own CA, such as the one `examples/server.rs` writes.
 
 use moqqy::coding::{Kvps, TrackNamespace};
 use moqqy::data::SubgroupHeader;
@@ -26,12 +27,13 @@ struct Args {
     backend: Option<Backend>,
     namespace: String,
     seconds: Option<u64>,
+    ca: Option<String>,
 }
 
 fn args() -> Args {
     let mut it = std::env::args().skip(1);
     let usage =
-        "usage: clock (pub|sub) <url> [--backend quinn|quiche] [--namespace ns] [--seconds n]";
+        "usage: clock (pub|sub) <url> [--backend quinn|quiche] [--namespace ns] [--seconds n] [--ca pem]";
     let role = it.next().expect(usage);
     let url = it.next().expect(usage);
     let mut a = Args {
@@ -40,6 +42,7 @@ fn args() -> Args {
         backend: None,
         namespace: "moqqy/clock".into(),
         seconds: None,
+        ca: None,
     };
     while let Some(flag) = it.next() {
         let v = it.next().expect(usage);
@@ -54,6 +57,7 @@ fn args() -> Args {
             }
             "--namespace" => a.namespace = v,
             "--seconds" => a.seconds = Some(v.parse().expect("--seconds takes a number")),
+            "--ca" => a.ca = Some(v),
             _ => panic!("{usage}"),
         }
     }
@@ -69,8 +73,19 @@ fn unix_now() -> u64 {
 
 fn main() {
     let a = args();
+    let extra_roots = match &a.ca {
+        Some(path) => {
+            use rustls_pki_types::{pem::PemObject, CertificateDer};
+            CertificateDer::pem_file_iter(path)
+                .expect("read --ca")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("parse --ca")
+        }
+        None => Vec::new(),
+    };
     let options = ClientOptions {
         backend: a.backend,
+        extra_roots,
         ..Default::default()
     };
     let mut c = Client::connect(&a.url, options, Duration::from_secs(10)).expect("connect");

@@ -1,15 +1,18 @@
-//! A small blocking driver: one UDP socket, one connection, one session.
+//! Small blocking drivers over one UDP socket: [`Client`] runs one session
+//! to a server or relay, [`Server`] accepts many.
 //!
 //! Everything else in moqqy is sans-io. This module is the thinnest loop that
-//! turns it into a working client, for examples, tests and tools that do not
-//! want an async runtime. It uses only `std::net::UdpSocket`. Applications
-//! with their own event loop should drive [`Endpoint`] and [`Session`]
-//! themselves; this file shows how in under 200 lines.
+//! turns it into a working client or server, for examples, tests and tools
+//! that do not want an async runtime. It uses only `std::net::UdpSocket`.
+//! Applications with their own event loop should drive [`Endpoint`] and
+//! [`Session`] themselves; this file shows how.
 
-use crate::quic::{Backend, ClientConfig, Endpoint, Transmit};
+use crate::quic::{
+    Backend, ClientConfig, ConnectionHandle, Endpoint, Event, ServerConfig, Transmit,
+};
 use crate::session::{Session, SessionConfig, SessionEvent, Transport, ALPN, H3_ALPN};
-use rustls_pki_types::CertificateDer;
-use std::collections::VecDeque;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -64,11 +67,9 @@ fn resolve(host: &str, port: u16) -> Result<SocketAddr, IoError> {
 /// over HTTP/3, `moqt://host[:port]/path` is raw QUIC with ALPN `moqt-18`.
 /// The default port is 443 for both.
 pub struct Client {
-    sock: UdpSocket,
+    io: Socket,
     ep: Endpoint,
     session: Session,
-    out: Vec<u8>,
-    inbuf: Vec<u8>,
     events: VecDeque<SessionEvent>,
 }
 
@@ -135,11 +136,9 @@ impl Client {
             },
         );
         let mut c = Client {
-            sock,
+            io: Socket::new(sock),
             ep,
             session,
-            out: Vec::with_capacity(1500),
-            inbuf: vec![0; 65536],
             events: VecDeque::new(),
         };
         let deadline = Instant::now() + timeout;
@@ -187,16 +186,7 @@ impl Client {
 
     /// Sends every packet that is ready.
     pub fn flush(&mut self) -> Result<(), IoError> {
-        let now = Instant::now();
-        while let Some(Transmit { destination, len }) = self.ep.poll_transmit(now, &mut self.out) {
-            match self.sock.send_to(&self.out[..len], destination) {
-                Ok(_) => {}
-                // A full socket buffer drops the packet; QUIC resends it.
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(())
+        self.io.flush(&mut self.ep)
     }
 
     /// Closes the session and lets the close reach the peer.
@@ -210,37 +200,7 @@ impl Client {
     /// One turn: send, wait for a packet or a timer (at most `max`), then
     /// hand what happened to the session.
     fn drive(&mut self, max: Duration) -> Result<(), IoError> {
-        self.flush()?;
-        let now = Instant::now();
-        let mut wait = max;
-        if let Some(t) = self.ep.poll_timeout() {
-            wait = wait.min(t.saturating_duration_since(now));
-        }
-        // Zero means "no timeout" to std; wait at least a millisecond.
-        self.sock
-            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
-        match self.sock.recv_from(&mut self.inbuf) {
-            Ok((n, from)) => {
-                let now = Instant::now();
-                self.ep.handle_datagram(now, from, &self.inbuf[..n]);
-                // Take whatever else is already queued without waiting.
-                self.sock.set_nonblocking(true)?;
-                while let Ok((n, from)) = self.sock.recv_from(&mut self.inbuf) {
-                    self.ep.handle_datagram(now, from, &self.inbuf[..n]);
-                }
-                self.sock.set_nonblocking(false)?;
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(e) => return Err(e.into()),
-        }
-        let now = Instant::now();
-        if self.ep.poll_timeout().is_some_and(|t| t <= now) {
-            self.ep.handle_timeout(now);
-        }
+        self.io.turn(&mut self.ep, max)?;
         self.pump();
         self.flush()
     }
@@ -252,6 +212,318 @@ impl Client {
         }
         while let Some(e) = self.session.poll_event() {
             self.events.push_back(e);
+        }
+    }
+}
+
+/// One UDP socket and the buffers to move packets between it and an
+/// [`Endpoint`]. Shared by [`Client`] and [`Server`].
+struct Socket {
+    sock: UdpSocket,
+    out: Vec<u8>,
+    inbuf: Vec<u8>,
+}
+
+impl Socket {
+    fn new(sock: UdpSocket) -> Socket {
+        Socket {
+            sock,
+            out: Vec::with_capacity(1500),
+            inbuf: vec![0; 65536],
+        }
+    }
+
+    /// Sends every packet the endpoint has ready.
+    fn flush(&mut self, ep: &mut Endpoint) -> Result<(), IoError> {
+        let now = Instant::now();
+        while let Some(Transmit { destination, len }) = ep.poll_transmit(now, &mut self.out) {
+            match self.sock.send_to(&self.out[..len], destination) {
+                Ok(_) => {}
+                // A full socket buffer drops the packet; QUIC resends it.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends, then waits for a packet or the endpoint's next timer (at most
+    /// `max`), and feeds the endpoint what arrived. The endpoint's events
+    /// are left for the caller to take.
+    fn turn(&mut self, ep: &mut Endpoint, max: Duration) -> Result<(), IoError> {
+        self.flush(ep)?;
+        let now = Instant::now();
+        let mut wait = max;
+        if let Some(t) = ep.poll_timeout() {
+            wait = wait.min(t.saturating_duration_since(now));
+        }
+        // Zero means "no timeout" to std; wait at least a millisecond.
+        self.sock
+            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        match self.sock.recv_from(&mut self.inbuf) {
+            Ok((n, from)) => {
+                let now = Instant::now();
+                ep.handle_datagram(now, from, &self.inbuf[..n]);
+                // Take whatever else is already queued without waiting.
+                self.sock.set_nonblocking(true)?;
+                while let Ok((n, from)) = self.sock.recv_from(&mut self.inbuf) {
+                    ep.handle_datagram(now, from, &self.inbuf[..n]);
+                }
+                self.sock.set_nonblocking(false)?;
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            // On some systems an ICMP "port unreachable" from a client that
+            // went away surfaces here; it says nothing about other peers.
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(e) => return Err(e.into()),
+        }
+        let now = Instant::now();
+        if ep.poll_timeout().is_some_and(|t| t <= now) {
+            ep.handle_timeout(now);
+        }
+        Ok(())
+    }
+}
+
+/// Names one session on a [`Server`]. It is the session's QUIC connection.
+pub type SessionId = ConnectionHandle;
+
+/// Options for [`Server::bind`].
+#[derive(Debug)]
+pub struct ServerOptions {
+    /// Which QUIC library to use. Defaults to the first one compiled in.
+    pub backend: Option<Backend>,
+    /// The server's certificate, leaf first.
+    pub cert_chain: Vec<CertificateDer<'static>>,
+    /// The leaf certificate's private key.
+    pub key: PrivateKeyDer<'static>,
+    /// Accept MoQT over raw QUIC (ALPN `moqt-18`, `moqt://` URLs).
+    pub raw_quic: bool,
+    /// Accept MoQT over WebTransport (ALPN `h3`, `https://` URLs).
+    pub webtransport: bool,
+    /// How long a connection may stay silent before it is dropped.
+    pub idle_timeout: Duration,
+}
+
+impl ServerOptions {
+    /// Both transports, the default backend, a 30 second idle timeout.
+    pub fn new(cert_chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> Self {
+        ServerOptions {
+            backend: None,
+            cert_chain,
+            key,
+            raw_quic: true,
+            webtransport: true,
+            idle_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A MoQT server on one UDP socket, for raw QUIC and WebTransport clients
+/// on the same port.
+///
+/// Each client gets its own [`Session`], named by a [`SessionId`].
+/// [`Server::poll`] runs the socket and hands back the next event from any
+/// session; answer it through [`Server::session`]. Over WebTransport the
+/// first event is [`SessionEvent::Requested`] with the client's path, which
+/// must be answered with [`Session::accept`] or [`Session::reject`]. Over
+/// raw QUIC the path comes in [`SessionEvent::Ready`]'s options.
+///
+/// A session's last event is [`SessionEvent::Closed`]; after it the id is
+/// no longer valid.
+pub struct Server {
+    io: Socket,
+    ep: Endpoint,
+    /// Connections whose handshake is still running, with the events they
+    /// had before the transport is known.
+    handshaking: BTreeMap<ConnectionHandle, Vec<Event>>,
+    sessions: BTreeMap<SessionId, Session>,
+    events: VecDeque<(SessionId, SessionEvent)>,
+}
+
+impl Server {
+    /// Listens on `addr` (port 0 picks a free port; see
+    /// [`Server::local_addr`]).
+    pub fn bind(addr: SocketAddr, options: ServerOptions) -> Result<Server, IoError> {
+        let mut alpn = Vec::new();
+        if options.raw_quic {
+            alpn.push(ALPN.to_vec());
+        }
+        if options.webtransport {
+            alpn.push(H3_ALPN.to_vec());
+        }
+        if alpn.is_empty() {
+            return Err(IoError::Quic(crate::quic::Error::Config(
+                "enable raw_quic, webtransport or both".into(),
+            )));
+        }
+        let sock = UdpSocket::bind(addr)?;
+        let local = sock.local_addr()?;
+        let mut config = ServerConfig::new(alpn, options.cert_chain, options.key);
+        config.transport.idle_timeout = options.idle_timeout;
+        let ep = Endpoint::server(options.backend.unwrap_or_default(), local, config)?;
+        Ok(Server {
+            io: Socket::new(sock),
+            ep,
+            handshaking: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            events: VecDeque::new(),
+        })
+    }
+
+    /// The address the socket is bound to.
+    pub fn local_addr(&self) -> Result<SocketAddr, IoError> {
+        Ok(self.io.sock.local_addr()?)
+    }
+
+    /// The open sessions, oldest first.
+    pub fn sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.sessions.keys().copied()
+    }
+
+    /// A session and the shared endpoint, to call [`Session`] methods. Call
+    /// [`Server::flush`] or [`Server::poll`] afterwards to send what they
+    /// queued.
+    pub fn session(&mut self, id: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
+        let s = self.sessions.get_mut(&id)?;
+        Some((s, &mut self.ep))
+    }
+
+    /// The client's address.
+    pub fn remote_address(&self, id: SessionId) -> Option<SocketAddr> {
+        self.ep.remote_address(id)
+    }
+
+    /// Whether the session runs over WebTransport rather than raw QUIC.
+    pub fn is_webtransport(&self, id: SessionId) -> Option<bool> {
+        Some(self.sessions.get(&id)?.transport().is_webtransport())
+    }
+
+    /// Runs the socket until any session has an event or `timeout` passes.
+    /// Returns `Ok(None)` on timeout.
+    pub fn poll(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<(SessionId, SessionEvent)>, IoError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(e) = self.events.pop_front() {
+                return Ok(Some(e));
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                self.flush()?;
+                return Ok(None);
+            };
+            self.io.turn(&mut self.ep, left)?;
+            self.pump();
+            self.flush()?;
+        }
+    }
+
+    /// Sends every packet that is ready.
+    pub fn flush(&mut self) -> Result<(), IoError> {
+        self.io.flush(&mut self.ep)
+    }
+
+    /// Closes one session. Its [`SessionEvent::Closed`] still comes from
+    /// [`Server::poll`].
+    pub fn close(&mut self, id: SessionId, code: u64, reason: &str) {
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.close(&mut self.ep, Instant::now(), code, reason);
+        }
+        self.pump();
+    }
+
+    /// Closes every session and lets the closes reach the clients.
+    pub fn shutdown(mut self, code: u64, reason: &str) -> Result<(), IoError> {
+        let now = Instant::now();
+        for s in self.sessions.values_mut() {
+            s.close(&mut self.ep, now, code, reason);
+        }
+        for &h in self.handshaking.keys() {
+            self.ep.close(now, h, 0, reason.as_bytes());
+        }
+        self.flush()
+    }
+
+    fn pump(&mut self) {
+        let now = Instant::now();
+        while let Some((h, e)) = self.ep.poll_event() {
+            let closed = matches!(e, Event::Closed(_));
+            if let Some(s) = self.sessions.get_mut(&h) {
+                s.handle(&mut self.ep, now, h, &e);
+                while let Some(ev) = s.poll_event() {
+                    self.events.push_back((h, ev));
+                }
+                if closed {
+                    if !self
+                        .events
+                        .iter()
+                        .any(|(id, ev)| *id == h && matches!(ev, SessionEvent::Closed { .. }))
+                    {
+                        self.events.push_back((
+                            h,
+                            SessionEvent::Closed {
+                                reason: "connection closed".into(),
+                            },
+                        ));
+                    }
+                    self.sessions.remove(&h);
+                }
+                continue;
+            }
+            match e {
+                Event::Accepted { .. } => {
+                    self.handshaking.insert(h, Vec::new());
+                }
+                Event::Connected => {
+                    let early = self.handshaking.remove(&h).unwrap_or_default();
+                    let transport = match self.ep.alpn(h).as_deref() {
+                        Some(a) if a == ALPN => Transport::quic(h),
+                        Some(a) if a == H3_ALPN => Transport::webtransport_server(h),
+                        _ => {
+                            self.ep.close(now, h, 0, b"unsupported ALPN");
+                            continue;
+                        }
+                    };
+                    let mut s = Session::server(transport);
+                    s.handle(&mut self.ep, now, h, &Event::Connected);
+                    for ev in &early {
+                        s.handle(&mut self.ep, now, h, ev);
+                    }
+                    while let Some(ev) = s.poll_event() {
+                        self.events.push_back((h, ev));
+                    }
+                    self.sessions.insert(h, s);
+                }
+                Event::Closed(_) => {
+                    self.handshaking.remove(&h);
+                }
+                other => {
+                    if let Some(early) = self.handshaking.get_mut(&h) {
+                        early.push(other);
+                    }
+                }
+            }
+        }
+        // Sessions closed by us or by a MoQT-level error, whose QUIC
+        // connection has not reported Closed yet, are already done.
+        let done: Vec<SessionId> = self
+            .sessions
+            .iter_mut()
+            .filter_map(|(&id, s)| {
+                while let Some(ev) = s.poll_event() {
+                    self.events.push_back((id, ev));
+                }
+                s.is_closed().then_some(id)
+            })
+            .collect();
+        for id in done {
+            self.sessions.remove(&id);
         }
     }
 }

@@ -32,8 +32,8 @@ Website and live video and audio demo: **[moqqy.com](https://moqqy.com)**
 
 ## Quick start
 
-The `io` module has a small blocking client on a UDP socket, enough for
-tools and tests. Applications with their own event loop drive
+The `io` module has a small blocking client and server on a UDP socket,
+enough for tools, tests and small deployments. Applications with their own event loop drive
 `quic::Endpoint` and `session::Session` directly.
 
 ```rust,no_run
@@ -62,6 +62,42 @@ while let Some(event) = client.poll(Duration::from_secs(5))? {
 ```text
 cargo run --example clock -- pub https://draft-18.cloudflare.mediaoverquic.com/<token>
 cargo run --example clock -- sub https://draft-18.cloudflare.mediaoverquic.com/<token>
+```
+
+### Running a server
+
+`io::Server` accepts many clients on one UDP port, over raw QUIC and
+WebTransport alike, and hands back each session's events:
+
+```rust,no_run
+use moqqy::coding::Kvps;
+use moqqy::io::{Server, ServerOptions};
+use moqqy::session::SessionEvent;
+use std::time::Duration;
+# let (cert_chain, key) = todo!();
+
+let mut server = Server::bind("0.0.0.0:4443".parse()?, ServerOptions::new(cert_chain, key))?;
+loop {
+    let Some((id, event)) = server.poll(Duration::from_secs(1))? else { continue };
+    let Some((session, ep)) = server.session(id) else { continue };
+    match event {
+        // WebTransport clients ask for a path first.
+        SessionEvent::Requested { .. } => session.accept(ep)?,
+        SessionEvent::SubscribeRequested { request_id, .. } => {
+            session.accept_subscribe(ep, request_id, 1, None, Kvps::new())?;
+            // ...then open_subgroup and write_object to send to this subscriber.
+        }
+        _ => {}
+    }
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`examples/server.rs` serves a clock this way, with no relay in between:
+
+```text
+cargo run --example server -- --listen 127.0.0.1:4443
+cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
 ```
 
 ## Testing
@@ -105,6 +141,7 @@ relay. See [web/README.md](https://github.com/dineshadhi/moqqy/blob/main/web/REA
 | SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, TRACK_STATUS | Done |
 | WebTransport over HTTP/3, raw QUIC | Done, both backends |
 | Live interop with Cloudflare's draft-18 relay | Passing in CI on every backend pair |
+| Blocking client and server (`io::Client`, `io::Server`) | Done; the server takes both transports on one port |
 | FETCH, SUBSCRIBE_TRACKS | Parsed; requests answered with NOT_SUPPORTED |
 | Async runtime adapters (tokio and others) | Not yet; drive the sans-io types or use `io::Client` |
 

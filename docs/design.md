@@ -131,7 +131,7 @@ methods.
   to handle a short write. `buffered(stream)` shows how much is waiting, for
   a publisher that wants to drop instead of queue.
 
-## The blocking client (`io`)
+## The blocking client and server (`io`)
 
 `moqqy::io::Client` is the thinnest loop that turns the sans-io pieces into
 a working client: one `std::net::UdpSocket`, one connection, one session.
@@ -144,3 +144,14 @@ command-line tools; it is not the only way to run moqqy.
 `tests/io.rs` runs it over real UDP on localhost against a publisher on
 another thread, for every backend pair and both transports.
 `tests/relay.rs` and the `Live relay` workflow use it against a live relay.
+
+`moqqy::io::Server` is the same loop for the other side: one socket, one
+server `Endpoint`, and a `Session` per client. It offers both ALPNs
+(`moqt-18` and `h3`), and only picks the transport for a connection when its
+handshake finishes and the ALPN is known; QUIC events that arrive before
+then are held and replayed into the new session. `poll(timeout)` returns
+`(SessionId, SessionEvent)` from whichever session has one, and
+`session(id)` gives that session with the shared endpoint. A session leaves
+the server's table when it reports `Closed`. `tests/io.rs` connects a raw
+QUIC client and a WebTransport client to one port at once, and has the
+server refuse a third by path.

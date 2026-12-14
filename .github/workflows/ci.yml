@@ -43,6 +43,15 @@ jobs:
         with:
           key: ${{ matrix.features }}
       - run: cargo test --no-default-features --features ${{ matrix.features }}
+      # The server example and the clock example talk to each other over raw
+      # QUIC and WebTransport on one port.
+      - name: Examples
+        run: |
+          cargo build --no-default-features --features ${{ matrix.features }} --examples
+          ./target/debug/examples/server --listen 127.0.0.1:4443 --seconds 30 &
+          for _ in $(seq 50); do [ -f moqqy-server-ca.pem ] && break; sleep 0.2; done
+          ./target/debug/examples/clock sub moqt://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
+          ./target/debug/examples/clock sub https://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
 
   msrv:
     # The oldest Rust that Cargo.toml's rust-version promises.
