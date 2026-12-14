@@ -22,7 +22,9 @@ Website and live video and audio demo: **[moqqy.com](https://moqqy.com)**
 * **Sans-io all the way down.** The MoQT session, the WebTransport layer and
   the QUIC backends are state machines. You hand them bytes, datagrams and
   the current time; they hand back packets to send, timers and events. No
-  async runtime is required, and every layer is tested without sockets.
+  async runtime is required, and every layer is tested without sockets. The
+  `io` module drives it with blocking sockets, and the `tokio` feature adds
+  async drivers.
 * **One API, two QUIC stacks.** The `quinn` and `quiche` features select the
   backend. Code written against moqqy's QUIC API runs unchanged on either.
   Both can be enabled at once and chosen at run time.
@@ -136,6 +138,47 @@ cargo run --example server -- --listen 127.0.0.1:4443
 cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
 ```
 
+### Async with tokio
+
+With the `tokio` feature, `moqqy::tokio::Client` and `moqqy::tokio::Server`
+do the same as the `io` ones on a tokio UDP socket. `next_event().await`
+replaces `poll(timeout)`; it is cancel-safe, so it sits in a
+`tokio::select!` next to your own timers and channels without losing
+anything. Nothing is spawned, and any runtime flavour works.
+
+```toml
+moqqy = { version = "0.1", features = ["tokio"] }
+```
+
+```rust,ignore
+use moqqy::tokio::Server;
+
+let mut server = Server::bind("0.0.0.0:4443".parse()?, ServerOptions::new(cert_chain, key)).await?;
+let mut tick = tokio::time::interval(Duration::from_secs(1));
+loop {
+    tokio::select! {
+        event = server.next_event() => {
+            let (id, event) = event?;
+            if publisher.handle(&mut server, id, &event).is_none() {
+                if let (SessionEvent::Requested { .. }, Some((session, ep))) = (&event, server.session(id)) {
+                    session.accept(ep)?;
+                }
+            }
+        }
+        _ = tick.tick() => {
+            publisher.write(&mut server, b"now", true, Kvps::new(), "tick")?;
+            server.flush().await?;
+        }
+    }
+}
+```
+
+`examples/tokio_server.rs` is the clock server written this way:
+
+```text
+cargo run --example tokio_server --features tokio -- --listen 127.0.0.1:4443
+```
+
 ### Running a relay
 
 `moqqy-relay` is a relay program in this repository, built on
@@ -174,7 +217,7 @@ of it. SUBSCRIBE_NAMESPACE, PUBLISH and TRACK_STATUS are refused for now.
 | Publisher and subscriber helpers (`pubsub`) | Done; fan-out, late joiners at the group in progress |
 | Relay (`relay`, `moqqy-relay`) | Done for SUBSCRIBE and PUBLISH_NAMESPACE; no auth, no SUBSCRIBE_NAMESPACE yet |
 | FETCH, SUBSCRIBE_TRACKS | Parsed; requests answered with NOT_SUPPORTED |
-| Async runtime adapters (tokio and others) | Not yet; drive the sans-io types or use `io::Client` |
+| Async drivers (`tokio` feature) | Done for tokio: `moqqy::tokio::Client` and `Server`, cancel-safe |
 
 The API may change before 1.0, and MoQT itself is still an IETF draft. See
 [docs/design.md](https://github.com/dineshadhi/moqqy/blob/main/docs/design.md) for how the layers fit together and

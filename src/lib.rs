@@ -12,4 +12,6 @@ pub mod pubsub;
 pub mod quic;
 pub mod relay;
 pub mod session;
+#[cfg(feature = "tokio")]
+pub mod tokio;
 pub mod wt;

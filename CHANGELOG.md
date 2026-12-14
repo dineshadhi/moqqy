@@ -24,6 +24,10 @@ break the API).
 - `moqqy-relay`, a relay program on one UDP port for raw QUIC and
   WebTransport clients (in the repository's `moqqy-relay/` crate).
 - `Publisher::write_at`, `remove_track`, `has_track` and `is_empty`.
+- `moqqy::tokio` (feature `tokio`): async `Client` and `Server` on a tokio
+  UDP socket, with cancel-safe `next_event`, working with `pubsub` and
+  `relay` like the blocking ones. `examples/tokio_server.rs` is the clock
+  server on tokio.
 
 ### Changed
 

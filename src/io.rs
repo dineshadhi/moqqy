@@ -4,6 +4,7 @@
 //! Everything else in moqqy is sans-io. This module is the thinnest loop that
 //! turns it into a working client or server, for examples, tests and tools
 //! that do not want an async runtime. It uses only `std::net::UdpSocket`.
+//! The `tokio` feature adds async twins of both in `moqqy::tokio`.
 //! Applications with their own event loop should drive [`Endpoint`] and
 //! [`Session`] themselves; this file shows how.
 
@@ -50,15 +51,132 @@ pub struct ClientOptions {
 /// UDP often goes nowhere; trying addresses in turn would cost a handshake
 /// timeout each, so prefer IPv4.
 fn resolve(host: &str, port: u16) -> Result<SocketAddr, IoError> {
-    let addrs: Vec<SocketAddr> = (host.trim_start_matches('[').trim_end_matches(']'), port)
-        .to_socket_addrs()?
-        .collect();
+    let addrs: Vec<SocketAddr> = (bare_host(host), port).to_socket_addrs()?.collect();
+    prefer_ipv4(host, &addrs)
+}
+
+/// The host without the brackets an IPv6 literal has in a URL.
+pub(crate) fn bare_host(host: &str) -> &str {
+    host.trim_start_matches('[').trim_end_matches(']')
+}
+
+/// The first IPv4 address, or the first address.
+pub(crate) fn prefer_ipv4(host: &str, addrs: &[SocketAddr]) -> Result<SocketAddr, IoError> {
     addrs
         .iter()
         .find(|a| a.is_ipv4())
         .or(addrs.first())
         .copied()
         .ok_or_else(|| IoError::Url(format!("{host} has no address")))
+}
+
+/// A parsed client URL: which transport, which host.
+pub(crate) struct Target {
+    url: url::Url,
+    webtransport: bool,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+}
+
+impl Target {
+    pub(crate) fn parse(url: &str) -> Result<Target, IoError> {
+        let url = url::Url::parse(url).map_err(|e| IoError::Url(e.to_string()))?;
+        let webtransport = match url.scheme() {
+            "https" => true,
+            "moqt" => false,
+            s => return Err(IoError::Url(format!("scheme {s} (use https or moqt)"))),
+        };
+        let host = url
+            .host_str()
+            .ok_or_else(|| IoError::Url("no host".into()))?
+            .to_string();
+        let port = url.port().unwrap_or(443);
+        Ok(Target {
+            url,
+            webtransport,
+            host,
+            port,
+        })
+    }
+
+    /// The local address to bind for reaching `remote`.
+    pub(crate) fn local_for(&self, remote: SocketAddr) -> SocketAddr {
+        if remote.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        }
+        .parse()
+        .expect("literal")
+    }
+
+    /// Starts the QUIC handshake and makes the session.
+    pub(crate) fn start(
+        &self,
+        options: ClientOptions,
+        local: SocketAddr,
+        remote: SocketAddr,
+    ) -> Result<(Endpoint, Session), IoError> {
+        let alpn = if self.webtransport { H3_ALPN } else { ALPN };
+        let mut config = ClientConfig::new(vec![alpn.to_vec()]);
+        config.extra_roots = options.extra_roots;
+        config.transport.keep_alive = Some(Duration::from_secs(5));
+        let backend = options.backend.unwrap_or_default();
+        let mut ep = Endpoint::client(backend, local, config)?;
+        let conn = ep.connect(Instant::now(), remote, &self.host)?;
+        let transport = if self.webtransport {
+            Transport::webtransport_client(conn, &self.url)
+                .map_err(|e| IoError::Url(e.to_string()))?
+        } else {
+            Transport::quic(conn)
+        };
+        let mut path = self.url.path().to_string();
+        if let Some(q) = self.url.query() {
+            path.push('?');
+            path.push_str(q);
+        }
+        let authority = match self.url.port() {
+            Some(p) => format!("{}:{p}", self.host),
+            None => self.host.clone(),
+        };
+        let session = Session::client(
+            transport,
+            SessionConfig {
+                path: Some(path),
+                authority: Some(authority),
+                implementation: options.implementation,
+            },
+        );
+        Ok((ep, session))
+    }
+}
+
+/// Hands the endpoint's events to a client session and collects what the
+/// session reports.
+pub(crate) fn pump_client(
+    ep: &mut Endpoint,
+    session: &mut Session,
+    events: &mut VecDeque<SessionEvent>,
+) {
+    let now = Instant::now();
+    while let Some((h, e)) = ep.poll_event() {
+        session.handle(ep, now, h, &e);
+    }
+    while let Some(e) = session.poll_event() {
+        events.push_back(e);
+    }
+}
+
+/// The reason in the last `Closed` event, for a handshake that failed.
+pub(crate) fn closed_reason(events: &VecDeque<SessionEvent>) -> String {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            SessionEvent::Closed { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// A connected MoQT client.
@@ -80,61 +198,13 @@ impl Client {
         options: ClientOptions,
         timeout: Duration,
     ) -> Result<Client, IoError> {
-        let url = url::Url::parse(url).map_err(|e| IoError::Url(e.to_string()))?;
-        let webtransport = match url.scheme() {
-            "https" => true,
-            "moqt" => false,
-            s => return Err(IoError::Url(format!("scheme {s} (use https or moqt)"))),
-        };
-        let host = url
-            .host_str()
-            .ok_or_else(|| IoError::Url("no host".into()))?
-            .to_string();
-        let port = url.port().unwrap_or(443);
+        let target = Target::parse(url)?;
         let remote = match options.remote {
             Some(r) => r,
-            None => resolve(&host, port)?,
+            None => resolve(&target.host, target.port)?,
         };
-        let local: SocketAddr = if remote.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        }
-        .parse()
-        .expect("literal");
-        let sock = UdpSocket::bind(local)?;
-        let local = sock.local_addr()?;
-
-        let alpn = if webtransport { H3_ALPN } else { ALPN };
-        let mut config = ClientConfig::new(vec![alpn.to_vec()]);
-        config.extra_roots = options.extra_roots.clone();
-        config.transport.keep_alive = Some(Duration::from_secs(5));
-        let backend = options.backend.unwrap_or_default();
-        let mut ep = Endpoint::client(backend, local, config)?;
-        let conn = ep.connect(Instant::now(), remote, &host)?;
-
-        let transport = if webtransport {
-            Transport::webtransport_client(conn, &url).map_err(|e| IoError::Url(e.to_string()))?
-        } else {
-            Transport::quic(conn)
-        };
-        let mut path = url.path().to_string();
-        if let Some(q) = url.query() {
-            path.push('?');
-            path.push_str(q);
-        }
-        let authority = match url.port() {
-            Some(p) => format!("{host}:{p}"),
-            None => host.clone(),
-        };
-        let session = Session::client(
-            transport,
-            SessionConfig {
-                path: Some(path),
-                authority: Some(authority),
-                implementation: options.implementation,
-            },
-        );
+        let sock = UdpSocket::bind(target.local_for(remote))?;
+        let (ep, session) = target.start(options, sock.local_addr()?, remote)?;
         let mut c = Client {
             io: Socket::new(sock),
             ep,
@@ -148,11 +218,7 @@ impl Client {
                 .ok_or(IoError::Timeout)?;
             c.drive(left)?;
             if c.session.is_closed() {
-                let reason = c.events.iter().rev().find_map(|e| match e {
-                    SessionEvent::Closed { reason } => Some(reason.clone()),
-                    _ => None,
-                });
-                return Err(IoError::Closed(reason.unwrap_or_default()));
+                return Err(IoError::Closed(closed_reason(&c.events)));
             }
         }
         Ok(c)
@@ -211,13 +277,7 @@ impl Client {
     }
 
     fn pump(&mut self) {
-        let now = Instant::now();
-        while let Some((h, e)) = self.ep.poll_event() {
-            self.session.handle(&mut self.ep, now, h, &e);
-        }
-        while let Some(e) = self.session.poll_event() {
-            self.events.push_back(e);
-        }
+        pump_client(&mut self.ep, &mut self.session, &mut self.events);
     }
 }
 
@@ -342,41 +402,29 @@ impl ServerOptions {
 /// no longer valid.
 pub struct Server {
     io: Socket,
-    ep: Endpoint,
+    st: ServerState,
+}
+
+/// Everything a server keeps apart from its socket, shared by [`Server`]
+/// and the async server.
+pub(crate) struct ServerState {
+    pub(crate) ep: Endpoint,
     /// Connections whose handshake is still running, with the events they
     /// had before the transport is known.
     handshaking: BTreeMap<ConnectionHandle, Vec<Event>>,
-    sessions: BTreeMap<SessionId, Session>,
-    events: VecDeque<(SessionId, SessionEvent)>,
+    pub(crate) sessions: BTreeMap<SessionId, Session>,
+    pub(crate) events: VecDeque<(SessionId, SessionEvent)>,
 }
 
 impl Server {
     /// Listens on `addr` (port 0 picks a free port; see
     /// [`Server::local_addr`]).
     pub fn bind(addr: SocketAddr, options: ServerOptions) -> Result<Server, IoError> {
-        let mut alpn = Vec::new();
-        if options.raw_quic {
-            alpn.push(ALPN.to_vec());
-        }
-        if options.webtransport {
-            alpn.push(H3_ALPN.to_vec());
-        }
-        if alpn.is_empty() {
-            return Err(IoError::Quic(crate::quic::Error::Config(
-                "enable raw_quic, webtransport or both".into(),
-            )));
-        }
         let sock = UdpSocket::bind(addr)?;
-        let local = sock.local_addr()?;
-        let mut config = ServerConfig::new(alpn, options.cert_chain, options.key);
-        config.transport.idle_timeout = options.idle_timeout;
-        let ep = Endpoint::server(options.backend.unwrap_or_default(), local, config)?;
+        let st = ServerState::new(sock.local_addr()?, options)?;
         Ok(Server {
             io: Socket::new(sock),
-            ep,
-            handshaking: BTreeMap::new(),
-            sessions: BTreeMap::new(),
-            events: VecDeque::new(),
+            st,
         })
     }
 
@@ -387,25 +435,24 @@ impl Server {
 
     /// The open sessions, oldest first.
     pub fn sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
-        self.sessions.keys().copied()
+        self.st.sessions.keys().copied()
     }
 
     /// A session and the shared endpoint, to call [`Session`] methods. Call
     /// [`Server::flush`] or [`Server::poll`] afterwards to send what they
     /// queued.
     pub fn session(&mut self, id: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
-        let s = self.sessions.get_mut(&id)?;
-        Some((s, &mut self.ep))
+        self.st.session(id)
     }
 
     /// The client's address.
     pub fn remote_address(&self, id: SessionId) -> Option<SocketAddr> {
-        self.ep.remote_address(id)
+        self.st.ep.remote_address(id)
     }
 
     /// Whether the session runs over WebTransport rather than raw QUIC.
     pub fn is_webtransport(&self, id: SessionId) -> Option<bool> {
-        Some(self.sessions.get(&id)?.transport().is_webtransport())
+        Some(self.st.sessions.get(&id)?.transport().is_webtransport())
     }
 
     /// Runs the socket until any session has an event or `timeout` passes.
@@ -416,35 +463,83 @@ impl Server {
     ) -> Result<Option<(SessionId, SessionEvent)>, IoError> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(e) = self.events.pop_front() {
+            if let Some(e) = self.st.events.pop_front() {
                 return Ok(Some(e));
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 self.flush()?;
                 return Ok(None);
             };
-            self.io.turn(&mut self.ep, left)?;
-            self.pump();
+            self.io.turn(&mut self.st.ep, left)?;
+            self.st.pump();
             self.flush()?;
         }
     }
 
     /// Sends every packet that is ready.
     pub fn flush(&mut self) -> Result<(), IoError> {
-        self.io.flush(&mut self.ep)
+        self.io.flush(&mut self.st.ep)
     }
 
     /// Closes one session. Its [`SessionEvent::Closed`] still comes from
     /// [`Server::poll`].
     pub fn close(&mut self, id: SessionId, code: u64, reason: &str) {
+        self.st.close(id, code, reason);
+    }
+
+    /// Closes every session and lets the closes reach the clients.
+    pub fn shutdown(mut self, code: u64, reason: &str) -> Result<(), IoError> {
+        self.st.close_all(code, reason);
+        self.flush()
+    }
+}
+
+impl ServerOptions {
+    /// An error if both transports are off.
+    pub(crate) fn check(&self) -> Result<(), IoError> {
+        if !self.raw_quic && !self.webtransport {
+            return Err(IoError::Quic(crate::quic::Error::Config(
+                "enable raw_quic, webtransport or both".into(),
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl ServerState {
+    pub(crate) fn new(local: SocketAddr, options: ServerOptions) -> Result<ServerState, IoError> {
+        options.check()?;
+        let mut alpn = Vec::new();
+        if options.raw_quic {
+            alpn.push(ALPN.to_vec());
+        }
+        if options.webtransport {
+            alpn.push(H3_ALPN.to_vec());
+        }
+        let mut config = ServerConfig::new(alpn, options.cert_chain, options.key);
+        config.transport.idle_timeout = options.idle_timeout;
+        let ep = Endpoint::server(options.backend.unwrap_or_default(), local, config)?;
+        Ok(ServerState {
+            ep,
+            handshaking: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            events: VecDeque::new(),
+        })
+    }
+
+    pub(crate) fn session(&mut self, id: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
+        let s = self.sessions.get_mut(&id)?;
+        Some((s, &mut self.ep))
+    }
+
+    pub(crate) fn close(&mut self, id: SessionId, code: u64, reason: &str) {
         if let Some(s) = self.sessions.get_mut(&id) {
             s.close(&mut self.ep, Instant::now(), code, reason);
         }
         self.pump();
     }
 
-    /// Closes every session and lets the closes reach the clients.
-    pub fn shutdown(mut self, code: u64, reason: &str) -> Result<(), IoError> {
+    pub(crate) fn close_all(&mut self, code: u64, reason: &str) {
         let now = Instant::now();
         for s in self.sessions.values_mut() {
             s.close(&mut self.ep, now, code, reason);
@@ -452,10 +547,9 @@ impl Server {
         for &h in self.handshaking.keys() {
             self.ep.close(now, h, 0, reason.as_bytes());
         }
-        self.flush()
     }
 
-    fn pump(&mut self) {
+    pub(crate) fn pump(&mut self) {
         let now = Instant::now();
         while let Some((h, e)) = self.ep.poll_event() {
             let closed = matches!(e, Event::Closed(_));

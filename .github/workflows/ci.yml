@@ -27,7 +27,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake clang
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --features quinn,quiche -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features quinn,quiche,tokio -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -42,16 +42,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.features }}
-      - run: cargo test --workspace --no-default-features --features ${{ matrix.features }}
-      # The server example and the clock example talk to each other over raw
-      # QUIC and WebTransport on one port.
+      - run: cargo test --workspace --no-default-features --features ${{ matrix.features }},tokio
+      # The server examples (blocking and tokio) and the clock example talk
+      # to each other over raw QUIC and WebTransport on one port.
       - name: Examples
         run: |
-          cargo build --no-default-features --features ${{ matrix.features }} --examples
+          cargo build --no-default-features --features ${{ matrix.features }},tokio --examples
           ./target/debug/examples/server --listen 127.0.0.1:4443 --seconds 30 &
           for _ in $(seq 50); do [ -f moqqy-server-ca.pem ] && break; sleep 0.2; done
           ./target/debug/examples/clock sub moqt://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
           ./target/debug/examples/clock sub https://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
+          rm moqqy-server-ca.pem
+          ./target/debug/examples/tokio_server --listen 127.0.0.1:4445 --seconds 30 &
+          for _ in $(seq 50); do [ -f moqqy-server-ca.pem ] && break; sleep 0.2; done
+          ./target/debug/examples/clock sub moqt://localhost:4445/ --ca moqqy-server-ca.pem --seconds 4
+          ./target/debug/examples/clock sub https://localhost:4445/ --ca moqqy-server-ca.pem --seconds 4
       # The clock publishes through moqqy-relay to a subscriber on each
       # transport.
       - name: Relay
@@ -78,7 +83,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
-      - run: cargo check --workspace --all-targets --features quinn,quiche
+      - run: cargo check --workspace --all-targets --features quinn,quiche,tokio
 
   package:
     # What would be uploaded to crates.io builds on its own, and the docs build
@@ -92,7 +97,7 @@ jobs:
         with:
           key: package
       - run: cargo publish --dry-run
-      - run: cargo doc --no-deps --features quinn,quiche
+      - run: cargo doc --no-deps --features quinn,quiche,tokio
         env:
           RUSTDOCFLAGS: -D warnings
 

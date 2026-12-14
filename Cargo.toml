@@ -23,9 +23,9 @@ include = [
 ]
 
 [package.metadata.docs.rs]
-# docs.rs builds the default quinn backend; quiche needs cmake and clang for
-# BoringSSL, which docs.rs builds cannot rely on.
-features = ["quinn"]
+# docs.rs builds the default quinn backend and the tokio drivers; quiche
+# needs cmake and clang for BoringSSL, which docs.rs builds cannot rely on.
+features = ["quinn", "tokio"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
@@ -34,6 +34,8 @@ default = ["quinn"]
 quinn = ["dep:quinn-proto", "dep:rustls", "dep:webpki-roots"]
 # QUIC backend: Cloudflare quiche (BoringSSL).
 quiche = ["dep:quiche", "dep:boring", "dep:webpki-root-certs"]
+# Async drivers on tokio (`moqqy::tokio`).
+tokio = ["dep:tokio"]
 
 [dependencies]
 bytes = "1"
@@ -51,9 +53,16 @@ quiche = { version = "0.30", optional = true }
 boring = { version = "5", optional = true }
 webpki-root-certs = { version = "1", optional = true }
 
+tokio = { version = "1.38", optional = true, default-features = false, features = ["net", "time", "macros"] }
+
 [dev-dependencies]
 rcgen = "0.14"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+
+[[example]]
+name = "tokio_server"
+required-features = ["tokio"]
 
 # The relay program lives beside the library in its own crate, so the
 # library pulls in nothing it needs only to run a server.
