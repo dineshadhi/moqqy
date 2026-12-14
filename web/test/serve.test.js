@@ -68,3 +68,19 @@ test("pages only link to stylesheets, scripts and icons that exist", async () =>
     site.close();
   }
 });
+
+test("the local server passes POST bodies and headers to the Worker", async () => {
+  const site = await serve(0);
+  try {
+    const r = await fetch(`${site.url}/api/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnstile: "x" }),
+    });
+    // No secrets locally, so open publishing is off: the Worker said so.
+    assert.equal(r.status, 404);
+    assert.match((await r.json()).error, /not set up/);
+  } finally {
+    site.close();
+  }
+});

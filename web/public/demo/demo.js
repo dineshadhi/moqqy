@@ -20,6 +20,9 @@ const store = {
 
 let relayDefault = "https://draft-18.cloudflare.mediaoverquic.com";
 let siteWatchUrl = null;
+// Set when this site lets visitors publish without a token of their own:
+// { turnstileSiteKey, maxSeconds, maxHeight }.
+let openInfo = null;
 
 function randomName() {
   const words = ["amber", "brisk", "cobalt", "dune", "ember", "fjord", "gale", "harbor", "iris", "juniper", "kelp", "lumen"];
@@ -46,6 +49,91 @@ function describe(e) {
     return `The relay said: ${e.message}`;
   }
   return e?.message ?? String(e);
+}
+
+function minutes(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// ---------------------------------------------------------------------
+// Open publishing: a Turnstile check, then the site hands out a publish URL
+// ---------------------------------------------------------------------
+
+const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+let turnstile = null; // { widget, pending: { resolve, reject } | null }
+let turnstileLoad = null;
+
+function loadTurnstile() {
+  turnstileLoad ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = TURNSTILE_SCRIPT;
+    script.async = true;
+    script.onload = () => {
+      const settle = (fn, value) => {
+        const p = turnstile?.pending;
+        if (!p) return;
+        turnstile.pending = null;
+        p[fn](value);
+      };
+      const widget = window.turnstile.render("#pub-check", {
+        sitekey: openInfo.turnstileSiteKey,
+        action: "publish",
+        execution: "execute",
+        appearance: "interaction-only",
+        callback: (token) => settle("resolve", token),
+        "error-callback": () => settle("reject", new Error("The bot check failed. Reload the page and try again.")),
+        "timeout-callback": () => settle("reject", new Error("The bot check timed out. Try again.")),
+      });
+      turnstile = { widget, pending: null };
+      resolve();
+    };
+    script.onerror = () => {
+      turnstileLoad = null;
+      reject(new Error("The bot check could not load. Check your connection, or use your own relay token."));
+    };
+    document.head.append(script);
+  });
+  return turnstileLoad;
+}
+
+async function botCheck() {
+  await loadTurnstile();
+  window.turnstile.reset(turnstile.widget);
+  const token = new Promise((resolve, reject) => (turnstile.pending = { resolve, reject }));
+  window.turnstile.execute(turnstile.widget);
+  return token;
+}
+
+/** Asks the site for a publish URL and a stream name. */
+async function requestBroadcast() {
+  const check = await botCheck();
+  const r = await fetch("/api/publish", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ turnstile: check }),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || !body.url) throw new Error(body.error || `The site could not start a broadcast (${r.status}).`);
+  return body;
+}
+
+/** In open mode the site picks the name and caps the quality. */
+function syncPublishForm() {
+  const own = !!$("pub-token").value.trim();
+  const open = !!openInfo && !own;
+  const name = $("pub-name");
+  name.readOnly = open;
+  if (open) {
+    if (!pub) name.value = "";
+    name.placeholder = "Picked for you when you go live";
+  } else {
+    name.placeholder = "";
+    if (!name.value) name.value = randomName();
+  }
+  const select = $("pub-quality");
+  for (const option of select.options) option.disabled = open && Number(option.value) > openInfo.maxHeight;
+  if (select.selectedOptions[0]?.disabled) select.value = String(openInfo.maxHeight);
 }
 
 function showStats(items) {
@@ -108,17 +196,31 @@ let pub = null; // { session, publisher, announcement, stream, timer }
 async function startPublishing(kind) {
   const status = $("pub-status");
   const token = $("pub-token").value.trim();
-  if (!token) return setStatus(status, "Paste a publish token first.", true);
-  const name = $("pub-name").value.trim() || randomName();
-  $("pub-name").value = name;
-  store.set("relay", $("pub-relay").value.trim());
-  store.set("pubToken", token);
-  store.set("viewToken", $("pub-view-token").value.trim());
+  if (!token && !openInfo) return setStatus(status, "Paste a publish token first.", true);
 
   $("pub-camera").disabled = $("pub-screen").disabled = true;
   try {
+    // With the visitor's own token they choose everything. Without one, the
+    // site checks for bots, then picks the name and sets the limits.
+    let url, name, limits = null;
+    if (token) {
+      name = $("pub-name").value.trim() || randomName();
+      url = relayUrl($("pub-relay").value, token);
+      store.set("relay", $("pub-relay").value.trim());
+      store.set("pubToken", token);
+      store.set("viewToken", $("pub-view-token").value.trim());
+    } else {
+      setStatus(status, "Checking that you're not a bot…");
+      const grant = await requestBroadcast();
+      ({ url, name } = grant);
+      limits = { maxSeconds: grant.maxSeconds, maxHeight: grant.maxHeight };
+    }
+    $("pub-name").value = name;
+
     setStatus(status, kind === "screen" ? "Choose a screen or window…" : "Asking for the camera…");
-    const quality = QUALITY[$("pub-quality").value];
+    const chosen = Number($("pub-quality").value);
+    const height = limits ? Math.min(chosen, limits.maxHeight) : chosen;
+    const quality = QUALITY[Object.keys(QUALITY).filter((h) => Number(h) <= height).pop() ?? 480];
     const stream =
       kind === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false })
@@ -134,7 +236,7 @@ async function startPublishing(kind) {
     preview.play();
 
     setStatus(status, "Connecting to the relay…");
-    const session = await MoqSession.connect(relayUrl($("pub-relay").value, token), { implementation: "moqqy-web-demo/0.1" });
+    const session = await MoqSession.connect(url, { implementation: "moqqy-web-demo/0.1" });
     const namespace = `${NAMESPACE_PREFIX}/${name}`;
     const publisher = new VideoPublisher(session, namespace, { ...quality, fps: 30 });
     const announcement = await session.publishNamespace(namespace);
@@ -146,7 +248,15 @@ async function startPublishing(kind) {
     };
     await publisher.start(track);
     track.onended = () => stopPublishing();
-    pub = { session, publisher, announcement, stream };
+    pub = { session, publisher, announcement, stream, name };
+    const deadline = limits ? Date.now() + limits.maxSeconds * 1000 : null;
+    if (limits) {
+      pub.limit = setTimeout(async () => {
+        if (pub?.publisher !== publisher) return;
+        await stopPublishing(false);
+        setStatus(status, `The broadcast stopped at ${minutes(limits.maxSeconds)}, the limit without your own token. Start again to keep going.`);
+      }, limits.maxSeconds * 1000);
+    }
     // Say so if the camera gives the encoder nothing to send.
     pub.check = setTimeout(() => {
       if (pub?.publisher === publisher && publisher.stats.frames === 0) {
@@ -163,9 +273,10 @@ async function startPublishing(kind) {
 
     const link = new URL("/demo/", location.href);
     link.searchParams.set("watch", name);
-    const viewToken = $("pub-view-token").value.trim();
+    // A link to the site's own relay carries only the name, never a token.
+    const viewToken = token ? $("pub-view-token").value.trim() : "";
     const hash = new URLSearchParams();
-    if ($("pub-relay").value.trim() !== relayDefault) hash.set("relay", $("pub-relay").value.trim());
+    if (token && $("pub-relay").value.trim() !== relayDefault) hash.set("relay", $("pub-relay").value.trim());
     if (viewToken) hash.set("token", viewToken);
     link.hash = hash.toString();
     $("pub-link").value = link.toString();
@@ -173,7 +284,8 @@ async function startPublishing(kind) {
     $("pub-stop").disabled = false;
     setStatus(
       status,
-      `Live as "${name}".${viewToken || siteWatchUrl ? " Share the link below." : " Viewers need a subscribe token for this relay."}`,
+      `Live as "${name}".${viewToken || siteWatchUrl ? " Share the link below." : " Viewers need a subscribe token for this relay."}` +
+        (limits ? ` It stops after ${minutes(limits.maxSeconds)}, the limit without your own token.` : ""),
       false,
       true,
     );
@@ -186,7 +298,7 @@ async function startPublishing(kind) {
         ["Frames sent", s.frames],
         ["Sent", `${(s.bytes / 1e6).toFixed(1)} MB`],
         ["Viewers via relay", publisher.track.subscriberCount],
-        ["Groups", s.groups],
+        deadline ? ["Time left", minutes((deadline - Date.now()) / 1000)] : ["Groups", s.groups],
       ]);
     }, 500);
   } catch (e) {
@@ -201,6 +313,7 @@ async function stopPublishing(clearStatus = true) {
   if (p) {
     clearInterval(p.timer);
     clearTimeout(p.check);
+    clearTimeout(p.limit);
     await p.publisher.stop().catch(() => {});
     await p.announcement.done().catch(() => {});
     p.session.close(0, "publisher stopped");
@@ -211,12 +324,14 @@ async function stopPublishing(clearStatus = true) {
   $("placeholder").hidden = false;
   $("pub-camera").disabled = $("pub-screen").disabled = false;
   $("pub-stop").disabled = true;
+  syncPublishForm();
   if (clearStatus) setStatus($("pub-status"), "Stopped.");
 }
 
 $("pub-camera").onclick = () => startPublishing("camera");
 $("pub-screen").onclick = () => startPublishing("screen");
 $("pub-stop").onclick = () => stopPublishing();
+$("pub-token").oninput = () => syncPublishForm();
 $("pub-copy").onclick = async () => {
   await navigator.clipboard.writeText($("pub-link").value);
   $("pub-copy").textContent = "Copied";
@@ -311,7 +426,9 @@ $("watch-stop").onclick = () => stopWatching();
 
 window.moqqyDemo = {
   state: () => ({
+    open: !!openInfo,
     publishing: !!pub,
+    name: pub?.name ?? null,
     publishStatus: $("pub-status").textContent,
     publishError: $("pub-status").classList.contains("error"),
     sent: pub ? { ...pub.publisher.stats } : null,
@@ -344,6 +461,7 @@ async function init() {
     const info = await (await fetch("/api/relay")).json();
     relayDefault = info.relay || relayDefault;
     siteWatchUrl = info.watchUrl;
+    openInfo = info.open ?? null;
   } catch {
     // Served without the Worker: keep the defaults.
   }
@@ -353,6 +471,16 @@ async function init() {
   $("pub-token").value = store.get("pubToken");
   $("pub-view-token").value = store.get("viewToken");
   $("pub-name").value = randomName();
+  if (openInfo) {
+    $("pub-hint-text").textContent =
+      `No token needed: the site runs a quick bot check, then gives you a random broadcast name. Broadcasts stop after ${minutes(openInfo.maxSeconds)} and anyone with the link can watch while you're live.`;
+    // Start loading the check now, so it is ready by the time they click.
+    loadTurnstile().catch(() => {});
+  } else {
+    // No open publishing here: the token is needed, so show it.
+    $("pub-more").open = true;
+  }
+  syncPublishForm();
   $("watch-relay").value = hash.get("relay") || store.get("relay") || relayDefault;
   $("watch-token").value = hash.get("token") || store.get("watchToken");
   if (siteWatchUrl && !$("watch-token").value) $("watch-token").placeholder = "Not needed: this site provides one";

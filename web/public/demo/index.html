@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#07080d" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
   <meta property="og:title" content="Live video over MoQ · moqqy">
-  <meta property="og:description" content="Publish your camera through a Media over QUIC relay and watch it on another device, right in the browser.">
+  <meta property="og:description" content="Publish a camera or screen over Media over QUIC from the browser, and watch it from another browser.">
   <meta property="og:url" content="https://moqqy.com/demo/">
   <link rel="canonical" href="https://moqqy.com/demo/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -75,9 +75,6 @@
 
       <section class="tabpanel" id="panel-publish" role="tabpanel" aria-labelledby="tab-publish">
         <div class="fields">
-          <label class="field"><span>Publish token</span>
-            <input id="pub-token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="Your relay's publish token">
-          </label>
           <div class="field-row">
             <label class="field"><span>Broadcast name</span>
               <input id="pub-name" class="mono" spellcheck="false" autocomplete="off">
@@ -90,9 +87,12 @@
               </select>
             </label>
           </div>
-          <details class="more">
-            <summary>Relay and viewer token</summary>
+          <details class="more" id="pub-more">
+            <summary>Use your own relay token</summary>
             <div class="fields">
+              <label class="field"><span>Publish token <small>with one, you choose the name and there is no time limit</small></span>
+                <input id="pub-token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="Your relay's publish token">
+              </label>
               <label class="field"><span>Relay</span>
                 <input id="pub-relay" class="mono" type="url" spellcheck="false" autocomplete="off">
               </label>
@@ -114,6 +114,7 @@
           </button>
           <button type="button" class="button danger" id="pub-stop" disabled>Stop</button>
         </div>
+        <div class="bot-check" id="pub-check"></div>
         <p class="status" id="pub-status" role="status" aria-live="polite"></p>
         <div class="share" id="pub-share" hidden>
           <input id="pub-link" readonly aria-label="Watch link">
@@ -121,7 +122,7 @@
         </div>
         <p class="hint">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-          <span>Tokens stay in this browser. Anyone with the share link can watch while you publish, so give viewers a subscribe-only token, not your publish token.</span>
+          <span id="pub-hint-text">Tokens stay in this browser. Anyone with the share link can watch while you publish, so give viewers a subscribe-only token, not your publish token.</span>
         </p>
       </section>
 
@@ -173,7 +174,7 @@
     </div>
     <div>
       <h3>Browser support</h3>
-      <p>Needs WebTransport and WebCodecs: Chrome, Edge or Firefox, or Safari 18.4 and later where WebTransport is on.</p>
+      <p>Needs WebTransport and WebCodecs. Tested in Chrome and Firefox on every change; other browsers with both should work too.</p>
     </div>
     <div>
       <h3>About the delay figure</h3>

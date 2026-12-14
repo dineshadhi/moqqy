@@ -51,11 +51,11 @@
         <span>Now on crates.io</span>
         <span class="arrow" aria-hidden="true">→</span>
       </a>
-      <h1>Live media over QUIC, <span class="grad-text">in plain Rust</span></h1>
+      <h1 id="hero-title">Media Over QUIC</h1>
       <p class="lead">
-        moqqy implements the IETF's Media over QUIC Transport as a sans-io state
-        machine. One API runs on quinn or Cloudflare's quiche, over raw QUIC or
-        WebTransport, and a matching browser client speaks the same bytes.
+        moqqy implements IETF Media over QUIC Transport (draft-18) as sans-io
+        state machines. One API runs on quinn or quiche, over raw QUIC or
+        WebTransport. A JavaScript client for browsers uses the same wire format.
       </p>
       <div class="actions">
         <a class="button primary" href="/demo/">
@@ -71,7 +71,7 @@
         </div>
       </div>
 
-      <figure class="hero-visual" aria-label="A publisher sends media to a MoQ relay, which fans it out to subscribers on quinn, quiche and the browser">
+      <figure class="hero-visual" aria-label="A publisher sends media to a MoQ relay, which fans it out to Rust subscribers over raw QUIC or WebTransport, on quinn or quiche, and to browsers over WebTransport">
         <div class="bar" aria-hidden="true">
           <span class="dots"><i></i><i></i><i></i></span>
           <span class="title">moqt-18 · one track, many viewers</span>
@@ -79,17 +79,17 @@
         </div>
         <svg class="flow flow-wide" viewBox="0 0 980 300" aria-hidden="true">
           <path class="wire" d="M240 150 H385"/>
-          <path class="wire" d="M595 150 C668 150 668 60 740 60"/>
-          <path class="wire" d="M595 150 H740"/>
-          <path class="wire" d="M595 150 C668 150 668 240 740 240"/>
+          <path class="wire" d="M595 150 C655 150 655 60 715 60"/>
+          <path class="wire" d="M595 150 H715"/>
+          <path class="wire" d="M595 150 C655 150 655 240 715 240"/>
           <path class="pkt violet" pathLength="250" d="M240 150 H385"/>
           <path class="pkt cyan d2" pathLength="250" d="M240 150 H385"/>
-          <path class="pkt violet d1" pathLength="250" d="M595 150 C668 150 668 60 740 60"/>
-          <path class="pkt pink d3" pathLength="250" d="M595 150 C668 150 668 60 740 60"/>
-          <path class="pkt cyan d1" pathLength="250" d="M595 150 H740"/>
-          <path class="pkt violet d3" pathLength="250" d="M595 150 H740"/>
-          <path class="pkt pink d1" pathLength="250" d="M595 150 C668 150 668 240 740 240"/>
-          <path class="pkt cyan d3" pathLength="250" d="M595 150 C668 150 668 240 740 240"/>
+          <path class="pkt violet d1" pathLength="250" d="M595 150 C655 150 655 60 715 60"/>
+          <path class="pkt pink d3" pathLength="250" d="M595 150 C655 150 655 60 715 60"/>
+          <path class="pkt cyan d1" pathLength="250" d="M595 150 H715"/>
+          <path class="pkt violet d3" pathLength="250" d="M595 150 H715"/>
+          <path class="pkt pink d1" pathLength="250" d="M595 150 C655 150 655 240 715 240"/>
+          <path class="pkt cyan d3" pathLength="250" d="M595 150 C655 150 655 240 715 240"/>
 
           <rect class="node" x="30" y="105" width="210" height="90" rx="16"/>
           <g class="ico" transform="translate(52 138)"><path d="M3 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM15 11l6-3v8l-6-3"/></g>
@@ -102,20 +102,20 @@
           <text class="label" x="445" y="147">MoQ relay</text>
           <text class="meta" x="445" y="169">draft-18 · fan-out</text>
 
-          <rect class="node" x="740" y="24" width="215" height="72" rx="16"/>
-          <g class="ico" transform="translate(760 48)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label" x="798" y="57">Rust · quinn</text>
-          <text class="meta" x="798" y="77">raw QUIC</text>
+          <rect class="node" x="715" y="24" width="255" height="72" rx="16"/>
+          <g class="ico" transform="translate(735 48)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
+          <text class="label" x="773" y="57">Rust · raw QUIC</text>
+          <text class="meta" x="773" y="77">quinn or quiche</text>
 
-          <rect class="node" x="740" y="114" width="215" height="72" rx="16"/>
-          <g class="ico" transform="translate(760 138)"><path d="M3 5h18v14H3zM3 9h18"/></g>
-          <text class="label" x="798" y="147">Browser</text>
-          <text class="meta" x="798" y="167">WebTransport</text>
+          <rect class="node" x="715" y="114" width="255" height="72" rx="16"/>
+          <g class="ico" transform="translate(735 138)"><path d="M3 5h18v14H3zM3 9h18"/></g>
+          <text class="label" x="773" y="147">Browser</text>
+          <text class="meta" x="773" y="167">WebTransport</text>
 
-          <rect class="node" x="740" y="204" width="215" height="72" rx="16"/>
-          <g class="ico" transform="translate(760 228)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label" x="798" y="237">Rust · quiche</text>
-          <text class="meta" x="798" y="257">WebTransport</text>
+          <rect class="node" x="715" y="204" width="255" height="72" rx="16"/>
+          <g class="ico" transform="translate(735 228)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
+          <text class="label" x="773" y="237">Rust · WebTransport</text>
+          <text class="meta" x="773" y="257">quinn or quiche</text>
         </svg>
         <svg class="flow flow-narrow" viewBox="0 0 360 400" aria-hidden="true">
           <path class="wire" d="M180 86 V150"/>
@@ -141,7 +141,7 @@
 
           <rect class="node" x="8" y="300" width="104" height="88" rx="16"/>
           <g class="ico" transform="translate(48 316)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label mid" x="60" y="362">quinn</text>
+          <text class="label mid" x="60" y="362">Rust</text>
           <text class="meta mid" x="60" y="380">raw QUIC</text>
 
           <rect class="node" x="128" y="300" width="104" height="88" rx="16"/>
@@ -151,13 +151,13 @@
 
           <rect class="node" x="248" y="300" width="104" height="88" rx="16"/>
           <g class="ico" transform="translate(288 316)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label mid" x="300" y="362">quiche</text>
+          <text class="label mid" x="300" y="362">Rust</text>
           <text class="meta mid" x="300" y="380">WebTransport</text>
         </svg>
         <div class="facts">
           <div><b>draft-18</b><span>IETF MoQ Transport</span></div>
           <div><b>2 QUIC stacks</b><span>quinn and quiche</span></div>
-          <div><b>Live in CI</b><span>on Cloudflare's relay</span></div>
+          <div><b>Relay tests in CI</b><span>on Cloudflare's relay</span></div>
           <div><b>No unsafe</b><span>#![forbid(unsafe_code)]</span></div>
         </div>
       </figure>
@@ -167,26 +167,26 @@
   <section class="section" id="features">
     <div class="wrap">
       <div class="section-head center" data-reveal>
-        <span class="eyebrow">Why moqqy</span>
-        <h2>The latency of WebRTC, the reach of a CDN</h2>
+        <span class="eyebrow">Features</span>
+        <h2>What moqqy implements</h2>
         <p>
-          Media over QUIC is the IETF's new protocol for live media. Publishers
-          push tracks of objects to relays, relays fan them out, and QUIC
-          streams keep one late object from holding up the rest. moqqy gives
-          you all of it as plain Rust values.
+          Media over QUIC Transport (MoQT) is an IETF draft protocol for live
+          media. Publishers send tracks of objects to relays, and relays forward
+          them to subscribers. Each subgroup travels on its own QUIC stream, so
+          loss on one stream does not hold up the others.
         </p>
       </div>
 
       <div class="features">
         <article class="feature wide" data-reveal>
           <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M4 12h16M4 17h7"/><path d="M17 4l3 3-3 3"/></svg></div>
-          <h3>Sans-io, every layer</h3>
-          <p>The MoQ session, WebTransport and both QUIC backends are state machines: bytes and time go in, packets and events come out. Bring your own event loop or none at all, and test every layer without a socket.</p>
+          <h3>Sans-io</h3>
+          <p>The MoQT session, the WebTransport layer and both QUIC backends are state machines: bytes and the current time go in; packets, timers and events come out. They run under any event loop, and each layer is tested without sockets.</p>
         </article>
         <article class="feature wide" data-reveal>
           <div class="icon cyan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v6M12 9l-6 5M12 9l6 5"/><circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/></svg></div>
           <h3>One API, two QUIC stacks</h3>
-          <p>Pick quinn (rustls with aws-lc-rs) or quiche (BoringSSL) with a Cargo feature, or build both and choose per connection. Your code does not change.</p>
+          <p>quinn (rustls with aws-lc-rs) or quiche (BoringSSL), chosen with a Cargo feature. With both built, the backend is chosen per connection. Code written against the API runs on either.</p>
         </article>
         <article class="feature" data-reveal>
           <div class="icon pink"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
@@ -195,13 +195,13 @@
         </article>
         <article class="feature" data-reveal>
           <div class="icon green"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
-          <h3>Tested on a real relay</h3>
+          <h3>Tested against Cloudflare's relay</h3>
           <p>CI publishes and subscribes through Cloudflare's draft-18 relay on every pairing of the two backends, over both transports.</p>
         </article>
         <article class="feature" data-reveal>
           <div class="icon amber"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l2 2-2 2M13 18h3"/></svg></div>
-          <h3>A browser client too</h3>
-          <p>A dependency-free JavaScript port publishes and plays live video with WebCodecs. Shared test vectors keep it byte for byte with the crate.</p>
+          <h3>Browser client</h3>
+          <p>A JavaScript port of the session, with no dependencies, runs over the browser's WebTransport. The demo encodes and decodes video with WebCodecs. Shared test vectors check its encoding against the crate's, byte for byte.</p>
         </article>
       </div>
     </div>
@@ -212,13 +212,13 @@
       <div>
         <div class="section-head" data-reveal>
           <span class="eyebrow">Get started</span>
-          <h2>From zero to a live track in minutes</h2>
+          <h2>Getting started</h2>
           <p>quinn is the default backend. quiche builds BoringSSL, so it needs cmake and clang.</p>
         </div>
         <ol class="steps">
           <li data-reveal>
             <h3>Add the crate</h3>
-            <p>Choose the QUIC stack that suits you.</p>
+            <p>Pick a QUIC backend with Cargo features.</p>
             <div class="code" data-tabs>
               <div class="code-bar">
                 <div class="tabs" role="tablist" aria-label="Backend">
@@ -305,10 +305,10 @@ session.<span class="f">subscribe</span>(
     <div class="wrap split">
       <div class="prose" data-reveal>
         <span class="eyebrow">Design</span>
-        <h2>Layers that only talk in plain values</h2>
+        <h2>Layers</h2>
         <p>
-          Each layer hands bytes and events to the one below it and never
-          touches a socket or a clock. Drive the whole stack from your own
+          Each layer passes bytes and events to the next. None of them opens a
+          socket or reads the clock: the caller passes the time in. Drive the whole stack from your own
           event loop, from a test, or from the small blocking client in
           <code>moqqy::io</code>.
         </p>
@@ -320,22 +320,22 @@ session.<span class="f">subscribe</span>(
         <ul class="checks">
           <li>Each request on its own bidirectional stream, as draft-18 asks</li>
           <li>Subgroup streams and datagrams, with object properties and status</li>
-          <li>Partial writes and flow control handled for you</li>
+          <li>Partial writes and QUIC flow control handled in the session</li>
         </ul>
       </div>
       <div class="stack" data-reveal aria-label="The layers of moqqy, from top to bottom">
         <div class="layer"><b>io</b><span>Blocking UDP client for tools and tests</span></div>
         <div class="layer core"><b>session</b><span>MoQT: SETUP, requests, subscriptions, objects</span></div>
-        <div class="layer"><b>wt</b><span>WebTransport over HTTP/3, QPACK, capsules</span></div>
-        <div class="layer"><b>quic</b><span>One sans-io Endpoint API</span></div>
-        <div class="layer-split">
-          <div class="layer"><b>quinn-proto</b><span>rustls + aws-lc-rs</span></div>
-          <div class="layer"><b>quiche</b><span>BoringSSL</span></div>
-        </div>
         <div class="layer-split three">
           <div class="layer"><b>message</b><span>Control messages</span></div>
           <div class="layer"><b>data</b><span>Objects and streams</span></div>
           <div class="layer"><b>coding</b><span>Varints, names, parameters</span></div>
+        </div>
+        <div class="layer"><b>wt</b><span>WebTransport over HTTP/3, for https:// URLs</span></div>
+        <div class="layer"><b>quic</b><span>One sans-io Endpoint API, raw QUIC for moqt://</span></div>
+        <div class="layer-split">
+          <div class="layer"><b>quinn-proto</b><span>rustls + aws-lc-rs</span></div>
+          <div class="layer"><b>quiche</b><span>BoringSSL</span></div>
         </div>
       </div>
     </div>
@@ -345,8 +345,8 @@ session.<span class="f">subscribe</span>(
     <div class="wrap">
       <div class="section-head" data-reveal>
         <span class="eyebrow">Status</span>
-        <h2>Where things stand</h2>
-        <p>moqqy follows draft-ietf-moq-transport-18, the version Cloudflare's relay speaks. It is young, so expect the API to move with the draft.</p>
+        <h2>Status</h2>
+        <p>moqqy follows draft-ietf-moq-transport-18, the version Cloudflare's relay speaks. The API will change as the draft changes.</p>
       </div>
       <div class="status-board" data-reveal>
         <div class="status-row"><b>SETUP, GOAWAY and session close</b><span class="state">Done</span><span class="note">Raw QUIC and WebTransport</span></div>
@@ -364,8 +364,8 @@ session.<span class="f">subscribe</span>(
     <div class="wrap">
       <div class="cta-band" data-reveal>
         <div>
-          <h2>See it run in your browser</h2>
-          <p>Publish your camera through Cloudflare's relay and watch it on another device, with nothing to install.</p>
+          <h2>Live demo</h2>
+          <p>Publish a camera or screen from the browser through Cloudflare's relay, and watch it from another browser.</p>
         </div>
         <div class="actions">
           <a class="button primary" href="/demo/">Open the live demo</a>

@@ -50,7 +50,12 @@ export const assets = {
 export function serve(port = 8787, env = {}) {
   const server = createServer(async (req, res) => {
     try {
-      const request = new Request(new URL(req.url, `http://${req.headers.host ?? "localhost"}`), { method: req.method });
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
+      const request = new Request(new URL(req.url, `http://${req.headers.host ?? "localhost"}`), { method: req.method, headers, body });
       const response = await worker.fetch(request, { ...env, ASSETS: assets });
       res.writeHead(response.status, Object.fromEntries(response.headers));
       res.end(Buffer.from(await response.arrayBuffer()));
@@ -65,6 +70,10 @@ export function serve(port = 8787, env = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { url } = await serve(Number(process.argv[2] ?? 8787), { MOQQY_RELAY_BASE: process.env.MOQQY_RELAY_BASE });
+  // The same names as the Worker's vars and secrets. Cloudflare's Turnstile
+  // test keys (see web/README.md) let open publishing run locally.
+  const names = ["MOQQY_RELAY_BASE", "MOQQY_RELAY_SUB_TOKEN", "MOQQY_RELAY_PUB_SUB_TOKEN", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"];
+  const env = Object.fromEntries(names.filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
+  const { url } = await serve(Number(process.argv[2] ?? 8787), env);
   console.log(`moqqy.com running at ${url}`);
 }
