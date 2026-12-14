@@ -241,7 +241,8 @@ fn subscribe_and_receive_a_group() {
             }
         )));
 
-        // One group: two small objects, one large, then end of group.
+        // One group: two small objects, one large, one empty, then end of
+        // group.
         let big: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
         let lo = &mut m.lo;
         let s = m.s.as_mut().unwrap();
@@ -254,10 +255,11 @@ fn subscribe_and_receive_a_group() {
             .unwrap();
         s.write_object(&mut lo.b, st, 2, &Kvps::new(), &big)
             .unwrap();
-        s.write_status(&mut lo.b, st, 3, ObjectStatus::EndOfGroup)
+        s.write_object(&mut lo.b, st, 3, &Kvps::new(), b"").unwrap();
+        s.write_status(&mut lo.b, st, 4, ObjectStatus::EndOfGroup)
             .unwrap();
         s.close_subgroup(&mut lo.b, st).unwrap();
-        m.run(|m| m.client_objects().len() == 4);
+        m.run(|m| m.client_objects().len() == 5);
 
         let objs = m.client_objects();
         for (i, o) in objs.iter().enumerate() {
@@ -273,7 +275,10 @@ fn subscribe_and_receive_a_group() {
         assert_eq!(&objs[1].payload[..], b"tock");
         assert_eq!(objs[2].payload.len(), big.len());
         assert_eq!(&objs[2].payload[..], &big[..]);
-        assert_eq!(objs[3].status, Some(ObjectStatus::EndOfGroup));
+        // An empty object is an object, not a status.
+        assert!(objs[3].payload.is_empty());
+        assert_eq!(objs[3].status, None);
+        assert_eq!(objs[4].status, Some(ObjectStatus::EndOfGroup));
 
         let lo = &mut m.lo;
         m.s.as_mut()
