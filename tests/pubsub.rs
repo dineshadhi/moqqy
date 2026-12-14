@@ -244,7 +244,17 @@ fn publisher_fans_out_and_late_joiners_start_at_the_group() {
                     assert_eq!(request_id, ida);
                     break;
                 }
-                PublisherEvent::Refused { .. } => {}
+                // The refusal of "audio" above, with what b was told.
+                PublisherEvent::Refused {
+                    request_id,
+                    code,
+                    reason,
+                    ..
+                } => {
+                    assert_eq!(request_id, idx);
+                    assert_eq!(code, request_error::DOES_NOT_EXIST);
+                    assert_eq!(reason, "no such track");
+                }
                 e => panic!("unexpected {e:?}"),
             }
         }
