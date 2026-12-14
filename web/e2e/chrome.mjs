@@ -103,6 +103,7 @@ export async function startChrome(extraArgs = []) {
   });
   return {
     port,
+    open: (url) => Page.open(port, url),
     async stop() {
       chrome.kill();
       await sleep(500);

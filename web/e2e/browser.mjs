@@ -1,25 +1,39 @@
 // End-to-end check of the browser demo against a live MoQ relay.
 //
-// Starts the site locally (through the real Worker), opens two tabs in
-// headless Chrome with a fake camera, publishes from one through the relay and
-// watches from the other, then checks that the watcher decoded frames. Chrome
-// is driven over the DevTools protocol with Node's built-in WebSocket, so
-// there is nothing to install.
+// Starts the site locally (through the real Worker), opens two tabs in a
+// headless browser with a fake camera, publishes from one through the relay
+// and watches from the other, then checks that the watcher decoded frames.
+// Chrome is driven over the DevTools protocol and Firefox over WebDriver
+// BiDi, both with Node's built-in WebSocket, so there is nothing to install.
 //
-//   MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs
+//   MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs [publisher] [watcher]
 //
-// Optional: CHROME (path to the browser), MOQQY_RELAY_BASE (relay base URL).
-// Tokens are never printed.
+// Each browser is chrome or firefox; the publisher defaults to chrome and
+// the watcher to the publisher's browser.
+//
+// Optional: CHROME or FIREFOX (path to the browser), MOQQY_RELAY_BASE (relay
+// base URL). Tokens are never printed.
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
 import { serve } from "../serve.js";
-import { Page, startChrome, waitFor } from "./chrome.mjs";
+import { startChrome, waitFor } from "./chrome.mjs";
+import { startFirefox } from "./firefox.mjs";
 
 const PUB_TOKEN = process.env.MOQQY_RELAY_PUB_SUB_TOKEN;
 const SUB_TOKEN = process.env.MOQQY_RELAY_SUB_TOKEN;
 const RELAY = process.env.MOQQY_RELAY_BASE || "https://draft-18.cloudflare.mediaoverquic.com";
 const FRAMES_WANTED = 30;
+const PUB_BROWSER = process.argv[2] || "chrome";
+const WATCH_BROWSER = process.argv[3] || PUB_BROWSER;
+const START = { chrome: startChrome, firefox: startFirefox };
+
+for (const b of [PUB_BROWSER, WATCH_BROWSER]) {
+  if (!START[b]) {
+    console.error(`Unknown browser ${b}: use chrome or firefox.`);
+    process.exit(2);
+  }
+}
 
 if (!PUB_TOKEN || !SUB_TOKEN) {
   console.log("Skipping the browser e2e: set MOQQY_RELAY_PUB_SUB_TOKEN and MOQQY_RELAY_SUB_TOKEN.");
@@ -27,18 +41,21 @@ if (!PUB_TOKEN || !SUB_TOKEN) {
 }
 
 const site = await serve(0, { MOQQY_RELAY_BASE: RELAY });
-const chrome = await startChrome();
+const browsers = {};
+for (const b of new Set([PUB_BROWSER, WATCH_BROWSER])) browsers[b] = await START[b]();
 const pages = [];
 const name = `e2e-${Date.now().toString(36)}`;
 let failed = false;
 
 try {
-  const publisher = await Page.open(chrome.port, `${site.url}/demo/`);
+  const publisher = await browsers[PUB_BROWSER].open(`${site.url}/demo/`);
   pages.push(publisher);
   await waitFor("the demo page", () => publisher.eval(() => !!window.moqqyDemo));
-  console.log("browser:", await publisher.eval(() => navigator.userAgent));
+  console.log(`publisher in ${PUB_BROWSER}, watcher in ${WATCH_BROWSER}`);
+  console.log("publisher browser:", await publisher.eval(() => navigator.userAgent));
   const features = await publisher.eval(() => ({ webTransport: "WebTransport" in window, webCodecs: "VideoEncoder" in window }));
   console.log("features:", JSON.stringify(features));
+  console.log("codecs:", JSON.stringify(await publisher.eval(() => window.moqqyDemo.codecSupport())));
 
   // Publisher: fill the form and share the fake camera.
   await publisher.eval(
@@ -65,7 +82,7 @@ try {
   console.log("publisher: live, codec", await publisher.eval(() => window.moqqyDemo.state().sent.codec));
 
   // Watcher: open the share link with the subscribe-only token in the hash.
-  const watcher = await Page.open(chrome.port, `${site.url}/demo/?watch=${name}#${new URLSearchParams({ relay: RELAY, token: SUB_TOKEN })}`);
+  const watcher = await browsers[WATCH_BROWSER].open(`${site.url}/demo/?watch=${name}#${new URLSearchParams({ relay: RELAY, token: SUB_TOKEN })}`);
   pages.push(watcher);
   const watched = await waitFor(
     `${FRAMES_WANTED} decoded frames`,
@@ -97,11 +114,13 @@ try {
   failed = true;
   console.error("FAIL:", e.message);
   for (const [i, p] of pages.entries()) {
+    const state = await p.eval(() => window.moqqyDemo?.state()).catch(() => null);
+    if (state) console.error(`  tab ${i} state: ${JSON.stringify(state)}`);
     for (const line of p.logs) console.error(`  tab ${i} ${line}`);
   }
 } finally {
   for (const p of pages) p.close();
-  await chrome.stop();
+  for (const b of Object.values(browsers)) await b.stop();
   site.close();
 }
 process.exit(failed ? 1 : 0);

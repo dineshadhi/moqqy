@@ -86,7 +86,8 @@ port of the MoQT session for browsers, and a live video demo that publishes a
 camera or screen with WebCodecs and plays it in another browser. Shared wire
 vectors (`tests/web_vectors.rs`) keep the JavaScript port byte for byte
 compatible with this crate, and the `Live relay` workflow runs the demo in
-headless Chrome through the same relay. See [web/README.md](https://github.com/dineshadhi/moqqy/blob/main/web/README.md).
+headless Chrome and Firefox, each publishing to the other, through the same
+relay. See [web/README.md](https://github.com/dineshadhi/moqqy/blob/main/web/README.md).
 
 ## Features
 

@@ -12,7 +12,8 @@ build step.
 | `wrangler.jsonc` | Worker config, including the `moqqy.com` custom domains |
 | `serve.js` | Runs the same Worker locally under Node, with `public/` as the assets |
 | `test/` | Unit tests (`node --test`), including wire vectors shared with the Rust crate |
-| `e2e/browser.mjs` | Headless Chrome publishes a fake camera through a live relay and a second tab watches it |
+| `e2e/browser.mjs` | Headless Chrome or Firefox publishes a fake camera through a live relay and a second tab, in either browser, watches it |
+| `e2e/chrome.mjs`, `e2e/firefox.mjs` | Drive Chrome over the DevTools protocol and Firefox over WebDriver BiDi, with no packages |
 | `e2e/screenshots.mjs` | Full-page screenshots of every page at desktop and phone sizes, dark and light; CI keeps them as the `site-screenshots` artifact |
 
 ## The browser client
@@ -44,7 +45,7 @@ a new group, so a viewer that joins late starts at the next keyframe.
 ```sh
 node serve.js            # http://localhost:8787
 node --test              # unit tests
-MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs
+MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs chrome firefox  # publisher, watcher
 node e2e/screenshots.mjs # PNGs in ./screenshots
 ```
 

@@ -2,7 +2,19 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { packFrame, unpackFrame, fitSize, nowMicros, FLAG_KEY, FLAG_CONFIG } from "../public/js/moqqy/media.js";
+import {
+  packFrame,
+  unpackFrame,
+  fitSize,
+  nowMicros,
+  FLAG_KEY,
+  FLAG_CONFIG,
+  codecName,
+  isAnnexB,
+  annexBNalTypes,
+  avccParameterSets,
+  normalizeAnnexB,
+} from "../public/js/moqqy/media.js";
 
 test("a keyframe with its config round-trips", () => {
   const data = Uint8Array.of(0, 0, 0, 1, 0x67, 0x42);
@@ -36,4 +48,48 @@ test("timestamps are microseconds since the epoch", () => {
   const t = nowMicros();
   assert.ok(Math.abs(t / 1000 - Date.now()) < 1000);
   assert.ok(Number.isSafeInteger(t));
+});
+
+const SPS = Uint8Array.of(0x67, 0x42, 0xe0, 0x1f, 0xaa);
+const PPS = Uint8Array.of(0x68, 0xce, 0x3c, 0x80);
+const IDR = Uint8Array.of(0x65, 0x88, 0x84, 0x00);
+const SLICE = Uint8Array.of(0x41, 0x9a, 0x02);
+const sc = (...units) => Uint8Array.from(units.flatMap((u) => [0, 0, 0, 1, ...u]));
+const lp = (...units) => Uint8Array.from(units.flatMap((u) => [0, 0, (u.length >> 8) & 0xff, u.length & 0xff, ...u]));
+// avcC: version, profile, compat, level, 0xff (4-byte lengths), 0xe1 (1 SPS), SPS, 1 PPS, PPS.
+const AVCC = Uint8Array.of(1, 0x42, 0xe0, 0x1f, 0xff, 0xe1, 0, SPS.length, ...SPS, 1, 0, PPS.length, ...PPS);
+
+test("codecName gives everyday names", () => {
+  assert.equal(codecName("avc1.42E01F"), "H.264");
+  assert.equal(codecName("vp8"), "VP8");
+  assert.equal(codecName("vp09.00.10.08"), "VP9");
+  assert.equal(codecName("hev1.1.6.L93.B0"), "hev1.1.6.L93.B0");
+});
+
+test("Annex B helpers find start codes and NAL types", () => {
+  assert.ok(isAnnexB(sc(IDR)));
+  assert.ok(isAnnexB(Uint8Array.of(0, 0, 1, 0x65)));
+  assert.ok(!isAnnexB(lp(IDR)));
+  assert.deepEqual(annexBNalTypes(sc(SPS, PPS, IDR)), [7, 8, 5]);
+});
+
+test("avccParameterSets reads the SPS and PPS", () => {
+  assert.deepEqual(avccParameterSets(AVCC), [SPS, PPS]);
+  assert.deepEqual(avccParameterSets(Uint8Array.of(0, 1, 2)), []);
+});
+
+test("normalizeAnnexB leaves good Annex B alone", () => {
+  const key = sc(SPS, PPS, IDR);
+  assert.equal(normalizeAnnexB(key, { keyframe: true, parameterSets: [SPS, PPS] }), key);
+  const delta = sc(SLICE);
+  assert.equal(normalizeAnnexB(delta, { parameterSets: [SPS, PPS] }), delta);
+});
+
+test("normalizeAnnexB adds missing parameter sets to keyframes", () => {
+  assert.deepEqual(normalizeAnnexB(sc(IDR), { keyframe: true, parameterSets: [SPS, PPS] }), sc(SPS, PPS, IDR));
+});
+
+test("normalizeAnnexB rewrites length-prefixed frames", () => {
+  assert.deepEqual(normalizeAnnexB(lp(IDR), { keyframe: true, parameterSets: avccParameterSets(AVCC) }), sc(SPS, PPS, IDR));
+  assert.deepEqual(normalizeAnnexB(lp(SLICE, SLICE)), sc(SLICE, SLICE));
 });

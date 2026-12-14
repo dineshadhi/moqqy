@@ -18,6 +18,12 @@ break the API).
 - The browser client's data stream decoder grows its buffer by doubling
   instead of copying everything received so far on every chunk, and waits
   for a whole object before parsing it again.
+- The browser video demo sends VP8 first, which every browser with
+  WebCodecs can decode, so a Firefox viewer can watch a Chrome publisher.
+  H.264 keyframes, when used, always carry their SPS and PPS in Annex B.
+- The browser demo says plainly when the camera gives no frames or the
+  video cannot be encoded or decoded, instead of sitting silent.
+- The browser end-to-end test runs in Chrome and Firefox, each way round.
 
 ### Fixed
 
