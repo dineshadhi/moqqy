@@ -13,12 +13,11 @@
 //! server's own CA, such as the one `examples/server.rs` writes.
 
 use moqqy::coding::{Kvps, TrackNamespace};
-use moqqy::data::SubgroupHeader;
 use moqqy::io::{Client, ClientOptions};
-use moqqy::message::{publish_done, ParamsExt, SubscriptionFilter};
-use moqqy::quic::{Backend, StreamId};
+use moqqy::message::SubscriptionFilter;
+use moqqy::pubsub::{Publisher, PublisherEvent, Subscriber, SubscriberEvent};
+use moqqy::quic::Backend;
 use moqqy::session::SessionEvent;
-use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Args {
@@ -108,48 +107,32 @@ fn done(stop_at: Option<Instant>) -> bool {
 }
 
 fn publish(c: &mut Client, ns: TrackNamespace, stop_at: Option<Instant>) -> Result<(), String> {
+    let mut clock = Publisher::new(ns);
+    clock.add_track("now", 0);
     let (s, ep) = c.session();
-    s.publish_namespace(ep, ns, Kvps::new())
-        .map_err(|e| e.to_string())?;
-    // Subscriptions we serve: request id -> (alias, open subgroup and its group).
-    let mut subs: HashMap<u64, (u64, Option<(u64, StreamId)>)> = HashMap::new();
-    let mut next_alias = 1;
+    clock.announce(s, ep).map_err(|e| e.to_string())?;
     let mut last_tick = 0;
     while !done(stop_at) {
         if let Some(e) = c
             .poll(Duration::from_millis(100))
             .map_err(|e| e.to_string())?
         {
-            let (s, ep) = c.session();
-            match e {
-                SessionEvent::RequestOk { .. } => eprintln!("namespace published"),
-                SessionEvent::RequestError { reason, code, .. } => {
+            let id = c.id();
+            match clock.handle(c, id, &e) {
+                Some(PublisherEvent::Announced { .. }) => eprintln!("namespace published"),
+                Some(PublisherEvent::AnnounceRefused { code, reason, .. }) => {
                     return Err(format!("refused: {code:#x} {reason}"))
                 }
-                SessionEvent::SubscribeRequested {
-                    request_id, name, ..
-                } if name == b"now" => {
-                    eprintln!("subscriber {request_id} joined");
-                    s.accept_subscribe(ep, request_id, next_alias, None, Kvps::new())
-                        .map_err(|e| e.to_string())?;
-                    subs.insert(request_id, (next_alias, None));
-                    next_alias += 1;
+                Some(PublisherEvent::Subscribed { request_id, .. }) => {
+                    eprintln!("subscriber {request_id} joined")
                 }
-                SessionEvent::SubscribeRequested { request_id, .. } => {
-                    s.reject_request(
-                        ep,
-                        request_id,
-                        moqqy::message::request_error::DOES_NOT_EXIST,
-                        "only 'now' is here",
-                    )
-                    .ok();
+                Some(PublisherEvent::Unsubscribed { request_id, .. }) => {
+                    eprintln!("subscriber {request_id} left")
                 }
-                SessionEvent::Unsubscribed { request_id } => {
-                    eprintln!("subscriber {request_id} left");
-                    subs.remove(&request_id);
-                }
-                SessionEvent::Closed { reason } => return Err(format!("closed: {reason}")),
                 _ => {}
+            }
+            if let SessionEvent::Closed { reason } = e {
+                return Err(format!("closed: {reason}"));
             }
         }
         let now = unix_now();
@@ -157,52 +140,36 @@ fn publish(c: &mut Client, ns: TrackNamespace, stop_at: Option<Instant>) -> Resu
             continue;
         }
         last_tick = now;
-        // One group per minute, one object per second.
-        let (group, object) = (now / 60, now % 60);
+        // One group per minute, numbered by the minute so numbers keep
+        // rising if the clock restarts; one object per second.
+        if clock.position(b"now").is_none_or(|at| at.group != now / 60) {
+            clock
+                .start_group(c, b"now", now / 60)
+                .map_err(|e| e.to_string())?;
+        }
         let text = format!(
             "{:02}:{:02}:{:02} UTC",
             now / 3600 % 24,
             now / 60 % 60,
             now % 60
         );
-        let (s, ep) = c.session();
-        for (alias, open) in subs.values_mut() {
-            if open.is_some_and(|(g, _)| g != group) {
-                let (_, st) = open.take().unwrap();
-                s.close_subgroup(ep, st).ok();
-            }
-            if open.is_none() {
-                let st = s
-                    .open_subgroup(ep, &SubgroupHeader::new(*alias, group, 0, 0))
-                    .map_err(|e| e.to_string())?;
-                *open = Some((group, st));
-            }
-            let (_, st) = open.unwrap();
-            s.write_object(ep, st, object, &Kvps::new(), text.as_bytes())
-                .map_err(|e| e.to_string())?;
-        }
-        if !subs.is_empty() {
+        clock
+            .write(c, b"now", false, Kvps::new(), text.clone())
+            .map_err(|e| e.to_string())?;
+        if clock.subscribers(b"now") > 0 {
             println!("{text}");
         }
     }
-    let (s, ep) = c.session();
-    for (rid, (_, open)) in subs {
-        if let Some((_, st)) = open {
-            s.close_subgroup(ep, st).ok();
-        }
-        s.publish_done(ep, rid, publish_done::TRACK_ENDED, 0, "clock stopped")
-            .ok();
-    }
+    clock.end_track(c, b"now");
     c.poll(Duration::from_millis(200)).ok();
     Ok(())
 }
 
 fn subscribe(c: &mut Client, ns: TrackNamespace, stop_at: Option<Instant>) -> Result<(), String> {
+    let mut sub = Subscriber::new();
     let (s, ep) = c.session();
-    let mut params = Kvps::new();
-    params.set_subscription_filter(SubscriptionFilter::LargestObject);
-    let rid = s
-        .subscribe(ep, ns, "now", params)
+    let rid = sub
+        .subscribe(s, ep, ns, "now", SubscriptionFilter::LargestObject)
         .map_err(|e| e.to_string())?;
     let mut count = 0;
     while !done(stop_at) {
@@ -212,32 +179,37 @@ fn subscribe(c: &mut Client, ns: TrackNamespace, stop_at: Option<Instant>) -> Re
         else {
             continue;
         };
-        match e {
-            SessionEvent::SubscribeOk { track_alias, .. } => {
-                eprintln!("subscribed, track alias {track_alias}")
+        if let SessionEvent::Closed { reason } = &e {
+            return Err(format!("closed: {reason}"));
+        }
+        match sub.handle(c.id(), &e) {
+            Some(SubscriberEvent::Started { largest, .. }) => {
+                eprintln!("subscribed, publisher at {largest:?}")
             }
-            SessionEvent::RequestError { code, reason, .. } => {
+            Some(SubscriberEvent::Refused { code, reason, .. }) => {
                 return Err(format!("refused: {code:#x} {reason}"))
             }
-            SessionEvent::Object(o) if o.request_id == Some(rid) && o.status.is_none() => {
+            Some(SubscriberEvent::Object {
+                group,
+                object,
+                payload,
+                ..
+            }) => {
                 count += 1;
                 println!(
-                    "group {} object {}: {}",
-                    o.group_id,
-                    o.object_id,
-                    String::from_utf8_lossy(&o.payload)
+                    "group {group} object {object}: {}",
+                    String::from_utf8_lossy(&payload)
                 );
             }
-            SessionEvent::PublishDone { reason, .. } => {
+            Some(SubscriberEvent::Ended { reason, .. }) => {
                 eprintln!("publisher finished: {reason}");
                 break;
             }
-            SessionEvent::Closed { reason } => return Err(format!("closed: {reason}")),
-            _ => {}
+            None => {}
         }
     }
     let (s, ep) = c.session();
-    s.unsubscribe(ep, rid).ok();
+    sub.unsubscribe(s, ep, rid).ok();
     if count == 0 {
         return Err("no objects arrived".into());
     }

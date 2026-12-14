@@ -64,31 +64,67 @@ cargo run --example clock -- pub https://draft-18.cloudflare.mediaoverquic.com/<
 cargo run --example clock -- sub https://draft-18.cloudflare.mediaoverquic.com/<token>
 ```
 
+### Publishing and subscribing
+
+`pubsub::Publisher` and `pubsub::Subscriber` do the bookkeeping that bare
+sessions leave to you: answering SUBSCRIBE, picking track aliases, opening a
+stream per group per subscriber, fanning each object out, and starting late
+joiners at the group in progress. They are sans-io too, and work with
+`io::Client`, `io::Server` or a session you drive yourself.
+
+```rust,no_run
+use moqqy::coding::{Kvps, TrackNamespace};
+use moqqy::io::{Client, ClientOptions};
+use moqqy::message::SubscriptionFilter;
+use moqqy::pubsub::{Subscriber, SubscriberEvent};
+use std::time::Duration;
+
+let mut client = Client::connect(
+    "https://draft-18.cloudflare.mediaoverquic.com/<token>",
+    ClientOptions::default(),
+    Duration::from_secs(10),
+)?;
+let mut subs = Subscriber::new();
+let (session, ep) = client.session();
+subs.subscribe(session, ep, TrackNamespace::from_path("moqqy/clock"), "now", SubscriptionFilter::LargestObject)?;
+loop {
+    let Some(event) = client.poll(Duration::from_secs(1))? else { continue };
+    if let Some(SubscriberEvent::Object { group, object, payload, .. }) = subs.handle(client.id(), &event) {
+        println!("{group}/{object}: {}", String::from_utf8_lossy(&payload));
+    }
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ### Running a server
 
 `io::Server` accepts many clients on one UDP port, over raw QUIC and
-WebTransport alike, and hands back each session's events:
+WebTransport alike, and hands back each session's events. With a
+`Publisher` on top, serving a track takes a few lines:
 
 ```rust,no_run
-use moqqy::coding::Kvps;
+use moqqy::coding::{Kvps, TrackNamespace};
 use moqqy::io::{Server, ServerOptions};
+use moqqy::pubsub::Publisher;
 use moqqy::session::SessionEvent;
 use std::time::Duration;
 # let (cert_chain, key) = todo!();
 
 let mut server = Server::bind("0.0.0.0:4443".parse()?, ServerOptions::new(cert_chain, key))?;
+let mut publisher = Publisher::new(TrackNamespace::from_path("moqqy/clock"));
+publisher.add_track("now", 0);
 loop {
-    let Some((id, event)) = server.poll(Duration::from_secs(1))? else { continue };
-    let Some((session, ep)) = server.session(id) else { continue };
-    match event {
-        // WebTransport clients ask for a path first.
-        SessionEvent::Requested { .. } => session.accept(ep)?,
-        SessionEvent::SubscribeRequested { request_id, .. } => {
-            session.accept_subscribe(ep, request_id, 1, None, Kvps::new())?;
-            // ...then open_subgroup and write_object to send to this subscriber.
+    if let Some((id, event)) = server.poll(Duration::from_millis(100))? {
+        // The publisher answers SUBSCRIBEs for its namespace.
+        if publisher.handle(&mut server, id, &event).is_none() {
+            // WebTransport clients ask for a path first.
+            if let (SessionEvent::Requested { .. }, Some((session, ep))) = (&event, server.session(id)) {
+                session.accept(ep)?;
+            }
         }
-        _ => {}
     }
+    // Each write goes to every subscriber; `true` starts a new group.
+    publisher.write(&mut server, b"now", true, Kvps::new(), "tick")?;
 }
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -100,39 +136,6 @@ cargo run --example server -- --listen 127.0.0.1:4443
 cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
 ```
 
-## Testing
-
-`cargo test` runs everything in memory or on localhost: the wire format,
-both QUIC backends against each other in all four pairings, WebTransport and
-the MoQT session over both raw QUIC and WebTransport.
-
-`tests/relay.rs` publishes and subscribes through a live relay. Cloudflare's
-draft-18 relay is at `https://draft-18.cloudflare.mediaoverquic.com/<token>`,
-with a publish-and-subscribe token and a subscribe-only token per relay. Set
-`MOQQY_RELAY_PUB_SUB_TOKEN` and `MOQQY_RELAY_SUB_TOKEN` and the tests build
-both URLs, publish with the first, subscribe with the second, and check that
-the relay refuses a publish made with the subscribe-only token. The
-`Live relay` workflow reads both from repository secrets of the same names.
-Without them the tests print a note and pass.
-
-## In the browser
-
-[`web/`](https://github.com/dineshadhi/moqqy/blob/main/web) holds moqqy.com: the project site, a dependency-free JavaScript
-port of the MoQT session for browsers, and a live demo that publishes a
-camera or screen and the microphone with WebCodecs (video plus Opus audio)
-and plays both, in step, in another browser. Shared wire
-vectors (`tests/web_vectors.rs`) keep the JavaScript port byte for byte
-compatible with this crate, and the `Live relay` workflow runs the demo in
-headless Chrome and Firefox, each publishing to the other, through the same
-relay. See [web/README.md](https://github.com/dineshadhi/moqqy/blob/main/web/README.md).
-
-## Features
-
-| Feature  | Default | What it adds |
-|----------|---------|--------------|
-| `quinn`  | yes     | The quinn-proto backend (rustls + aws-lc-rs) |
-| `quiche` | no      | The quiche backend (BoringSSL) |
-
 ## Status
 
 | Area | State |
@@ -142,6 +145,7 @@ relay. See [web/README.md](https://github.com/dineshadhi/moqqy/blob/main/web/REA
 | WebTransport over HTTP/3, raw QUIC | Done, both backends |
 | Live interop with Cloudflare's draft-18 relay | Passing in CI on every backend pair |
 | Blocking client and server (`io::Client`, `io::Server`) | Done; the server takes both transports on one port |
+| Publisher and subscriber helpers (`pubsub`) | Done; fan-out, late joiners at the group in progress |
 | FETCH, SUBSCRIBE_TRACKS | Parsed; requests answered with NOT_SUPPORTED |
 | Async runtime adapters (tokio and others) | Not yet; drive the sans-io types or use `io::Client` |
 

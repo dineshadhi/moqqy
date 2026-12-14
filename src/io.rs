@@ -165,6 +165,11 @@ impl Client {
         (&mut self.session, &mut self.ep)
     }
 
+    /// The session's id, as [`crate::pubsub`] names it.
+    pub fn id(&self) -> SessionId {
+        self.session.connection()
+    }
+
     /// Runs the connection until an event arrives or `timeout` passes.
     /// Returns `Ok(None)` on timeout.
     pub fn poll(&mut self, timeout: Duration) -> Result<Option<SessionEvent>, IoError> {
@@ -525,5 +530,17 @@ impl Server {
         for id in done {
             self.sessions.remove(&id);
         }
+    }
+}
+
+impl crate::pubsub::SessionSet for Client {
+    fn session(&mut self, id: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
+        (self.session.connection() == id).then_some((&mut self.session, &mut self.ep))
+    }
+}
+
+impl crate::pubsub::SessionSet for Server {
+    fn session(&mut self, id: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
+        Server::session(self, id)
     }
 }

@@ -8,6 +8,7 @@ pub mod coding;
 pub mod data;
 pub mod io;
 pub mod message;
+pub mod pubsub;
 pub mod quic;
 pub mod session;
 pub mod wt;
