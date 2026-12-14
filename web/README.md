@@ -130,8 +130,8 @@ How a visitor goes live:
 2. It posts the check's token to `POST /api/publish`. The Worker verifies it
    with Cloudflare, allows each IP address 3 broadcasts a minute (the
    `PUBLISH_LIMIT` rate limit binding in `wrangler.jsonc`), and answers with
-   the publish URL, a random broadcast name and the limits: 5 minutes, 720p.
-3. The page publishes under that name, counts down, and stops at 5 minutes.
+   the publish URL, a random broadcast name and the limits: 15 minutes, up to 1080p.
+3. The page publishes under that name, counts down, and stops at 15 minutes.
    The share link is `/demo/?watch=<name>`, with no token in it.
 
 What this does not stop: the publish URL reaches the visitor's browser, so

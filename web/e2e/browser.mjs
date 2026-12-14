@@ -82,6 +82,9 @@ try {
   // Publisher: share the fake camera and microphone.
   if (!(await publisher.eval(() => window.moqqyDemo.state().open))) throw new Error("the site did not offer publishing");
   if (!(await publisher.eval(() => document.getElementById("pub-mic").checked))) throw new Error("the microphone is not on by default");
+  if (await publisher.eval(() => document.querySelector('#pub-quality option[value="1080"]').disabled)) {
+    throw new Error("1080p is not offered");
+  }
   await publisher.eval(() => {
     document.getElementById("pub-quality").value = "480";
     document.getElementById("pub-camera").click();
@@ -112,7 +115,7 @@ try {
   name = live.name;
   const shareLink = `${site.url}/demo/?watch=${name}`;
   if (live.link !== shareLink) throw new Error("the share link carries more than the broadcast name");
-  if (!/stops after 5:00/.test(live.status)) throw new Error(`no time limit was shown: ${live.status}`);
+  if (!/stops after 15 minutes/.test(live.status)) throw new Error(`no time limit was shown: ${live.status}`);
   console.log("publisher: the site picked", name);
 
   // Watcher: open the share link with an old-style relay and token after the
@@ -140,6 +143,9 @@ try {
   // The fake microphones make a tone, so the decoded sound must not be silence.
   if (!(heard.peak > 0.001)) throw new Error(`the sound was silent (peak ${heard.peak})`);
   if (!(await watcher.eval(() => location.hash === ""))) throw new Error("the old relay and token were left in the address bar");
+  if (await watcher.eval(() => document.fullscreenEnabled && document.getElementById("stage-full").hidden)) {
+    throw new Error("the full screen button is not shown while watching");
+  }
   const viewers = await publisher.eval(() => window.moqqyDemo.state().viewers);
   console.log("publisher: subscribers via relay", viewers);
 

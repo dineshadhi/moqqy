@@ -50,6 +50,13 @@ function minutes(seconds) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** A length of time in words, such as "15 minutes". */
+function duration(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s % 60) return minutes(s);
+  return s === 60 ? "1 minute" : `${s / 60} minutes`;
+}
+
 // ---------------------------------------------------------------------
 // Open publishing: a Turnstile check, then the site hands out a publish URL
 // ---------------------------------------------------------------------
@@ -112,9 +119,8 @@ async function requestBroadcast() {
   return body;
 }
 
-/** The site picks the name and caps the quality. */
+/** The site caps the quality. */
 function syncPublishForm() {
-  if (!pub) $("pub-name").value = "";
   const select = $("pub-quality");
   const maxHeight = openInfo?.maxHeight ?? Infinity;
   for (const option of select.options) option.disabled = Number(option.value) > maxHeight;
@@ -236,7 +242,6 @@ async function startPublishing(kind) {
     const grant = await requestBroadcast();
     const { url, name } = grant;
     const limits = { maxSeconds: grant.maxSeconds, maxHeight: grant.maxHeight };
-    $("pub-name").value = name;
 
     setStatus(status, kind === "screen" ? "Choose a screen or window…" : "Asking for the camera…");
     const chosen = Number($("pub-quality").value);
@@ -288,7 +293,7 @@ async function startPublishing(kind) {
       pub.limit = setTimeout(async () => {
         if (pub?.publisher !== publisher) return;
         await stopPublishing(false);
-        setStatus(status, `The broadcast stopped at ${minutes(limits.maxSeconds)}, the demo's limit. Start again to keep going.`);
+        setStatus(status, `The broadcast stopped after ${duration(limits.maxSeconds)}, the demo's limit. Start again to keep going.`);
       }, limits.maxSeconds * 1000);
     }
     // Say so if the camera gives the encoder nothing to send.
@@ -311,7 +316,7 @@ async function startPublishing(kind) {
     $("pub-link").value = link.toString();
     $("pub-share").hidden = false;
     $("pub-stop").disabled = false;
-    pub.limitNote = deadline ? ` It stops after ${minutes(limits.maxSeconds)}, the demo's limit.` : "";
+    pub.limitNote = deadline ? ` It stops after ${duration(limits.maxSeconds)}, the demo's limit.` : "";
     setStatus(status, liveMessage(), false, true);
 
     pub.timer = setInterval(() => {
@@ -503,6 +508,34 @@ $("watch-sound").onchange = async () => {
 };
 
 // ---------------------------------------------------------------------
+// Full screen
+// ---------------------------------------------------------------------
+
+/** The button shows while a picture is up, and always while full screen. */
+function syncFullScreen() {
+  const full = !!document.fullscreenElement;
+  const playing = !$("preview").hidden || !$("screen").hidden;
+  const button = $("stage-full");
+  button.hidden = !document.fullscreenEnabled || (!full && !playing);
+  const label = full ? "Exit full screen" : "Full screen";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+
+function toggleFullScreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (document.fullscreenEnabled) $("stage").requestFullscreen().catch(() => {});
+}
+
+$("stage-full").onclick = toggleFullScreen;
+$("stage").ondblclick = (e) => {
+  if (e.target !== $("stage-full") && (!$("preview").hidden || !$("screen").hidden)) toggleFullScreen();
+};
+document.addEventListener("fullscreenchange", syncFullScreen);
+new MutationObserver(syncFullScreen).observe($("preview"), { attributes: true, attributeFilter: ["hidden"] });
+new MutationObserver(syncFullScreen).observe($("screen"), { attributes: true, attributeFilter: ["hidden"] });
+
+// ---------------------------------------------------------------------
 // State, for the browser end-to-end test (e2e/browser.mjs)
 // ---------------------------------------------------------------------
 
@@ -555,7 +588,7 @@ async function init() {
   const params = new URLSearchParams(location.search);
   if (openInfo) {
     $("pub-hint-text").textContent =
-      `No token needed: the site runs a quick bot check, then gives you a random broadcast name. Broadcasts stop after ${minutes(openInfo.maxSeconds)} and anyone with the link can watch while you're live.`;
+      `No token needed: the site runs a quick bot check, then gives you a random broadcast name. Broadcasts stop after ${duration(openInfo.maxSeconds)} and anyone with the link can watch while you're live.`;
     // Start loading the check now, so it is ready by the time they click.
     loadTurnstile().catch(() => {});
   } else {
