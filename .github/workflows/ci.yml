@@ -129,7 +129,7 @@ jobs:
       # script error or a page wider than a phone; the pictures are kept so a
       # design change can be reviewed before it deploys.
       - run: node e2e/screenshots.mjs screenshots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: site-screenshots
