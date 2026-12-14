@@ -133,3 +133,28 @@ test("a data stream that ends mid-object is an error", () => {
 test("reader reports short input", () => {
   assert.throws(() => new Reader(Uint8Array.of(0xc0, 0x00)).varint(), NeedMore);
 });
+
+test("large objects arriving in small chunks decode whole, in order", () => {
+  const h = { trackAlias: 3, group: 9, subgroup: "zero", priority: 128, hasProperties: false, endOfGroup: false, firstObject: false };
+  const enc = new SubgroupEncoder(h);
+  const sizes = [300_000, 5, 70_000, 1];
+  const payloads = sizes.map((n, k) => Uint8Array.from({ length: n }, (_, i) => (i * 7 + k) & 0xff));
+  const parts = [encodeSubgroupHeader(h), ...payloads.map((p, i) => enc.object(i, p))];
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.length;
+  }
+  const dec = new DataStreamDecoder();
+  const objects = [];
+  for (let i = 0; i < all.length; i += 1200) {
+    dec.push(all.subarray(i, i + 1200));
+    for (let ev = dec.poll(); ev; ev = dec.poll()) if (ev.kind === "object") objects.push(ev);
+  }
+  dec.finish();
+  assert.equal(dec.poll(), null);
+  assert.ok(dec.done);
+  assert.deepEqual(objects.map((o) => o.objectId), [0, 1, 2, 3]);
+  objects.forEach((o, i) => assert.deepEqual(o.payload, payloads[i]));
+});

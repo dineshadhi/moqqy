@@ -7,6 +7,24 @@ break the API).
 
 ## [Unreleased]
 
+### Changed
+
+- Sending: each stream's queue keeps the chunks it was given, so a write
+  that the transport takes only part of no longer moves the rest of the
+  queue, and queued payloads are not copied a second time.
+- Receiving: data streams are read straight into their decoder, and an
+  object's payload is kept as the chunks it arrived in, joined once at the
+  end (not at all when it came in one piece).
+- The browser client's data stream decoder grows its buffer by doubling
+  instead of copying everything received so far on every chunk, and waits
+  for a whole object before parsing it again.
+
+### Fixed
+
+- A peer could make the session reserve up to 16 MiB per stream by
+  declaring a large object and sending none of it.
+- The browser publisher kept capture times for frames the encoder dropped.
+
 ## [0.1.0] - 2026-12-14
 
 First release.
