@@ -161,7 +161,11 @@ export class VideoPublisher {
   onChunk(chunk) {
     const keyframe = chunk.type === "key";
     const timestamp = this.captureTimes.get(chunk.timestamp) ?? nowMicros();
-    this.captureTimes.delete(chunk.timestamp);
+    // Frames come out in order; drop this one and any the encoder skipped.
+    for (const t of this.captureTimes.keys()) {
+      if (t > chunk.timestamp) break;
+      this.captureTimes.delete(t);
+    }
     if (keyframe) {
       this.group?.close();
       this.group = this.track.appendGroup();

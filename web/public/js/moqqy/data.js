@@ -132,7 +132,14 @@ export class SubgroupEncoder {
  */
 export class DataStreamDecoder {
   constructor(maxObject = 16 * 1024 * 1024) {
-    this.buf = new Uint8Array(0);
+    // Bytes live in store[start, end); the store grows by doubling and is
+    // compacted in place, so pushing chunks of a large object costs linear
+    // time rather than a copy of everything so far on every chunk.
+    this.store = new Uint8Array(4096);
+    this.start = 0;
+    this.end = 0;
+    // Bytes the current object needs before it can be decoded.
+    this.want = 0;
     this.state = "type";
     this.prev = null;
     this.hasProperties = false;
@@ -140,12 +147,30 @@ export class DataStreamDecoder {
     this.maxObject = maxObject;
   }
 
+  /** The bytes not decoded yet. */
+  get buf() {
+    return this.store.subarray(this.start, this.end);
+  }
+
   push(bytes) {
     if (bytes.length === 0) return;
-    const next = new Uint8Array(this.buf.length + bytes.length);
-    next.set(this.buf);
-    next.set(bytes, this.buf.length);
-    this.buf = next;
+    const live = this.end - this.start;
+    const need = live + bytes.length;
+    if (need > this.store.length) {
+      let size = this.store.length * 2;
+      while (size < need) size *= 2;
+      const next = new Uint8Array(size);
+      next.set(this.store.subarray(this.start, this.end));
+      this.store = next;
+      this.start = 0;
+      this.end = live;
+    } else if (this.end + bytes.length > this.store.length) {
+      this.store.copyWithin(0, this.start, this.end);
+      this.start = 0;
+      this.end = live;
+    }
+    this.store.set(bytes, this.end);
+    this.end += bytes.length;
   }
 
   finish() {
@@ -153,7 +178,7 @@ export class DataStreamDecoder {
   }
 
   get done() {
-    return this.fin && this.buf.length === 0 && this.state !== "type" && this.state !== "failed";
+    return this.fin && this.end === this.start && this.state !== "type" && this.state !== "failed";
   }
 
   poll() {
@@ -171,6 +196,8 @@ export class DataStreamDecoder {
 
   step() {
     if (this.state === "failed") throw new ProtocolError("data stream already failed");
+    // Still short of the object we last tried: no point parsing again.
+    if (this.end - this.start < this.want) return null;
     const r = new Reader(this.buf);
     try {
       if (this.state === "type") {
@@ -189,7 +216,7 @@ export class DataStreamDecoder {
         return { kind: "subgroup", header };
       }
       if (this.state === "fetch") return null;
-      if (this.buf.length === 0) return null;
+      if (this.end === this.start) return null;
       const delta = r.varint();
       const objectId = this.prev === null ? delta : this.prev + 1 + delta;
       const properties = this.hasProperties ? decodeLengthPrefixed(r) : [];
@@ -202,6 +229,10 @@ export class DataStreamDecoder {
         status = s;
       } else {
         if (len > this.maxObject) throw new ProtocolError("object too large");
+        if (r.bytes.length - r.pos < len) {
+          this.want = r.pos + len;
+          return null;
+        }
         payload = r.raw(len).slice();
       }
       this.consume(r.pos);
@@ -214,6 +245,8 @@ export class DataStreamDecoder {
   }
 
   consume(n) {
-    this.buf = this.buf.slice(n);
+    this.start += n;
+    this.want = 0;
+    if (this.start === this.end) this.start = this.end = 0;
   }
 }

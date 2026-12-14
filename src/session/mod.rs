@@ -33,7 +33,7 @@ use crate::message::{
     TrackStatus,
 };
 use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
@@ -50,6 +50,8 @@ pub mod close_code {
 pub const MAX_OBJECT: usize = 16 * 1024 * 1024;
 /// The largest control message buffered on one stream.
 const MAX_CONTROL: usize = 64 * 1024;
+/// How much one stream read asks the transport for.
+const READ_CHUNK: usize = 16 * 1024;
 
 /// How a client session introduces itself.
 #[derive(Debug, Clone, Default)]
@@ -252,9 +254,12 @@ struct ReqStream {
     done: bool,
 }
 
+/// Bytes queued on one stream, kept as the chunks they were sent in so a
+/// partial write never moves the rest of the queue.
 #[derive(Debug, Default)]
 struct OutBuf {
-    data: VecDeque<u8>,
+    chunks: VecDeque<Bytes>,
+    len: usize,
     fin: bool,
 }
 
@@ -263,7 +268,24 @@ struct InData {
     dec: DataStreamDecoder,
     header: Option<SubgroupHeader>,
     subgroup_id: Option<u64>,
-    current: Option<(ObjectHeader, Vec<u8>)>,
+    /// The object whose payload is arriving, and its chunks so far.
+    current: Option<(ObjectHeader, Vec<Bytes>)>,
+}
+
+/// Joins payload chunks, without copying when there is only one.
+fn join_payload(mut chunks: Vec<Bytes>) -> Bytes {
+    match chunks.len() {
+        0 => Bytes::new(),
+        1 => chunks.pop().expect("one chunk"),
+        _ => {
+            let total = chunks.iter().map(Bytes::len).sum();
+            let mut joined = Vec::with_capacity(total);
+            for c in &chunks {
+                joined.extend_from_slice(c);
+            }
+            Bytes::from(joined)
+        }
+    }
 }
 
 /// A MoQ Transport session on one connection.
@@ -291,6 +313,8 @@ pub struct Session {
     /// waits for its answer (the data can overtake SUBSCRIBE_OK).
     held: Vec<ReceivedObject>,
     held_bytes: usize,
+    /// Reused for stream reads.
+    scratch: Vec<u8>,
 }
 
 impl Session {
@@ -324,6 +348,7 @@ impl Session {
             events: VecDeque::new(),
             held: Vec::new(),
             held_bytes: 0,
+            scratch: vec![0; READ_CHUNK],
         }
     }
 
@@ -502,7 +527,7 @@ impl Session {
             .set_bytes(setup_option::MOQT_IMPLEMENTATION, imp.into_bytes());
         let mut buf = Vec::new();
         setup.encode(&mut buf)?;
-        self.send(ep, id, &buf, false);
+        self.send(ep, id, buf, false);
         Ok(())
     }
 
@@ -531,13 +556,12 @@ impl Session {
         buf: &mut Vec<u8>,
         limit: usize,
     ) -> Result<bool, TransportError> {
-        let mut chunk = [0u8; 4096];
         loop {
             if buf.len() > limit {
                 return Err(TransportError::Other("too much buffered".into()));
             }
-            match self.transport.read(ep, id, &mut chunk)? {
-                Read::Data(n) => buf.extend_from_slice(&chunk[..n]),
+            match self.transport.read(ep, id, &mut self.scratch)? {
+                Read::Data(n) => buf.extend_from_slice(&self.scratch[..n]),
                 Read::Fin => return Ok(true),
                 Read::Blocked => return Ok(false),
             }
@@ -624,19 +648,27 @@ impl Session {
     }
 
     fn read_data(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        let mut buf = Vec::new();
-        let fin = match self.read_all(ep, id, &mut buf, usize::MAX) {
-            Ok(f) => f,
-            Err(_) => {
-                // A reset data stream just ends; objects already seen stand.
-                self.data_in.remove(&id);
+        // Straight from the transport into the stream's decoder; flow
+        // control bounds how much can be waiting.
+        let fin = loop {
+            let read = self.transport.read(ep, id, &mut self.scratch);
+            let Some(d) = self.data_in.get_mut(&id) else {
                 return Ok(());
+            };
+            match read {
+                Ok(Read::Data(n)) => d.dec.push(&self.scratch[..n]),
+                Ok(Read::Fin) => break true,
+                Ok(Read::Blocked) => break false,
+                Err(_) => {
+                    // A reset data stream just ends; objects already seen stand.
+                    self.data_in.remove(&id);
+                    return Ok(());
+                }
             }
         };
         let Some(d) = self.data_in.get_mut(&id) else {
             return Ok(());
         };
-        d.dec.push(&buf);
         if fin {
             d.dec.finish();
         }
@@ -684,17 +716,18 @@ impl Session {
                         };
                         got.push(obj);
                     } else {
-                        let cap = oh.payload_len as usize;
-                        d.current = Some((oh, Vec::with_capacity(cap)));
+                        // Chunks are kept as they come: the declared length
+                        // is the peer's word, so nothing is reserved for it.
+                        d.current = Some((oh, Vec::new()));
                     }
                 }
                 DataEvent::Payload(p) => {
-                    if let Some((_, b)) = &mut d.current {
-                        b.extend_from_slice(&p);
+                    if let Some((_, chunks)) = &mut d.current {
+                        chunks.push(p);
                     }
                 }
                 DataEvent::ObjectEnd => {
-                    if let (Some((oh, payload)), Some(h)) = (d.current.take(), d.header.as_ref()) {
+                    if let (Some((oh, chunks)), Some(h)) = (d.current.take(), d.header.as_ref()) {
                         got.push(ReceivedObject {
                             track_alias: h.track_alias,
                             request_id: None,
@@ -703,7 +736,7 @@ impl Session {
                             object_id: oh.object_id,
                             publisher_priority: h.publisher_priority,
                             properties: oh.properties,
-                            payload: Bytes::from(payload),
+                            payload: join_payload(chunks),
                             status: None,
                             datagram: false,
                         });
@@ -1038,15 +1071,19 @@ impl Session {
     // Output plumbing
     // ---------------------------------------------------------------
 
-    fn send(&mut self, ep: &mut Endpoint, id: StreamId, data: &[u8], fin: bool) {
+    fn send(&mut self, ep: &mut Endpoint, id: StreamId, data: impl Into<Bytes>, fin: bool) {
+        let data = data.into();
         let o = self.out.entry(id).or_default();
-        o.data.extend(data);
+        if !data.is_empty() {
+            o.len += data.len();
+            o.chunks.push_back(data);
+        }
         o.fin |= fin;
         self.flush(ep, id);
     }
 
     fn finish(&mut self, ep: &mut Endpoint, id: StreamId) {
-        self.send(ep, id, &[], true);
+        self.send(ep, id, Bytes::new(), true);
     }
 
     fn flush(&mut self, ep: &mut Endpoint, id: StreamId) {
@@ -1054,21 +1091,21 @@ impl Session {
             return;
         };
         loop {
-            o.data.make_contiguous();
-            let (a, _) = o.data.as_slices();
-            if a.is_empty() {
+            // FIN rides on the write that carries the last byte.
+            let fin = o.fin && o.chunks.len() == 1;
+            let Some(chunk) = o.chunks.front_mut() else {
                 break;
-            }
-            let len = a.len();
-            match self.transport.write(ep, id, a, o.fin) {
+            };
+            match self.transport.write(ep, id, chunk, fin) {
                 Ok(0) => return,
                 Ok(n) => {
-                    o.data.drain(..n);
-                    if n < len {
+                    o.len -= n;
+                    if n < chunk.len() {
+                        chunk.advance(n);
                         return;
                     }
-                    if o.fin {
-                        // The write that took the last byte carried FIN.
+                    o.chunks.pop_front();
+                    if fin {
                         self.out.remove(&id);
                         self.transport.forget_writer(id);
                         return;
@@ -1089,7 +1126,7 @@ impl Session {
 
     /// Bytes queued on a stream and not yet accepted by the transport.
     pub fn buffered(&self, id: StreamId) -> usize {
-        self.out.get(&id).map_or(0, |o| o.data.len())
+        self.out.get(&id).map_or(0, |o| o.len)
     }
 
     fn ready(&self) -> Result<(), SessionError> {
@@ -1125,7 +1162,7 @@ impl Session {
             },
         );
         self.by_request.insert(rid, id);
-        self.send(ep, id, &bytes, false);
+        self.send(ep, id, bytes, false);
         Ok(rid)
     }
 
@@ -1150,7 +1187,7 @@ impl Session {
             // Ending our side ends the request; its stream closing is no news.
             r.done |= fin;
         }
-        self.send(ep, id, &bytes, fin);
+        self.send(ep, id, bytes, fin);
         Ok(())
     }
 
@@ -1161,7 +1198,7 @@ impl Session {
             reason: Reason::new(reason),
         });
         if let Ok(bytes) = msg.to_vec() {
-            self.send(ep, id, &bytes, true);
+            self.send(ep, id, bytes, true);
         }
     }
 
@@ -1409,7 +1446,7 @@ impl Session {
         let mut buf = Vec::new();
         let enc = SubgroupEncoder::new(header, &mut buf)?;
         self.subgroups_out.insert(id, enc);
-        self.send(ep, id, &buf, false);
+        self.send(ep, id, buf, false);
         Ok(id)
     }
 
@@ -1429,7 +1466,7 @@ impl Session {
         let mut buf = Vec::with_capacity(payload.len() + 16);
         enc.object(object_id, properties, payload.len() as u64, &mut buf)?;
         buf.extend_from_slice(payload);
-        self.send(ep, stream, &buf, false);
+        self.send(ep, stream, buf, false);
         Ok(())
     }
 
@@ -1447,7 +1484,7 @@ impl Session {
             .ok_or(SessionError::UnknownStream)?;
         let mut buf = Vec::new();
         enc.status(object_id, &Kvps::new(), status, &mut buf)?;
-        self.send(ep, stream, &buf, false);
+        self.send(ep, stream, buf, false);
         Ok(())
     }
 
@@ -1481,7 +1518,7 @@ impl Session {
         self.ready()?;
         let id = self.control_out.ok_or(SessionError::NotReady)?;
         let bytes = Message::GoAway(GoAway { uri: uri.to_vec() }).to_vec()?;
-        self.send(ep, id, &bytes, false);
+        self.send(ep, id, bytes, false);
         Ok(())
     }
 
