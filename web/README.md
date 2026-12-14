@@ -12,7 +12,7 @@ build step.
 | `wrangler.jsonc` | Worker config, including the `moqqy.com` custom domains |
 | `serve.js` | Runs the same Worker locally under Node, with `public/` as the assets |
 | `test/` | Unit tests (`node --test`), including wire vectors shared with the Rust crate |
-| `e2e/browser.mjs` | Headless Chrome or Firefox publishes a fake camera through a live relay, with no token of its own or with one, and a second tab, in either browser, watches it |
+| `e2e/browser.mjs` | Headless Chrome or Firefox publishes a fake camera through a live relay the way a visitor does, and a second tab, in either browser, watches it |
 | `e2e/chrome.mjs`, `e2e/firefox.mjs` | Drive Chrome over the DevTools protocol and Firefox over WebDriver BiDi, with no packages |
 | `e2e/screenshots.mjs` | Full-page screenshots of every page at desktop and phone sizes, dark and light; CI keeps them as the `site-screenshots` artifact |
 
@@ -46,7 +46,6 @@ a new group, so a viewer that joins late starts at the next keyframe.
 node serve.js            # http://localhost:8787
 node --test              # unit tests
 MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs chrome firefox  # publisher, watcher
-MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs chrome chrome own-token
 node e2e/screenshots.mjs # PNGs in ./screenshots
 ```
 
@@ -85,10 +84,11 @@ deploy with a warning. Run it by hand from the Actions tab to redeploy.
 
 To deploy from your own machine instead: `npx wrangler deploy` in this folder.
 
-## Let visitors use the demo without a token
+## Give the demo its relay tokens
 
-The Worker can hold the relay tokens, so visitors neither paste one nor see
-one in a link. Set these as Worker secrets, in the dashboard (Workers & Pages,
+The demo only uses the relay tokens the Worker holds. Visitors cannot paste
+a token of their own, and links carry only a broadcast name, so until these
+are set the page can neither publish nor watch. Set these as Worker secrets, in the dashboard (Workers & Pages,
 `moqqy`, Settings, Variables and Secrets, Add, type Secret) or with
 `npx wrangler secret put <NAME>` in this folder. Deploys keep them.
 
@@ -100,17 +100,17 @@ stops, naming the variables, before wrangler runs.
 
 | Secret | Value | What it turns on |
 | --- | --- | --- |
-| `MOQQY_RELAY_SUB_TOKEN` | A subscribe-only relay token | Watching with no token: `/api/relay` gives every visitor this watch URL |
-| `MOQQY_RELAY_PUB_SUB_TOKEN` | A publish and subscribe relay token | Publishing with no token, with the two below |
+| `MOQQY_RELAY_SUB_TOKEN` | A subscribe-only relay token | Watching: `/api/relay` gives every visitor this watch URL |
+| `MOQQY_RELAY_PUB_SUB_TOKEN` | A publish and subscribe relay token | Publishing, with the two below |
 | `TURNSTILE_SITE_KEY` | The Turnstile widget's site key | |
 | `TURNSTILE_SECRET_KEY` | The Turnstile widget's secret key | |
 
-Open publishing turns on only when the last three are all set. Make the
+Publishing turns on only when the last three are all set. Make the
 Turnstile widget in the dashboard: Turnstile (under Application security),
 Add widget, any name, hostnames `moqqy.com` and `www.moqqy.com`, widget mode
 Managed, no pre-clearance. It shows the site key and the secret key.
 
-How a visitor goes live with no token:
+How a visitor goes live:
 
 1. The page runs an invisible Turnstile check (a visitor that looks like a bot
    gets a box to tick).
@@ -126,13 +126,12 @@ someone determined can copy the token out and use it elsewhere, under any
 name and for longer, until you replace it. The check, the rate limit and the
 time cap make abuse slow and visible, not impossible. If that happens, make a
 new publish token for the relay, put it in `MOQQY_RELAY_PUB_SUB_TOKEN`, and
-delete the old one. Visitors who type their own token (under "Use your own
-relay token") choose the name and have no time limit.
+delete the old one.
 
 Never put a publish token in `MOQQY_RELAY_SUB_TOKEN`: `/api/relay` hands
 that one to every visitor.
 
-To try open publishing locally, use Cloudflare's always-pass Turnstile test
+To try publishing locally, use Cloudflare's always-pass Turnstile test
 keys:
 
 ```sh

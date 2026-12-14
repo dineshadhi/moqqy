@@ -10,7 +10,7 @@ const DEFAULT_RELAY = "https://draft-18.cloudflare.mediaoverquic.com";
 const TURNSTILE = "https://challenges.cloudflare.com";
 const SITEVERIFY = `${TURNSTILE}/turnstile/v0/siteverify`;
 
-/** Limits on a broadcast started without the visitor's own token. */
+/** Limits on a broadcast started from the demo. */
 export const OPEN_LIMITS = { maxSeconds: 300, maxHeight: 720 };
 
 /** Publish URLs handed out per visitor per minute, where no binding limits it. */
@@ -86,8 +86,8 @@ export function relayInfo(env) {
     draft: "draft-ietf-moq-transport-18",
     // A subscribe-only URL, only when the site owner chose to share one.
     watchUrl: token ? `${base}/${encodeURIComponent(token)}` : null,
-    // Set when visitors can publish without a token of their own. The site
-    // key is public by design: the page needs it to show the check.
+    // Set when visitors can publish. The site key is public by design: the
+    // page needs it to show the check.
     open: openPublishing(env) ? { turnstileSiteKey: String(env.TURNSTILE_SITE_KEY).trim(), ...OPEN_LIMITS } : null,
   };
 }
@@ -137,7 +137,7 @@ async function verifyTurnstile(env, token, ip) {
 
 async function publish(request, env) {
   if (request.method !== "POST") return json({ error: "method not allowed" }, 405, { Allow: "POST" });
-  if (!openPublishing(env)) return json({ error: "Publishing without a token is not set up on this site." }, 404);
+  if (!openPublishing(env)) return json({ error: "Publishing is not set up on this site." }, 404);
   const ip = request.headers.get("CF-Connecting-IP") || "";
   if (!(await allowed(env, `publish:${ip || "unknown"}`))) {
     return json({ error: "Too many broadcasts from here in the last minute. Wait a minute and try again." }, 429, {

@@ -29,7 +29,15 @@ const SIZES = [
 const SCHEMES = ["dark", "light"];
 
 await mkdir(OUT, { recursive: true });
-const site = await serve(0);
+// The demo only works with the relay tokens the Worker holds, so give it
+// stand-ins (and Turnstile's always-pass test keys) to show it as visitors
+// see it. Nothing connects to a relay while the screenshots are taken.
+const site = await serve(0, {
+  MOQQY_RELAY_SUB_TOKEN: "screenshot",
+  MOQQY_RELAY_PUB_SUB_TOKEN: "screenshot",
+  TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
+  TURNSTILE_SECRET_KEY: "1x0000000000000000000000000000000AA",
+});
 const chrome = await startChrome(["--hide-scrollbars"]);
 const problems = [];
 

@@ -54,6 +54,23 @@ test("every element the demo script looks up is on the demo page", async () => {
   }
 });
 
+test("the demo offers no way to use a relay token of one's own", async () => {
+  const site = await serve(0);
+  try {
+    const html = await (await fetch(`${site.url}/demo/`)).text();
+    const js = await (await fetch(`${site.url}/demo/demo.js`)).text();
+    for (const input of html.match(/<input\b[^>]*>/g) ?? []) {
+      assert.doesNotMatch(input, /token|relay|type="password"/i, `the demo has a token field: ${input}`);
+    }
+    assert.doesNotMatch(html, /your own/i);
+    // Relay URLs come only from /api/relay and /api/publish, never from the
+    // address bar or from storage.
+    assert.doesNotMatch(js, /location\.hash\.slice|hash\.get\(|localStorage\.getItem|params\.get\("(token|relay)"\)/);
+  } finally {
+    site.close();
+  }
+});
+
 test("pages only link to stylesheets, scripts and icons that exist", async () => {
   const site = await serve(0);
   try {
