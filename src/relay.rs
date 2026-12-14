@@ -4,7 +4,10 @@
 //! SUBSCRIBE to the relay as if it were the publisher. For each track the
 //! relay holds one subscription upstream, to the session that announced the
 //! longest prefix of the track's namespace, however many subscribers it has
-//! downstream, and fans the objects out with a [`Publisher`]. Subscribers
+//! downstream, and fans the objects out with a [`Publisher`], keeping each
+//! object's group and subgroup and passing on end-of-group and end-of-track
+//! markers. Objects of the previous group that arrive after the next group
+//! has started are still forwarded. Subscribers
 //! that join a track already flowing start at the group in progress, which
 //! the relay keeps. When a track's last subscriber leaves, the relay
 //! unsubscribes upstream.
@@ -19,6 +22,7 @@
 //! PUBLISH (a track pushed without a SUBSCRIBE), and TRACK_STATUS.
 
 use crate::coding::{Kvps, Location, TrackNamespace};
+use crate::data::ObjectStatus;
 use crate::message::{request_error, ParamsExt, SubscriptionFilter};
 use crate::pubsub::{JoinAt, Publisher, PublisherEvent, SessionId, SessionSet};
 use crate::session::SessionEvent;
@@ -164,22 +168,28 @@ impl Relay {
                 else {
                     return false;
                 };
-                if o.status.is_none() {
-                    if let Some(p) = self.downstream.get_mut(&key.0) {
-                        // Objects that arrive out of order are dropped.
-                        p.write_at(
+                if let Some(p) = self.downstream.get_mut(&key.0) {
+                    let at = Location::new(o.group_id, o.object_id);
+                    // Datagrams have no subgroup; they go out on subgroup 0.
+                    let subgroup = o.subgroup_id.unwrap_or(0);
+                    // Objects from before the previous group, or that go
+                    // backwards within their subgroup, are dropped.
+                    match o.status {
+                        None | Some(ObjectStatus::Normal) => p.write_object_at(
                             sessions,
                             &key.1,
-                            Location::new(o.group_id, o.object_id),
+                            at,
+                            subgroup,
                             o.properties.clone(),
                             o.payload.clone(),
-                        )
-                        .ok();
+                        ),
+                        Some(status) => p.write_status_at(sessions, &key.1, at, subgroup, status),
                     }
-                    // A new group ends the subscriptions whose range is over;
-                    // if that was the last one, stop pulling the track.
-                    self.drop_if_idle(sessions, &key);
+                    .ok();
                 }
+                // A new group ends the subscriptions whose range is over;
+                // if that was the last one, stop pulling the track.
+                self.drop_if_idle(sessions, &key);
             }
             SessionEvent::RequestError {
                 request_id,

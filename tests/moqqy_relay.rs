@@ -5,6 +5,7 @@ mod common;
 
 use common::{backend_pairs, pki};
 use moqqy::coding::{Kvps, Location, TrackNamespace};
+use moqqy::data::{ObjectStatus, SubgroupHeader};
 use moqqy::io::{Client, ClientOptions, Server, ServerOptions};
 use moqqy::message::{request_error, SubscriptionFilter};
 use moqqy::pubsub::{Publisher, PublisherEvent, Subscriber, SubscriberEvent};
@@ -397,6 +398,123 @@ fn relay_lets_go_of_a_track_when_the_last_range_ends() {
 
         c.close(0, "bye").unwrap();
         p.c.close(0, "bye").unwrap();
+        relay.stop();
+    }
+}
+
+/// Polls a publisher's and a subscriber's clients, collecting the objects
+/// the subscriber gets as "group/subgroup/object text" (or the status),
+/// until `done` says so. The publisher's events go to `on_pub`.
+fn pump(
+    publisher: &mut Client,
+    subscriber: &mut Client,
+    got: &mut Vec<String>,
+    mut on_pub: impl FnMut(&mut Client, SessionEvent),
+    done: impl Fn(&[String]) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(got) {
+        assert!(Instant::now() < deadline, "subscriber got only {got:?}");
+        if let Some(e) = publisher.poll(Duration::from_millis(1)).unwrap() {
+            on_pub(publisher, e);
+        }
+        if let Some(SessionEvent::Object(o)) = subscriber.poll(Duration::from_millis(1)).unwrap() {
+            let what = match o.status {
+                Some(st) => format!("{st:?}"),
+                None => String::from_utf8_lossy(&o.payload).into_owned(),
+            };
+            got.push(format!(
+                "{}/{}/{} {what}",
+                o.group_id,
+                o.subgroup_id.unwrap(),
+                o.object_id
+            ));
+        }
+    }
+}
+
+#[test]
+fn relay_forwards_late_objects_subgroups_and_end_of_group() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let relay = Running::start(sb);
+
+        // A publisher driven by hand, so it can send objects out of order.
+        let mut p = connect(cb, relay.port, &relay.ca, false);
+        let (s, ep) = p.session();
+        s.publish_namespace(ep, TrackNamespace::from_path("live/cam"), Kvps::new())
+            .unwrap();
+        p.flush().unwrap();
+        relay.logged(|e| matches!(e, RelayEvent::Announced { .. }));
+
+        // A subscriber; the relay subscribes upstream and we accept.
+        let mut c = connect(cb, relay.port, &relay.ca, true);
+        let mut sc = Subscriber::new();
+        subscribe(&mut c, &mut sc, "live/cam");
+        let alias = 9;
+        let mut got = Vec::new();
+        let accepted = std::cell::Cell::new(false);
+        pump(
+            &mut p,
+            &mut c,
+            &mut got,
+            |p, e| {
+                if let SessionEvent::SubscribeRequested { request_id, .. } = e {
+                    let (s, ep) = p.session();
+                    s.accept_subscribe(ep, request_id, alias, None, Kvps::new())
+                        .unwrap();
+                    p.flush().unwrap();
+                    accepted.set(true);
+                }
+            },
+            |_| accepted.get(),
+        );
+        relay.logged(|e| matches!(e, RelayEvent::Subscribed { .. }));
+
+        let ignore = |_: &mut Client, _: SessionEvent| {};
+        let (s, ep) = p.session();
+        let g0 = s
+            .open_subgroup(ep, &SubgroupHeader::new(alias, 0, 0, 0))
+            .unwrap();
+        s.write_object(ep, g0, 0, &Kvps::new(), b"key").unwrap();
+        let g0s1 = s
+            .open_subgroup(ep, &SubgroupHeader::new(alias, 0, 1, 0))
+            .unwrap();
+        s.write_object(ep, g0s1, 1, &Kvps::new(), b"side").unwrap();
+        p.flush().unwrap();
+        pump(&mut p, &mut c, &mut got, ignore, |g| g.len() == 2);
+
+        // Group 1 starts before group 0 is done.
+        let (s, ep) = p.session();
+        let g1 = s
+            .open_subgroup(ep, &SubgroupHeader::new(alias, 1, 0, 0))
+            .unwrap();
+        s.write_object(ep, g1, 0, &Kvps::new(), b"next").unwrap();
+        p.flush().unwrap();
+        pump(&mut p, &mut c, &mut got, ignore, |g| g.len() == 3);
+
+        // The rest of group 0 arrives late, then its end.
+        let (s, ep) = p.session();
+        s.write_object(ep, g0, 2, &Kvps::new(), b"late").unwrap();
+        s.write_status(ep, g0, 3, ObjectStatus::EndOfGroup).unwrap();
+        s.close_subgroup(ep, g0).unwrap();
+        p.flush().unwrap();
+        pump(&mut p, &mut c, &mut got, ignore, |g| g.len() == 5);
+
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "0/0/0 key",
+                "0/0/2 late",
+                "0/0/3 EndOfGroup",
+                "0/1/1 side",
+                "1/0/0 next"
+            ]
+        );
+
+        c.close(0, "bye").unwrap();
+        p.close(0, "bye").unwrap();
         relay.stop();
     }
 }

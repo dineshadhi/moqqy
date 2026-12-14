@@ -7,6 +7,14 @@ break the API).
 
 ## [Unreleased]
 
+### Added
+
+- `pubsub::Publisher::write_object_at` and `write_status_at`, for a relay
+  passing on what it receives: objects keep their subgroup, subgroups may
+  interleave, the group before the one in progress stays open for objects
+  that arrive late, and end-of-group and end-of-track markers are passed
+  on and close the subscribers' streams.
+
 ### Changed
 
 - The examples are now `client`, `server`, `tokio_client` and
@@ -18,6 +26,9 @@ break the API).
   subscriber was told, and `relay::RelayEvent::Refused` reports them
   instead of always saying INVALID_RANGE. Code that matches `Refused`
   with every field listed needs `..` or the two new fields.
+- `pubsub::PublishError` has a new variant, `SubgroupEnded`, for an
+  object written after its subgroup's end marker. `ObjectNotAfter` is
+  now checked per subgroup.
 
 ### Fixed
 
@@ -38,6 +49,13 @@ break the API).
   denied. The packet is dropped and QUIC times that peer out, as
   `io::Client`, `tokio::Client` and `tokio::Server` now also do for all
   of these errors.
+- The relay no longer loses the end of a group when the next group's
+  first object arrives before it: late objects of the previous group are
+  forwarded. It keeps each object's subgroup instead of putting every
+  object on subgroup 0, so objects of interleaved subgroups are no longer
+  dropped, and it passes on end-of-group and end-of-track markers.
+- When a `Publisher` cannot write an object to a subscriber's stream, it
+  now finishes that stream instead of leaving it open.
 
 ## [0.2.0] - 2026-12-14
 
