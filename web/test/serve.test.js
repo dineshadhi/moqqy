@@ -11,6 +11,10 @@ test("serves the site, the demo and the API through the Worker", async () => {
     assert.equal(home.status, 200);
     assert.match(await home.text(), /moqqy/);
     assert.match(home.headers.get("Content-Security-Policy"), /script-src 'self'/);
+    // The demo needs the camera, the microphone and screen capture.
+    assert.match(home.headers.get("Permissions-Policy"), /camera=\(self\)/);
+    assert.match(home.headers.get("Permissions-Policy"), /microphone=\(self\)/);
+    assert.match(home.headers.get("Permissions-Policy"), /display-capture=\(self\)/);
     const demo = await fetch(`${site.url}/demo`, { redirect: "manual" });
     assert.equal(demo.status, 307);
     assert.equal(demo.headers.get("Location"), "/demo/");

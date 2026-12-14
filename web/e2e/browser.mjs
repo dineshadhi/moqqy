@@ -1,8 +1,9 @@
 // End-to-end check of the browser demo against a live MoQ relay.
 //
 // Starts the site locally (through the real Worker), opens two tabs in a
-// headless browser with a fake camera, publishes from one through the relay
-// and watches from the other, then checks that the watcher decoded frames.
+// headless browser with a fake camera and microphone, publishes from one
+// through the relay and watches from the other, then checks that the
+// watcher decoded pictures and played sound.
 // Chrome is driven over the DevTools protocol and Firefox over WebDriver
 // BiDi, both with Node's built-in WebSocket, so there is nothing to install.
 //
@@ -29,6 +30,7 @@ const PUB_TOKEN = process.env.MOQQY_RELAY_PUB_SUB_TOKEN;
 const SUB_TOKEN = process.env.MOQQY_RELAY_SUB_TOKEN;
 const RELAY = process.env.MOQQY_RELAY_BASE || "https://draft-18.cloudflare.mediaoverquic.com";
 const FRAMES_WANTED = 30;
+const SOUNDS_WANTED = 50; // Opus packets, about a second
 const PUB_BROWSER = process.argv[2] || "chrome";
 const WATCH_BROWSER = process.argv[3] || PUB_BROWSER;
 const START = { chrome: startChrome, firefox: startFirefox };
@@ -77,8 +79,9 @@ try {
   );
   if (fields.length) throw new Error(`the page has token or relay fields: ${fields.join(", ")}`);
 
-  // Publisher: share the fake camera.
+  // Publisher: share the fake camera and microphone.
   if (!(await publisher.eval(() => window.moqqyDemo.state().open))) throw new Error("the site did not offer publishing");
+  if (!(await publisher.eval(() => document.getElementById("pub-mic").checked))) throw new Error("the microphone is not on by default");
   await publisher.eval(() => {
     document.getElementById("pub-quality").value = "480";
     document.getElementById("pub-camera").click();
@@ -88,11 +91,16 @@ try {
     async () => {
       const s = await publisher.eval(() => window.moqqyDemo.state());
       if (s.publishError) throw new Error(`publisher: ${s.publishStatus}`);
-      return s.publishing && s.sent?.frames > 0 ? s : null;
+      return s.publishing && s.sent?.frames > 0 && s.sentAudio?.frames > 0 ? s : null;
     },
     30_000,
-  );
-  console.log("publisher: live, codec", await publisher.eval(() => window.moqqyDemo.state().sent.codec));
+  ).catch(async (e) => {
+    const s = await publisher.eval(() => window.moqqyDemo.state());
+    if (s.publishing && !s.sentAudio) throw new Error(`the publisher sent no sound: ${s.publishStatus}`);
+    throw e;
+  });
+  const sent = await publisher.eval(() => window.moqqyDemo.state());
+  console.log(`publisher: live, ${sent.sent.codec} video, ${sent.sentAudio.codec} audio at ${sent.sentAudio.sampleRate} Hz`);
 
   // The site chose the name, and the share link carries nothing else.
   const live = await publisher.eval(() => ({
@@ -113,17 +121,24 @@ try {
   const watcher = await browsers[WATCH_BROWSER].open(watchLink);
   pages.push(watcher);
   const watched = await waitFor(
-    `${FRAMES_WANTED} decoded frames`,
+    `${FRAMES_WANTED} decoded frames and ${SOUNDS_WANTED} played sounds`,
     async () => {
       const s = await watcher.eval(() => window.moqqyDemo?.state() ?? {});
       if (s.watchError) throw new Error(`watcher: ${s.watchStatus}`);
-      return s.shown?.frames >= FRAMES_WANTED ? s : null;
+      if (s.soundNote) throw new Error(`watcher: no sound:${s.soundNote}`);
+      return s.shown?.frames >= FRAMES_WANTED && s.heard?.played >= SOUNDS_WANTED ? s : null;
     },
     45_000,
   );
   console.log(
     `watcher: ${watched.shown.frames} frames, ${watched.shown.width}x${watched.shown.height}, ${watched.shown.codec}, delay ${watched.shown.delayMs} ms`,
   );
+  const heard = watched.heard;
+  console.log(
+    `watcher: ${heard.played} sounds played of ${heard.decoded} decoded, ${heard.late} late, peak ${heard.peak.toFixed(3)}, both played ${watched.playoutMs} ms after capture`,
+  );
+  // The fake microphones make a tone, so the decoded sound must not be silence.
+  if (!(heard.peak > 0.001)) throw new Error(`the sound was silent (peak ${heard.peak})`);
   if (!(await watcher.eval(() => location.hash === ""))) throw new Error("the old relay and token were left in the address bar");
   const viewers = await publisher.eval(() => window.moqqyDemo.state().viewers);
   console.log("publisher: subscribers via relay", viewers);

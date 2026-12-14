@@ -1,4 +1,5 @@
-// moqqy for the browser: live video over MoQ with WebCodecs.
+// moqqy for the browser: live video over MoQ with WebCodecs (audio is in
+// audio.js, in the same object format).
 //
 // Each group of the "video" track is one GOP: it starts with a keyframe,
 // so a subscriber that starts at the next group can decode at once. Each
@@ -333,11 +334,14 @@ export class VideoPublisher {
 }
 
 /**
- * Plays the "video" track of a namespace into a canvas.
+ * Plays the "video" track of a namespace into a canvas. With a Playout
+ * shared with an AudioPlayer, each picture waits for its sound.
  */
 export class VideoPlayer {
-  constructor(canvas) {
+  constructor(canvas, { playout = null } = {}) {
     this.canvas = canvas;
+    this.playout = playout;
+    this.waiting = new Set(); // decoded pictures held for their time
     this.ctx = canvas.getContext("2d");
     this.decoder = null;
     this.codec = null;
@@ -425,6 +429,29 @@ export class VideoPlayer {
 
   draw(frame) {
     this.decodeErrors = 0;
+    if (this.playout?.active) {
+      const wait = (this.playout.due(frame.timestamp) - nowMicros()) / 1000;
+      if (wait > 2) {
+        // Too many held means the clock jumped: show the oldest now.
+        if (this.waiting.size > 60) {
+          const [oldest] = this.waiting;
+          clearTimeout(oldest.timer);
+          this.waiting.delete(oldest);
+          this.paint(oldest.frame);
+        }
+        const held = { frame };
+        held.timer = setTimeout(() => {
+          this.waiting.delete(held);
+          this.paint(frame);
+        }, Math.min(wait, 2000));
+        this.waiting.add(held);
+        return;
+      }
+    }
+    this.paint(frame);
+  }
+
+  paint(frame) {
     if (this.canvas.width !== frame.displayWidth || this.canvas.height !== frame.displayHeight) {
       this.canvas.width = frame.displayWidth;
       this.canvas.height = frame.displayHeight;
@@ -443,6 +470,11 @@ export class VideoPlayer {
   }
 
   async stop() {
+    for (const held of this.waiting) {
+      clearTimeout(held.timer);
+      held.frame.close();
+    }
+    this.waiting.clear();
     await this.subscription?.unsubscribe();
     if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
   }

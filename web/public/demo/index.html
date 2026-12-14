@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Live video demo · moqqy</title>
-  <meta name="description" content="Publish your camera or screen over Media over QUIC and watch it from another browser, through Cloudflare's MoQ relay.">
+  <title>Live video and audio demo · moqqy</title>
+  <meta name="description" content="Publish your camera or screen and microphone over Media over QUIC and watch it from another browser, through Cloudflare's MoQ relay.">
   <meta name="theme-color" content="#07080d" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
-  <meta property="og:title" content="Live video over MoQ · moqqy">
-  <meta property="og:description" content="Publish a camera or screen over Media over QUIC from the browser, and watch it from another browser.">
+  <meta property="og:title" content="Live video and audio over MoQ · moqqy">
+  <meta property="og:description" content="Publish a camera or screen and microphone over Media over QUIC from the browser, and watch it from another browser.">
   <meta property="og:url" content="https://moqqy.com/demo/">
   <link rel="canonical" href="https://moqqy.com/demo/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -44,11 +44,12 @@
 <main id="main" class="demo-page wrap">
   <div class="demo-head">
     <div>
-      <h1>Live video over <span class="grad-text">MoQ</span></h1>
+      <h1>Live video and audio over <span class="grad-text">MoQ</span></h1>
       <p>
-        Publish your camera or screen through a draft-18 relay and watch it in
-        another tab or on another device. The browser encodes with WebCodecs
-        and moqqy's browser client carries it over WebTransport.
+        Publish your camera or screen with your microphone through a draft-18
+        relay, and watch it in another tab or on another device. The browser
+        encodes with WebCodecs and moqqy's browser client carries it over
+        WebTransport.
       </p>
     </div>
     <div class="meta" aria-label="What this demo uses">
@@ -87,6 +88,11 @@
               </select>
             </label>
           </div>
+          <label class="switch">
+            <input type="checkbox" id="pub-mic" checked>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>Microphone</span>
+          </label>
         </div>
 
         <div class="actions-row">
@@ -117,6 +123,11 @@
           <label class="field"><span>Broadcast name</span>
             <input id="watch-name" class="mono" spellcheck="false" autocomplete="off" placeholder="For example amber-gale-123">
           </label>
+          <label class="switch">
+            <input type="checkbox" id="watch-sound" checked>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>Sound</span>
+          </label>
         </div>
         <div class="actions-row">
           <button type="button" class="button primary" id="watch-start">
@@ -135,7 +146,7 @@
         <canvas id="screen" hidden></canvas>
         <div class="placeholder" id="placeholder">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>
-          <span><b>Nothing playing yet</b>Share your camera, or open a watch link.</span>
+          <span><b>Nothing playing yet</b>Share your camera and microphone, or open a watch link.</span>
         </div>
       </div>
       <div class="stats" id="stats" aria-live="off"></div>

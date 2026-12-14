@@ -5,3 +5,4 @@ export * from "./wire.js";
 export * from "./data.js";
 export * from "./session.js";
 export * from "./media.js";
+export * from "./audio.js";

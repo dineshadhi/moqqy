@@ -1,9 +1,19 @@
-// The moqqy.com live video demo: publish a camera or screen, or watch one,
-// through a MoQ draft-18 relay.
+// The moqqy.com live demo: publish a camera or screen with the microphone,
+// or watch one, through a MoQ draft-18 relay.
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
-import { CODECS, codecName, MoqSession, VideoPublisher, VideoPlayer, MoqError } from "/js/moqqy/index.js";
+import {
+  AudioPlayer,
+  AudioPublisher,
+  CODECS,
+  codecName,
+  MoqError,
+  MoqSession,
+  Playout,
+  VideoPlayer,
+  VideoPublisher,
+} from "/js/moqqy/index.js";
 
 const $ = (id) => document.getElementById(id);
 const NAMESPACE_PREFIX = "moqqy/demo";
@@ -166,7 +176,54 @@ for (const t of TABS) {
 // Publish
 // ---------------------------------------------------------------------
 
-let pub = null; // { session, publisher, announcement, stream, timer }
+let pub = null; // { session, publisher, audio, announcement, stream, mic, timer }
+
+/**
+ * Opens the camera or screen, and the microphone if wanted. A missing or
+ * refused microphone is not fatal: the broadcast goes out without sound.
+ */
+async function openMedia(kind, quality, wantMic) {
+  const video =
+    kind === "screen"
+      ? { frameRate: 30 }
+      : { width: { ideal: quality.maxWidth }, height: { ideal: quality.maxHeight }, frameRate: { ideal: 30 } };
+  const sound = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+  let stream;
+  let mic = null;
+  let micNote = "";
+  if (kind === "screen") {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video, audio: false });
+  } else if (wantMic) {
+    // One prompt for both where the browser allows it; then the camera alone.
+    try {
+      const both = await navigator.mediaDevices.getUserMedia({ video, audio: sound });
+      [mic] = both.getAudioTracks();
+      stream = new MediaStream(both.getVideoTracks());
+    } catch (e) {
+      if (e?.name !== "NotAllowedError" && e?.name !== "NotFoundError" && e?.name !== "NotReadableError") throw e;
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+      micNote = " No sound: the microphone could not be opened.";
+      return { stream, mic: null, micNote };
+    }
+  } else {
+    stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  }
+  if (wantMic && !mic) {
+    try {
+      [mic] = (await navigator.mediaDevices.getUserMedia({ audio: sound })).getAudioTracks();
+    } catch {
+      micNote = " No sound: the microphone could not be opened.";
+    }
+  }
+  return { stream, mic: mic ?? null, micNote };
+}
+
+/** The status line while live. */
+function liveMessage() {
+  if (!pub) return "";
+  const sound = pub.audio ? (pub.mic?.enabled ? "" : " The microphone is muted.") : pub.soundNote || " No sound.";
+  return `Live as "${pub.name}". Share the link below.${sound}${pub.limitNote ?? ""}`;
+}
 
 async function startPublishing(kind) {
   const status = $("pub-status");
@@ -185,13 +242,7 @@ async function startPublishing(kind) {
     const chosen = Number($("pub-quality").value);
     const height = Math.min(chosen, limits.maxHeight || chosen);
     const quality = QUALITY[Object.keys(QUALITY).filter((h) => Number(h) <= height).pop() ?? 480];
-    const stream =
-      kind === "screen"
-        ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false })
-        : await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: quality.maxWidth }, height: { ideal: quality.maxHeight }, frameRate: { ideal: 30 } },
-            audio: false,
-          });
+    const { stream, mic, micNote } = await openMedia(kind, quality, $("pub-mic").checked);
     const preview = $("preview");
     preview.srcObject = stream;
     preview.hidden = false;
@@ -203,6 +254,7 @@ async function startPublishing(kind) {
     const session = await MoqSession.connect(url, { implementation: "moqqy-web-demo/0.1" });
     const namespace = `${NAMESPACE_PREFIX}/${name}`;
     const publisher = new VideoPublisher(session, namespace, { ...quality, fps: 30 });
+    const audio = mic ? new AudioPublisher(session, namespace) : null;
     const announcement = await session.publishNamespace(namespace);
     const [track] = stream.getVideoTracks();
     publisher.onerror = (e) => {
@@ -212,7 +264,25 @@ async function startPublishing(kind) {
     };
     await publisher.start(track);
     track.onended = () => stopPublishing();
-    pub = { session, publisher, announcement, stream, name };
+    pub = { session, publisher, announcement, stream, name, mic, audio, soundNote: micNote };
+    if (audio) {
+      // Sound starts alongside; the pictures never wait for it.
+      const p = pub;
+      const noSound = (e) => {
+        if (p.audio !== audio) return;
+        p.soundNote = ` No sound: ${e.message}`;
+        p.audio = null;
+        audio.stop().catch(() => {});
+        mic.stop();
+        p.mic = null;
+        if (pub !== p) return;
+        $("pub-mic").disabled = true;
+        if (p.limitNote !== undefined) setStatus(status, liveMessage(), false, true);
+      };
+      audio.onerror = noSound;
+      audio.start(mic).catch(noSound);
+    }
+    $("pub-mic").disabled = !pub.mic;
     const deadline = limits.maxSeconds ? Date.now() + limits.maxSeconds * 1000 : null;
     if (deadline) {
       pub.limit = setTimeout(async () => {
@@ -241,20 +311,17 @@ async function startPublishing(kind) {
     $("pub-link").value = link.toString();
     $("pub-share").hidden = false;
     $("pub-stop").disabled = false;
-    setStatus(
-      status,
-      `Live as "${name}". Share the link below.` + (deadline ? ` It stops after ${minutes(limits.maxSeconds)}, the demo's limit.` : ""),
-      false,
-      true,
-    );
+    pub.limitNote = deadline ? ` It stops after ${minutes(limits.maxSeconds)}, the demo's limit.` : "";
+    setStatus(status, liveMessage(), false, true);
 
     pub.timer = setInterval(() => {
       const s = publisher.stats;
+      const a = pub?.audio?.stats;
       showStats([
-        ["Codec", s.codec ? codecName(s.codec) : "…"],
+        ["Codec", s.codec ? codecName(s.codec) + (a?.codec ? " · Opus" : "") : "…"],
         ["Size", `${s.width}×${s.height}`],
         ["Frames sent", s.frames],
-        ["Sent", `${(s.bytes / 1e6).toFixed(1)} MB`],
+        ["Sent", `${((s.bytes + (a?.bytes ?? 0)) / 1e6).toFixed(1)} MB`],
         ["Viewers via relay", publisher.track.subscriberCount],
         deadline ? ["Time left", minutes((deadline - Date.now()) / 1000)] : ["Groups", s.groups],
       ]);
@@ -273,10 +340,13 @@ async function stopPublishing(clearStatus = true) {
     clearTimeout(p.check);
     clearTimeout(p.limit);
     await p.publisher.stop().catch(() => {});
+    await p.audio?.stop().catch(() => {});
     await p.announcement.done().catch(() => {});
     p.session.close(0, "publisher stopped");
     for (const t of p.stream.getTracks()) t.stop();
+    p.mic?.stop();
   }
+  $("pub-mic").disabled = false;
   $("preview").srcObject = null;
   $("preview").hidden = true;
   $("placeholder").hidden = false;
@@ -289,6 +359,12 @@ async function stopPublishing(clearStatus = true) {
 $("pub-camera").onclick = () => startPublishing("camera");
 $("pub-screen").onclick = () => startPublishing("screen");
 $("pub-stop").onclick = () => stopPublishing();
+$("pub-mic").onchange = () => {
+  // While live, the switch mutes and unmutes; the track keeps running.
+  if (!pub?.mic) return;
+  pub.mic.enabled = $("pub-mic").checked;
+  setStatus($("pub-status"), liveMessage(), false, true);
+};
 $("pub-copy").onclick = async () => {
   await navigator.clipboard.writeText($("pub-link").value);
   $("pub-copy").textContent = "Copied";
@@ -299,7 +375,43 @@ $("pub-copy").onclick = async () => {
 // Watch
 // ---------------------------------------------------------------------
 
-let watch = null; // { session, player, timer }
+let watch = null; // { session, player, sound, timer }
+
+/** The status line while watching. */
+function watchMessage() {
+  if (!watch) return "";
+  let sound = "";
+  if (watch.soundNote) sound = watch.soundNote;
+  else if (watch.sound?.state === "suspended" || !$("watch-sound").checked) sound = " Turn Sound on to hear it.";
+  return `Watching "${watch.name}".${sound}`;
+}
+
+/** Subscribes to the sound, if the broadcast has any. Video never waits for it. */
+async function startSound(w, namespace) {
+  if (typeof AudioDecoder === "undefined" || typeof AudioContext === "undefined") {
+    w.soundNote = " This browser cannot play the sound.";
+    return;
+  }
+  const sound = new AudioPlayer({ playout: w.playout });
+  sound.muted = !$("watch-sound").checked;
+  sound.onerror = (e) => {
+    if (watch !== w) return;
+    w.soundNote = ` No sound: ${e.message}`;
+    if (w.shown) setStatus($("watch-status"), watchMessage(), false, true);
+  };
+  w.sound = sound;
+  try {
+    await sound.play(w.session, namespace);
+    if (watch !== w) return;
+    // The browser may hold sound back until the page is clicked.
+    if (sound.state === "suspended") $("watch-sound").checked = false;
+  } catch {
+    if (w.sound === sound) w.sound = null;
+    sound.stop().catch(() => {});
+    w.soundNote = " This broadcast has no sound.";
+  }
+  if (watch === w && w.shown) setStatus($("watch-status"), watchMessage(), false, true);
+}
 
 async function startWatching() {
   const status = $("watch-status");
@@ -316,11 +428,16 @@ async function startWatching() {
     canvas.hidden = false;
     $("preview").hidden = true;
     $("placeholder").hidden = true;
-    const player = new VideoPlayer(canvas);
-    watch = { session, player };
+    const playout = new Playout();
+    const player = new VideoPlayer(canvas, { playout });
+    const w = { session, player, playout, name, sound: null, soundNote: "" };
+    watch = w;
     setStatus(status, `Subscribing to "${name}"…`);
     player.onframe = () => {
-      if (player.stats.frames === 1) setStatus(status, `Watching "${name}".`, false, true);
+      if (player.stats.frames === 1) {
+        w.shown = true;
+        setStatus(status, watchMessage(), false, true);
+      }
     };
     player.onerror = (e) => {
       if (watch?.player === player) setStatus(status, e.message, true);
@@ -332,11 +449,13 @@ async function startWatching() {
       }
     }, 10000);
     const subscription = await player.play(session, `${NAMESPACE_PREFIX}/${name}`);
+    startSound(w, `${NAMESPACE_PREFIX}/${name}`);
     if (player.stats.frames === 0) setStatus(status, "Waiting for the next keyframe…");
     watch.timer = setInterval(() => {
       const s = player.stats;
+      const a = w.sound?.stats;
       showStats([
-        ["Codec", s.codec ? codecName(s.codec) : "…"],
+        ["Codec", s.codec ? codecName(s.codec) + (a?.codec ? " · Opus" : "") : "…"],
         ["Size", s.width ? `${s.width}×${s.height}` : "…"],
         ["Frames shown", s.frames],
         ["Frame rate", `${s.fps} fps`],
@@ -363,6 +482,7 @@ async function stopWatching(clearStatus = true) {
     clearInterval(w.timer);
     clearTimeout(w.check);
     await w.player.stop().catch(() => {});
+    await w.sound?.stop().catch(() => {});
     w.session.close(0, "viewer left");
   }
   $("screen").hidden = true;
@@ -374,6 +494,13 @@ async function stopWatching(clearStatus = true) {
 
 $("watch-start").onclick = () => startWatching();
 $("watch-stop").onclick = () => stopWatching();
+$("watch-sound").onchange = async () => {
+  const sound = watch?.sound;
+  if (!sound) return;
+  if ($("watch-sound").checked && sound.state === "suspended") await sound.resume().catch(() => {});
+  sound.muted = !$("watch-sound").checked;
+  if (watch.shown) setStatus($("watch-status"), watchMessage(), false, true);
+};
 
 // ---------------------------------------------------------------------
 // State, for the browser end-to-end test (e2e/browser.mjs)
@@ -387,11 +514,15 @@ window.moqqyDemo = {
     publishStatus: $("pub-status").textContent,
     publishError: $("pub-status").classList.contains("error"),
     sent: pub ? { ...pub.publisher.stats } : null,
+    sentAudio: pub?.audio ? { ...pub.audio.stats } : null,
     viewers: pub ? pub.publisher.track.subscriberCount : 0,
     watching: !!watch,
     watchStatus: $("watch-status").textContent,
     watchError: $("watch-status").classList.contains("error"),
     shown: watch ? { ...watch.player.stats } : null,
+    heard: watch?.sound ? { ...watch.sound.stats, state: watch.sound.state } : null,
+    soundNote: watch?.soundNote ?? null,
+    playoutMs: watch?.playout.offset == null ? null : Math.round(watch.playout.offset / 1000),
   }),
   // Which codecs this browser can encode and decode, for the test's log.
   codecSupport: async () => {

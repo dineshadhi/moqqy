@@ -31,7 +31,7 @@ const SECURITY_HEADERS = {
     "frame-ancestors 'none'",
     "form-action 'self'",
   ].join("; "),
-  "Permissions-Policy": "camera=(self), microphone=(), display-capture=(self), geolocation=()",
+  "Permissions-Policy": "camera=(self), microphone=(self), display-capture=(self), geolocation=()",
   "Referrer-Policy": "no-referrer",
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
   "X-Content-Type-Options": "nosniff",
