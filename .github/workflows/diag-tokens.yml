@@ -1,0 +1,41 @@
+name: Diagnose relay tokens (temporary)
+on:
+  push:
+    branches: [diag-relay-tokens]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compare token claims (no token printed)
+        env:
+          PS: ${{ secrets.MOQQY_RELAY_PUB_SUB_TOKEN }}
+          SUB: ${{ secrets.MOQQY_RELAY_SUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          def claims(label, tok):
+              tok = tok.strip()
+              print(f"::add-mask::{tok}")
+              parts = tok.split(".")
+              if len(parts) != 3:
+                  print(label, "is not a 3-part JWT; length", len(tok)); return
+              p = parts[1]; d = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+              print(label, {k: d.get(k) for k in ("sub", "iat", "exp", "operations")}, "jti", str(d.get("jti"))[:6])
+          claims("github PUB_SUB", os.environ["PS"])
+          claims("github SUB", os.environ["SUB"])
+          body = json.load(urllib.request.urlopen("https://moqqy.com/api/relay"))
+          watch = body["watchUrl"]
+          claims("worker SUB", watch.rsplit("/", 1)[1])
+          open(os.environ["GITHUB_ENV"], "a").write(f"WATCH_URL={watch}\n")
+          PY
+      - run: cargo build -q --example clock
+      - name: Subscribe with the Worker's watch token
+        run: timeout 40 cargo run -q --example clock -- sub "$WATCH_URL" --seconds 6 2>&1 | sed 's#mediaoverquic.com/[^ ]*#mediaoverquic.com/TOKEN#g' || true
+      - name: Subscribe with the GitHub sub token (control)
+        env:
+          SUB: ${{ secrets.MOQQY_RELAY_SUB_TOKEN }}
+        run: timeout 40 cargo run -q --example clock -- sub "https://draft-18.cloudflare.mediaoverquic.com/$(echo $SUB | tr -d '[:space:]')" --seconds 6 2>&1 | sed 's#mediaoverquic.com/[^ ]*#mediaoverquic.com/TOKEN#g' || true
