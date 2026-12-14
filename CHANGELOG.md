@@ -15,6 +15,13 @@ break the API).
   the same program on `moqqy::tokio::Client`. CI runs both clients against
   both servers and through `moqqy-relay`.
 
+### Fixed
+
+- Objects with an empty payload reach the application again. The session
+  reported them with status `Some(ObjectStatus::Normal)`, so
+  `pubsub::Subscriber` and `relay::Relay` took them for status objects
+  and dropped them. `ReceivedObject::status` is now `None` for them.
+
 ## [0.2.0] - 2026-12-14
 
 moqqy can now serve as well as connect. This release adds a server that

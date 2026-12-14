@@ -78,7 +78,9 @@ pub struct ReceivedObject {
     pub publisher_priority: Option<u8>,
     pub properties: Kvps,
     pub payload: Bytes,
-    /// Set for objects that carry a status instead of a payload.
+    /// Set for objects that carry a status instead of a payload, such as
+    /// end of group. An object with an empty payload is a normal object,
+    /// so its status is `None`, never `Some(ObjectStatus::Normal)`.
     pub status: Option<ObjectStatus>,
     pub datagram: bool,
 }
@@ -764,6 +766,11 @@ impl Session {
     /// Queues an object, or holds it while its alias may still be unknown.
     fn emit_object(&mut self, mut o: ReceivedObject) {
         o.request_id = self.aliases.get(&o.track_alias).copied();
+        // On the wire an empty object is a zero length with status Normal;
+        // to the application it is an object like any other.
+        if o.status == Some(ObjectStatus::Normal) {
+            o.status = None;
+        }
         if o.request_id.is_none()
             && self.awaiting_subscribe_ok()
             && self.held_bytes + o.payload.len() <= MAX_OBJECT

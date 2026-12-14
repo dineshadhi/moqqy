@@ -176,7 +176,9 @@ fn relay_fans_one_publisher_out_to_many_subscribers() {
         );
         assert_eq!(texts(&mut p, &mut a, &mut sa, 1), ["0/0 key0"]);
         p.write(false, "delta1");
-        assert_eq!(texts(&mut p, &mut a, &mut sa, 1), ["0/1 delta1"]);
+        // An empty object is forwarded like any other.
+        p.write(false, "");
+        assert_eq!(texts(&mut p, &mut a, &mut sa, 2), ["0/1 delta1", "0/2 "]);
 
         // A WebTransport subscriber joins the same track: no second upstream
         // subscription, and it starts from the group's first object, which
@@ -188,8 +190,8 @@ fn relay_fans_one_publisher_out_to_many_subscribers() {
             matches!(next(&mut p, &mut b, &mut sb_), SubscriberEvent::Started { id, .. } if id == idb)
         );
         assert_eq!(
-            texts(&mut p, &mut b, &mut sb_, 2),
-            ["0/0 key0", "0/1 delta1"]
+            texts(&mut p, &mut b, &mut sb_, 3),
+            ["0/0 key0", "0/1 delta1", "0/2 "]
         );
         assert_eq!(p.p.subscribers(b"video"), 1, "one upstream subscription");
 
@@ -197,7 +199,7 @@ fn relay_fans_one_publisher_out_to_many_subscribers() {
         // own stream, so the two may arrive in either order.
         p.write(false, "delta2");
         p.write(true, "key3");
-        let want = ["0/2 delta2", "1/0 key3"];
+        let want = ["0/3 delta2", "1/0 key3"];
         let mut got = texts(&mut p, &mut a, &mut sa, 2);
         got.sort();
         assert_eq!(got, want);
