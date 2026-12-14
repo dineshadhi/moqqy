@@ -3,7 +3,7 @@
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
-import { MoqSession, VideoPublisher, VideoPlayer, MoqError } from "/js/moqqy/index.js";
+import { CODECS, codecName, MoqSession, VideoPublisher, VideoPlayer, MoqError } from "/js/moqqy/index.js";
 
 const $ = (id) => document.getElementById(id);
 const NAMESPACE_PREFIX = "moqqy/demo";
@@ -139,9 +139,20 @@ async function startPublishing(kind) {
     const publisher = new VideoPublisher(session, namespace, { ...quality, fps: 30 });
     const announcement = await session.publishNamespace(namespace);
     const [track] = stream.getVideoTracks();
+    publisher.onerror = (e) => {
+      if (pub?.publisher !== publisher) return;
+      setStatus(status, e.message, true);
+      stopPublishing(false);
+    };
     await publisher.start(track);
     track.onended = () => stopPublishing();
     pub = { session, publisher, announcement, stream };
+    // Say so if the camera gives the encoder nothing to send.
+    pub.check = setTimeout(() => {
+      if (pub?.publisher === publisher && publisher.stats.frames === 0) {
+        setStatus(status, "No video has been sent yet: the browser has not passed on any frames from the camera.", true);
+      }
+    }, 8000);
 
     session.closed.then((reason) => {
       if (pub?.session === session) {
@@ -170,7 +181,7 @@ async function startPublishing(kind) {
     pub.timer = setInterval(() => {
       const s = publisher.stats;
       showStats([
-        ["Codec", s.codec ?? "…"],
+        ["Codec", s.codec ? codecName(s.codec) : "…"],
         ["Size", `${s.width}×${s.height}`],
         ["Frames sent", s.frames],
         ["Sent", `${(s.bytes / 1e6).toFixed(1)} MB`],
@@ -189,6 +200,7 @@ async function stopPublishing(clearStatus = true) {
   pub = null;
   if (p) {
     clearInterval(p.timer);
+    clearTimeout(p.check);
     await p.publisher.stop().catch(() => {});
     await p.announcement.done().catch(() => {});
     p.session.close(0, "publisher stopped");
@@ -240,12 +252,21 @@ async function startWatching() {
     player.onframe = () => {
       if (player.stats.frames === 1) setStatus(status, `Watching "${name}".`, false, true);
     };
+    player.onerror = (e) => {
+      if (watch?.player === player) setStatus(status, e.message, true);
+    };
+    // Say so if video arrives but none of it can be shown.
+    watch.check = setTimeout(() => {
+      if (watch?.player === player && player.stats.received > 0 && player.stats.frames === 0 && !$("watch-status").classList.contains("error")) {
+        setStatus(status, `Video is arriving, but this browser has not shown any of it (${player.stats.codec ?? "unknown codec"}).`, true);
+      }
+    }, 10000);
     const subscription = await player.play(session, `${NAMESPACE_PREFIX}/${name}`);
     if (player.stats.frames === 0) setStatus(status, "Waiting for the next keyframe…");
     watch.timer = setInterval(() => {
       const s = player.stats;
       showStats([
-        ["Codec", s.codec ?? "…"],
+        ["Codec", s.codec ? codecName(s.codec) : "…"],
         ["Size", s.width ? `${s.width}×${s.height}` : "…"],
         ["Frames shown", s.frames],
         ["Frame rate", `${s.fps} fps`],
@@ -270,6 +291,7 @@ async function stopWatching(clearStatus = true) {
   watch = null;
   if (w) {
     clearInterval(w.timer);
+    clearTimeout(w.check);
     await w.player.stop().catch(() => {});
     w.session.close(0, "viewer left");
   }
@@ -299,6 +321,17 @@ window.moqqyDemo = {
     watchError: $("watch-status").classList.contains("error"),
     shown: watch ? { ...watch.player.stats } : null,
   }),
+  // Which codecs this browser can encode and decode, for the test's log.
+  codecSupport: async () => {
+    const out = {};
+    for (const c of CODECS) {
+      const base = { width: 640, height: 480 };
+      const enc = await VideoEncoder.isConfigSupported({ ...base, ...c }).then((r) => r.supported, () => false);
+      const dec = await VideoDecoder.isConfigSupported({ codec: c.codec }).then((r) => r.supported, () => false);
+      out[c.codec] = `${enc ? "encode" : "-"}/${dec ? "decode" : "-"}`;
+    }
+    return out;
+  },
 };
 
 // ---------------------------------------------------------------------
