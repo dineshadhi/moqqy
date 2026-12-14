@@ -18,12 +18,12 @@
 //! [`One`] (a single session you drive yourself) implement.
 
 use crate::coding::{Kvps, Location, TrackNamespace};
-use crate::data::SubgroupHeader;
+use crate::data::{ObjectStatus, SubgroupHeader};
 use crate::message::{publish_done, request_error, ParamsExt, SubscriptionFilter};
 use crate::quic::{ConnectionHandle, Endpoint, StreamId};
 use crate::session::{Session, SessionError, SessionEvent};
 use bytes::Bytes;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Track aliases come from one counter for the whole process, so any
@@ -98,8 +98,20 @@ pub enum PublisherEvent {
 #[derive(Debug)]
 struct Cached {
     id: u64,
+    subgroup: u64,
     properties: Kvps,
     payload: Bytes,
+    /// Set for an end-of-group or end-of-track marker, which has no payload.
+    status: Option<ObjectStatus>,
+}
+
+/// How far one subgroup of an open group has got.
+#[derive(Debug, Clone, Copy, Default)]
+struct Progress {
+    /// The smallest object id that may come next.
+    next: u64,
+    /// An end-of-group or end-of-track marker was written; nothing follows.
+    ended: bool,
 }
 
 #[derive(Debug)]
@@ -107,7 +119,13 @@ struct Track {
     priority: u8,
     /// The group in progress, if any object has been written.
     group: Option<u64>,
+    /// The group before it, kept open for objects that arrive late. Only
+    /// the `write_*_at` methods keep one, as a relay needs.
+    prev: Option<u64>,
+    /// Where [`Publisher::write`] puts its next object in `group`.
     next_object: u64,
+    /// Each subgroup of the open groups, by (group, subgroup).
+    progress: BTreeMap<(u64, u64), Progress>,
     /// The objects of the group in progress, for late joiners.
     cache: Vec<Cached>,
 }
@@ -122,19 +140,26 @@ struct Sub {
     start_object: u64,
     /// The last group it gets, if the filter has an end.
     end_group: Option<u64>,
-    /// The subgroup stream open for the group in progress.
-    open: Option<(u64, StreamId)>,
-    /// A group this subscriber missed the start of (no stream could be
-    /// opened); it rejoins at the next group.
-    skip: Option<u64>,
+    /// The subgroup streams open, by (group, subgroup).
+    open: BTreeMap<(u64, u64), StreamId>,
+    /// Subgroups this subscriber gets no more of, by (group, subgroup): no
+    /// stream could be opened or a write failed. It picks up again at the
+    /// next group.
+    skip: BTreeSet<(u64, u64)>,
     streams: u64,
 }
 
 /// The tracks of one namespace, served to any number of subscribers.
 ///
-/// Objects go out on one subgroup stream per group per subscriber, so a
+/// Objects go out on one stream per subgroup per group per subscriber, so a
 /// subscriber that falls behind holds up only itself. Only the group in
 /// progress is kept, for subscribers that join partway through it.
+///
+/// [`Publisher::write`] makes the objects itself, in order. A relay that
+/// passes on what it receives uses [`Publisher::write_object_at`] and
+/// [`Publisher::write_status_at`] instead: objects of different subgroups
+/// may interleave, and the group before the one in progress stays open for
+/// objects that arrive after the next group has started.
 #[derive(Debug)]
 pub struct Publisher {
     namespace: TrackNamespace,
@@ -172,7 +197,9 @@ impl Publisher {
         let t = self.tracks.entry(name.into()).or_insert(Track {
             priority,
             group: None,
+            prev: None,
             next_object: 0,
+            progress: BTreeMap::new(),
             cache: Vec::new(),
         });
         t.priority = priority;
@@ -217,8 +244,10 @@ impl Publisher {
             }
             SessionEvent::Unsubscribed { request_id } => {
                 let sub = self.subs.remove(&(session, *request_id))?;
-                if let (Some((_, st)), Some((s, ep))) = (sub.open, sessions.session(session)) {
-                    s.close_subgroup(ep, st).ok();
+                if let Some((s, ep)) = sessions.session(session) {
+                    for st in sub.open.values() {
+                        s.close_subgroup(ep, *st).ok();
+                    }
                 }
                 Some(PublisherEvent::Unsubscribed {
                     session,
@@ -320,8 +349,8 @@ impl Publisher {
             start_group,
             start_object,
             end_group,
-            open: None,
-            skip: None,
+            open: BTreeMap::new(),
+            skip: BTreeSet::new(),
             streams: 0,
         };
         // Catch up on the group in progress.
@@ -357,17 +386,28 @@ impl Publisher {
             .ok_or(PublishError::UnknownTrack)?;
         if new_group || t.group.is_none() {
             let group = t.group.map_or(0, |g| g + 1);
-            self.begin_group(sessions, track, group);
+            self.begin_group(sessions, track, group, false);
         }
         let t = self.tracks.get(track).expect("checked above");
         let at = Location::new(t.group.expect("a group was started"), t.next_object);
-        self.emit(sessions, track, at, properties, payload.into());
+        self.advance(sessions, track, at, 0)?;
+        self.emit(
+            sessions,
+            track,
+            at.group,
+            Cached {
+                id: at.object,
+                subgroup: 0,
+                properties,
+                payload: payload.into(),
+                status: None,
+            },
+        );
         Ok(at)
     }
 
-    /// Writes an object at a location the caller chooses, as a relay does
-    /// with what it receives. A later group starts that group; within the
-    /// group in progress, the object id must not go backwards. Ids may skip.
+    /// Writes an object at a location the caller chooses, on subgroup 0.
+    /// See [`Publisher::write_object_at`].
     pub fn write_at(
         &mut self,
         sessions: &mut impl SessionSet,
@@ -376,37 +416,115 @@ impl Publisher {
         properties: Kvps,
         payload: impl Into<Bytes>,
     ) -> Result<(), PublishError> {
-        let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
-        match t.group {
-            Some(g) if at.group < g => return Err(PublishError::GroupNotAfter),
-            Some(g) if at.group == g && at.object < t.next_object => {
-                return Err(PublishError::ObjectNotAfter)
-            }
-            Some(g) if at.group == g => {}
-            _ => self.begin_group(sessions, track, at.group),
-        }
-        self.emit(sessions, track, at, properties, payload.into());
-        Ok(())
+        self.write_object_at(sessions, track, at, 0, properties, payload)
     }
 
-    /// Sends one object at `at` (in the group in progress) to every
-    /// subscriber that wants it, and caches it for late joiners.
-    fn emit(
+    /// Writes an object at a location and subgroup the caller chooses, as a
+    /// relay does with what it receives.
+    ///
+    /// A later group starts that group, and the group that was in progress
+    /// stays open for objects that arrive late; anything older is refused
+    /// with [`PublishError::GroupNotAfter`]. Within a subgroup the object
+    /// id must go up ([`PublishError::ObjectNotAfter`]); ids may skip, and
+    /// subgroups may interleave.
+    pub fn write_object_at(
         &mut self,
         sessions: &mut impl SessionSet,
         track: &[u8],
         at: Location,
+        subgroup: u64,
         properties: Kvps,
-        payload: Bytes,
-    ) {
+        payload: impl Into<Bytes>,
+    ) -> Result<(), PublishError> {
+        self.advance(sessions, track, at, subgroup)?;
+        self.emit(
+            sessions,
+            track,
+            at.group,
+            Cached {
+                id: at.object,
+                subgroup,
+                properties,
+                payload: payload.into(),
+                status: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Writes an end-of-group or end-of-track marker at a location and
+    /// subgroup, as a relay does with one it receives. Each subscriber's
+    /// stream for that subgroup gets the marker and is closed, and nothing
+    /// more can be written to the subgroup. The rules for `at` are those
+    /// of [`Publisher::write_object_at`]. [`ObjectStatus::Normal`] writes
+    /// an empty object.
+    pub fn write_status_at(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        at: Location,
+        subgroup: u64,
+        status: ObjectStatus,
+    ) -> Result<(), PublishError> {
+        if status == ObjectStatus::Normal {
+            return self.write_object_at(sessions, track, at, subgroup, Kvps::new(), Bytes::new());
+        }
+        self.advance(sessions, track, at, subgroup)?;
+        let t = self.tracks.get_mut(track).expect("checked by advance");
+        if let Some(p) = t.progress.get_mut(&(at.group, subgroup)) {
+            p.ended = true;
+        }
+        self.emit(
+            sessions,
+            track,
+            at.group,
+            Cached {
+                id: at.object,
+                subgroup,
+                properties: Kvps::new(),
+                payload: Bytes::new(),
+                status: Some(status),
+            },
+        );
+        Ok(())
+    }
+
+    /// Checks that an object may go at `at` on `subgroup`, starting its
+    /// group first if it is a later one, and records that it did.
+    fn advance(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        at: Location,
+        subgroup: u64,
+    ) -> Result<(), PublishError> {
+        let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
+        match t.group {
+            Some(g) if at.group == g => {}
+            Some(_) if t.prev == Some(at.group) => {}
+            Some(g) if at.group < g => return Err(PublishError::GroupNotAfter),
+            _ => self.begin_group(sessions, track, at.group, true),
+        }
+        let t = self.tracks.get_mut(track).expect("checked above");
+        let p = t.progress.entry((at.group, subgroup)).or_default();
+        if p.ended {
+            return Err(PublishError::SubgroupEnded);
+        }
+        if at.object < p.next {
+            return Err(PublishError::ObjectNotAfter);
+        }
+        p.next = at.object + 1;
+        if t.group == Some(at.group) {
+            t.next_object = t.next_object.max(at.object + 1);
+        }
+        Ok(())
+    }
+
+    /// Sends one object of `group` (the group in progress or the one
+    /// before) to every subscriber that wants it, and caches it for late
+    /// joiners if it is in the group in progress.
+    fn emit(&mut self, sessions: &mut impl SessionSet, track: &[u8], group: u64, o: Cached) {
         let t = self.tracks.get_mut(track).expect("caller checked");
-        let group = at.group;
-        let o = Cached {
-            id: at.object,
-            properties,
-            payload,
-        };
-        t.next_object = at.object + 1;
         let priority = t.priority;
         for (&(session, _), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
             if sub.start_group > group || (sub.start_group == group && o.id < sub.start_object) {
@@ -416,7 +534,9 @@ impl Publisher {
                 send(s, ep, sub, priority, group, &o);
             }
         }
-        t.cache.push(o);
+        if t.group == Some(group) {
+            t.cache.push(o);
+        }
     }
 
     /// Removes a track, ending its subscriptions as [`Publisher::end_track`]
@@ -450,27 +570,44 @@ impl Publisher {
         if t.group.is_some_and(|g| group <= g) {
             return Err(PublishError::GroupNotAfter);
         }
-        self.begin_group(sessions, track, group);
+        self.begin_group(sessions, track, group, false);
         Ok(())
     }
 
-    /// Closes the group in progress and moves the track to `group`. Ends
+    /// Moves the track to `group`. Closes the streams of the group that was
+    /// in progress, unless `keep_prev`, which keeps that group open for
+    /// objects that arrive late and closes the one before it instead. Ends
     /// subscriptions whose range is over.
-    fn begin_group(&mut self, sessions: &mut impl SessionSet, track: &[u8], group: u64) {
+    fn begin_group(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        group: u64,
+        keep_prev: bool,
+    ) {
         let t = self.tracks.get_mut(track).expect("caller checked");
+        let prev = if keep_prev { t.group } else { None };
+        t.prev = prev;
         t.group = Some(group);
         t.next_object = 0;
         t.cache.clear();
+        t.progress.retain(|&(g, _), _| Some(g) == prev);
         let mut ended = Vec::new();
         for (&(session, rid), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
             let Some((s, ep)) = sessions.session(session) else {
                 ended.push((session, rid));
                 continue;
             };
-            if let Some((_, st)) = sub.open.take() {
-                s.close_subgroup(ep, st).ok();
-            }
-            if sub.end_group.is_some_and(|e| group > e) {
+            let over = sub.end_group.is_some_and(|e| group > e);
+            sub.open.retain(|&(g, _), st| {
+                let keep = !over && Some(g) == prev;
+                if !keep {
+                    s.close_subgroup(ep, *st).ok();
+                }
+                keep
+            });
+            sub.skip.retain(|&(g, _)| Some(g) == prev);
+            if over {
                 s.publish_done(
                     ep,
                     rid,
@@ -499,8 +636,8 @@ impl Publisher {
         for (session, rid) in keys {
             let sub = self.subs.remove(&(session, rid)).expect("listed above");
             if let Some((s, ep)) = sessions.session(session) {
-                if let Some((_, st)) = sub.open {
-                    s.close_subgroup(ep, st).ok();
+                for st in sub.open.values() {
+                    s.close_subgroup(ep, *st).ok();
                 }
                 s.publish_done(
                     ep,
@@ -524,25 +661,34 @@ fn clamp(l: Location, current: Option<u64>) -> (u64, u64) {
     }
 }
 
-/// Sends one object to one subscriber, opening its stream for the group if
-/// needed.
+/// Sends one object to one subscriber, opening its stream for the
+/// subgroup if needed. A marker goes only to a stream already open, and
+/// closes it.
 fn send(s: &mut Session, ep: &mut Endpoint, sub: &mut Sub, priority: u8, group: u64, o: &Cached) {
-    if sub.skip == Some(group) || sub.end_group.is_some_and(|e| group > e) {
+    let key = (group, o.subgroup);
+    if sub.skip.contains(&key) || sub.end_group.is_some_and(|e| group > e) {
         return;
     }
-    let st = match sub.open {
-        Some((g, st)) if g == group => st,
-        _ => {
-            let mut header = SubgroupHeader::new(sub.alias, group, 0, priority);
+    if let Some(status) = o.status {
+        if let Some(st) = sub.open.remove(&key) {
+            s.write_status(ep, st, o.id, status).ok();
+            s.close_subgroup(ep, st).ok();
+        }
+        return;
+    }
+    let st = match sub.open.get(&key) {
+        Some(&st) => st,
+        None => {
+            let mut header = SubgroupHeader::new(sub.alias, group, o.subgroup, priority);
             header.has_properties = true;
             match s.open_subgroup(ep, &header) {
                 Ok(st) => {
-                    sub.open = Some((group, st));
+                    sub.open.insert(key, st);
                     sub.streams += 1;
                     st
                 }
                 Err(_) => {
-                    sub.skip = Some(group);
+                    sub.skip.insert(key);
                     return;
                 }
             }
@@ -551,8 +697,10 @@ fn send(s: &mut Session, ep: &mut Endpoint, sub: &mut Sub, priority: u8, group: 
     if s.write_object(ep, st, o.id, &o.properties, &o.payload)
         .is_err()
     {
-        sub.open = None;
-        sub.skip = Some(group);
+        // Finish the stream rather than leave it open with nothing to come.
+        sub.open.remove(&key);
+        s.close_subgroup(ep, st).ok();
+        sub.skip.insert(key);
     }
 }
 
@@ -563,8 +711,10 @@ pub enum PublishError {
     UnknownTrack,
     #[error("a new group must come after the group in progress")]
     GroupNotAfter,
-    #[error("an object must come after the last one written in its group")]
+    #[error("an object must come after the last one written in its subgroup")]
     ObjectNotAfter,
+    #[error("the subgroup has ended; nothing can follow its end marker")]
+    SubgroupEnded,
 }
 
 /// What happened to a subscription made through a [`Subscriber`].
