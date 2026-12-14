@@ -27,7 +27,8 @@ break the API).
 - moqqy.com's demo works without a token: the Worker can hold the relay
   tokens, and hands out the publish URL after a Turnstile check, with a
   per-visitor rate limit, a random broadcast name, and a 5-minute, 720p cap.
-  Share links carry only the broadcast name. Your own token still works.
+  Share links carry only the broadcast name. Visitors cannot use a relay
+  token of their own: the demo only uses the ones the Worker holds.
 
 ### Fixed
 

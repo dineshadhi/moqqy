@@ -6,18 +6,15 @@
 // Chrome is driven over the DevTools protocol and Firefox over WebDriver
 // BiDi, both with Node's built-in WebSocket, so there is nothing to install.
 //
-//   MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs [publisher] [watcher] [mode]
+//   MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs [publisher] [watcher]
 //
 // Each browser is chrome or firefox; the publisher defaults to chrome and
-// the watcher to the publisher's browser. The mode is how the publisher gets
-// on the relay:
-//
-//   open       (default) the way a visitor does: the site's Worker holds both
-//              tokens, the publisher passes a Turnstile check (Cloudflare's
-//              always-pass test keys), the site picks the name, and the
-//              watcher opens a link with only that name in it
-//   own-token  the publisher types the publish token and the watch link
-//              carries the subscribe token in its hash
+// the watcher to the publisher's browser. Both get on the relay the way a
+// visitor does: the site's Worker holds both tokens, the publisher passes a
+// Turnstile check (Cloudflare's always-pass test keys) and the site picks the
+// name. The page must offer no place to enter a token, and the watcher's link
+// carries an old-style relay and token after the #, which the page must
+// ignore and clear.
 //
 // Optional: CHROME or FIREFOX (path to the browser), MOQQY_RELAY_BASE (relay
 // base URL). Tokens are never printed.
@@ -34,15 +31,9 @@ const RELAY = process.env.MOQQY_RELAY_BASE || "https://draft-18.cloudflare.media
 const FRAMES_WANTED = 30;
 const PUB_BROWSER = process.argv[2] || "chrome";
 const WATCH_BROWSER = process.argv[3] || PUB_BROWSER;
-const MODE = process.argv[4] || "open";
 const START = { chrome: startChrome, firefox: startFirefox };
 // Cloudflare's Turnstile test keys: the check always passes, on any host.
 const TURNSTILE_TEST = { TURNSTILE_SITE_KEY: "1x00000000000000000000AA", TURNSTILE_SECRET_KEY: "1x0000000000000000000000000000000AA" };
-
-if (MODE !== "open" && MODE !== "own-token") {
-  console.error(`Unknown mode ${MODE}: use open or own-token.`);
-  process.exit(2);
-}
 
 for (const b of [PUB_BROWSER, WATCH_BROWSER]) {
   if (!START[b]) {
@@ -56,49 +47,42 @@ if (!PUB_TOKEN || !SUB_TOKEN) {
   process.exit(0);
 }
 
-const site = await serve(
-  0,
-  MODE === "open"
-    ? { MOQQY_RELAY_BASE: RELAY, MOQQY_RELAY_PUB_SUB_TOKEN: PUB_TOKEN, MOQQY_RELAY_SUB_TOKEN: SUB_TOKEN, ...TURNSTILE_TEST }
-    : { MOQQY_RELAY_BASE: RELAY },
-);
+const site = await serve(0, {
+  MOQQY_RELAY_BASE: RELAY,
+  MOQQY_RELAY_PUB_SUB_TOKEN: PUB_TOKEN,
+  MOQQY_RELAY_SUB_TOKEN: SUB_TOKEN,
+  ...TURNSTILE_TEST,
+});
 const browsers = {};
 for (const b of new Set([PUB_BROWSER, WATCH_BROWSER])) browsers[b] = await START[b]();
 const pages = [];
-let name = `e2e-${Date.now().toString(36)}`;
+let name;
 let failed = false;
 
 try {
   const publisher = await browsers[PUB_BROWSER].open(`${site.url}/demo/`);
   pages.push(publisher);
   await waitFor("the demo page", () => publisher.eval(() => !!window.moqqyDemo));
-  console.log(`publisher in ${PUB_BROWSER}, watcher in ${WATCH_BROWSER}, ${MODE}`);
+  console.log(`publisher in ${PUB_BROWSER}, watcher in ${WATCH_BROWSER}`);
   console.log("publisher browser:", await publisher.eval(() => navigator.userAgent));
   const features = await publisher.eval(() => ({ webTransport: "WebTransport" in window, webCodecs: "VideoEncoder" in window }));
   console.log("features:", JSON.stringify(features));
   console.log("codecs:", JSON.stringify(await publisher.eval(() => window.moqqyDemo.codecSupport())));
 
-  // Publisher: fill the form and share the fake camera.
-  if (MODE === "open") {
-    if (!(await publisher.eval(() => window.moqqyDemo.state().open))) throw new Error("the site did not offer open publishing");
-    await publisher.eval(() => {
-      document.getElementById("pub-quality").value = "480";
-      document.getElementById("pub-camera").click();
-    });
-  } else {
-    await publisher.eval(
-      ({ relay, token, name }) => {
-        const set = (id, v) => (document.getElementById(id).value = v);
-        set("pub-relay", relay);
-        set("pub-token", token);
-        set("pub-view-token", "");
-        set("pub-name", name);
-        set("pub-quality", "480");
-        document.getElementById("pub-camera").click();
-      },
-      { relay: RELAY, token: PUB_TOKEN, name },
-    );
-  }
+  // The page offers no way to bring a token or a relay of one's own.
+  const fields = await publisher.eval(() =>
+    [...document.querySelectorAll("input, textarea")]
+      .filter((el) => /token|relay/i.test(`${el.id} ${el.name} ${el.placeholder} ${el.labels?.[0]?.textContent ?? ""}`))
+      .map((el) => el.id || el.name),
+  );
+  if (fields.length) throw new Error(`the page has token or relay fields: ${fields.join(", ")}`);
+
+  // Publisher: share the fake camera.
+  if (!(await publisher.eval(() => window.moqqyDemo.state().open))) throw new Error("the site did not offer publishing");
+  await publisher.eval(() => {
+    document.getElementById("pub-quality").value = "480";
+    document.getElementById("pub-camera").click();
+  });
   await waitFor(
     "the publisher to go live",
     async () => {
@@ -110,26 +94,22 @@ try {
   );
   console.log("publisher: live, codec", await publisher.eval(() => window.moqqyDemo.state().sent.codec));
 
-  let watchLink;
-  if (MODE === "open") {
-    // The site chose the name, and the share link carries nothing else.
-    const live = await publisher.eval(() => ({
-      name: window.moqqyDemo.state().name,
-      link: document.getElementById("pub-link").value,
-      status: document.getElementById("pub-status").textContent,
-    }));
-    if (!/^[a-z]+-[a-z]+-\d{5}$/.test(live.name ?? "")) throw new Error(`the site did not pick a name: ${live.name}`);
-    name = live.name;
-    watchLink = `${site.url}/demo/?watch=${name}`;
-    if (live.link !== watchLink) throw new Error("the share link carries more than the broadcast name");
-    if (!/stops after 5:00/.test(live.status)) throw new Error(`no time limit was shown: ${live.status}`);
-    console.log("publisher: the site picked", name);
-  } else {
-    // The share link with the subscribe-only token in the hash.
-    watchLink = `${site.url}/demo/?watch=${name}#${new URLSearchParams({ relay: RELAY, token: SUB_TOKEN })}`;
-  }
+  // The site chose the name, and the share link carries nothing else.
+  const live = await publisher.eval(() => ({
+    name: window.moqqyDemo.state().name,
+    link: document.getElementById("pub-link").value,
+    status: document.getElementById("pub-status").textContent,
+  }));
+  if (!/^[a-z]+-[a-z]+-\d{5}$/.test(live.name ?? "")) throw new Error(`the site did not pick a name: ${live.name}`);
+  name = live.name;
+  const shareLink = `${site.url}/demo/?watch=${name}`;
+  if (live.link !== shareLink) throw new Error("the share link carries more than the broadcast name");
+  if (!/stops after 5:00/.test(live.status)) throw new Error(`no time limit was shown: ${live.status}`);
+  console.log("publisher: the site picked", name);
 
-  // Watcher: open the share link.
+  // Watcher: open the share link with an old-style relay and token after the
+  // #. Both point nowhere, so playing at all shows that the page ignored them.
+  const watchLink = `${shareLink}#${new URLSearchParams({ relay: "https://relay.invalid", token: "not-a-token" })}`;
   const watcher = await browsers[WATCH_BROWSER].open(watchLink);
   pages.push(watcher);
   const watched = await waitFor(
@@ -144,7 +124,7 @@ try {
   console.log(
     `watcher: ${watched.shown.frames} frames, ${watched.shown.width}x${watched.shown.height}, ${watched.shown.codec}, delay ${watched.shown.delayMs} ms`,
   );
-  if (!(await watcher.eval(() => location.hash === ""))) throw new Error("the token was left in the address bar");
+  if (!(await watcher.eval(() => location.hash === ""))) throw new Error("the old relay and token were left in the address bar");
   const viewers = await publisher.eval(() => window.moqqyDemo.state().viewers);
   console.log("publisher: subscribers via relay", viewers);
 
