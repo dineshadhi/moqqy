@@ -51,21 +51,31 @@ without a certificate.
 
 ## Deploy to Cloudflare
 
-The Worker is named `moqqy` and claims `moqqy.com` and `www.moqqy.com` as
-custom domains. Cloudflare creates the DNS records and certificates on the
-first deploy, as long as the `moqqy.com` zone is in the same Cloudflare
-account.
+Every push to `main` that changes `web/` deploys it with the
+`Deploy moqqy.com` workflow (`.github/workflows/deploy.yml`); pull requests
+get a dry run. The Worker is named `moqqy` and claims `moqqy.com` and
+`www.moqqy.com` as custom domains, so Cloudflare creates their DNS records and
+certificates on the first deploy. That needs the `moqqy.com` zone in the same
+Cloudflare account, with no other DNS records already on those two names.
 
-Either connect the repository once in the Cloudflare dashboard (Workers &
-Pages, Create, Import a repository) with:
+The workflow needs two repository secrets:
 
-- Root directory: `web`
-- Build command: none
-- Deploy command: `npx wrangler deploy`
-- Production branch: `main`
+| Secret | Value |
+| --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID` | The account ID, shown on the account home page and in the API section of the moqqy.com zone overview |
+| `CLOUDFLARE_API_TOKEN` | An account API token (Manage account, Account API tokens, Create Token) with the permissions below |
 
-so every merge to `main` deploys, or deploy by hand with
-`npx wrangler deploy` from this folder.
+Token permissions, as few as the deploy needs:
+
+- Account, Workers Scripts (or Workers in the newer list): Edit (Admin),
+  because the first deploy creates the Worker. Editor is enough after that.
+- Zone, Workers Routes: Edit, on the `moqqy.com` zone, for the custom domains.
+
+A token made from the "Edit Cloudflare Workers" template also works, if its
+zone resources include `moqqy.com`. Without the secrets the workflow skips the
+deploy with a warning. Run it by hand from the Actions tab to redeploy.
+
+To deploy from your own machine instead: `npx wrangler deploy` in this folder.
 
 Optional: set a Worker secret `MOQQY_RELAY_SUB_TOKEN` (a subscribe-only relay
 token) and the demo's watch tab works for visitors without a token of their
