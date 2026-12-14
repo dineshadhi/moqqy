@@ -76,18 +76,13 @@
 
       <section class="tabpanel" id="panel-publish" role="tabpanel" aria-labelledby="tab-publish">
         <div class="fields">
-          <div class="field-row">
-            <label class="field"><span>Broadcast name</span>
-              <input id="pub-name" class="mono" spellcheck="false" autocomplete="off" readonly placeholder="Picked for you when you go live">
-            </label>
-            <label class="field"><span>Quality</span>
-              <select id="pub-quality">
-                <option value="480">480p · 0.8 Mbps</option>
-                <option value="720" selected>720p · 1.5 Mbps</option>
-                <option value="1080">1080p · 3 Mbps</option>
-              </select>
-            </label>
-          </div>
+          <label class="field"><span>Quality</span>
+            <select id="pub-quality">
+              <option value="480">480p · 0.8 Mbps</option>
+              <option value="720" selected>720p · 1.5 Mbps</option>
+              <option value="1080">1080p · 3 Mbps</option>
+            </select>
+          </label>
           <label class="switch">
             <input type="checkbox" id="pub-mic" checked>
             <span class="switch-track" aria-hidden="true"></span>
@@ -141,9 +136,13 @@
     </div>
 
     <div class="viewer">
-      <div class="stage">
+      <div class="stage" id="stage">
         <video id="preview" muted playsinline hidden></video>
         <canvas id="screen" hidden></canvas>
+        <button type="button" class="stage-button" id="stage-full" aria-label="Full screen" title="Full screen" hidden>
+          <svg class="expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+          <svg class="shrink" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+        </button>
         <div class="placeholder" id="placeholder">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>
           <span><b>Nothing playing yet</b>Share your camera and microphone, or open a watch link.</span>

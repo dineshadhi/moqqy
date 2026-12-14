@@ -11,7 +11,7 @@ const TURNSTILE = "https://challenges.cloudflare.com";
 const SITEVERIFY = `${TURNSTILE}/turnstile/v0/siteverify`;
 
 /** Limits on a broadcast started from the demo. */
-export const OPEN_LIMITS = { maxSeconds: 300, maxHeight: 720 };
+export const OPEN_LIMITS = { maxSeconds: 900, maxHeight: 1080 };
 
 /** Publish URLs handed out per visitor per minute, where no binding limits it. */
 const FALLBACK_LIMIT = 3;

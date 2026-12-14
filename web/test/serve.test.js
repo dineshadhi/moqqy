@@ -67,6 +67,9 @@ test("the demo offers no way to use a relay token of one's own", async () => {
       assert.doesNotMatch(input, /token|relay|type="password"/i, `the demo has a token field: ${input}`);
     }
     assert.doesNotMatch(html, /your own/i);
+    // The site picks the broadcast name, so the publish panel has no box for it.
+    const publish = html.slice(html.indexOf('id="panel-publish"'), html.indexOf('id="panel-watch"'));
+    assert.doesNotMatch(publish, /<input(?![^>]*type="checkbox")(?![^>]*id="pub-link")[^>]*>/, "the publish panel has a text box");
     // Relay URLs come only from /api/relay and /api/publish, never from the
     // address bar or from storage.
     assert.doesNotMatch(js, /location\.hash\.slice|hash\.get\(|localStorage\.getItem|params\.get\("(token|relay)"\)/);

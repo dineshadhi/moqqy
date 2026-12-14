@@ -93,6 +93,10 @@ test("/api/relay offers open publishing only when all three secrets are set", ()
   assert.doesNotMatch(JSON.stringify(relayInfo(OPEN_ENV)), /pub/);
 });
 
+test("broadcasts from the demo may run 15 minutes at up to 1080p", () => {
+  assert.deepEqual(OPEN_LIMITS, { maxSeconds: 15 * 60, maxHeight: 1080 });
+});
+
 test("/api/publish hands out a publish URL and a fresh name after the check", async () => {
   await withSiteverify({ success: true, action: "publish" }, async (calls) => {
     const r = await worker.fetch(publishRequest(), { ...OPEN_ENV, ASSETS: assets });
