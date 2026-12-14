@@ -45,7 +45,7 @@ jobs:
           if [ -z "$MOQQY_RELAY_SUB_TOKEN" ]; then
             echo "::warning::MOQQY_RELAY_SUB_TOKEN is not set, so the refusal test is skipped."
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y cmake clang
       - uses: Swatinem/rust-cache@v2
@@ -76,8 +76,8 @@ jobs:
         run: |
           if [ -n "$MOQQY_RELAY_PUB_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_PUB_SUB_TOKEN"; fi
           if [ -n "$MOQQY_RELAY_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_SUB_TOKEN"; fi
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: google-chrome --version && firefox --version
