@@ -39,3 +39,32 @@ test("pages use no inline scripts or styles, so the CSP holds", async () => {
     site.close();
   }
 });
+
+test("every element the demo script looks up is on the demo page", async () => {
+  const site = await serve(0);
+  try {
+    const html = await (await fetch(`${site.url}/demo/`)).text();
+    const js = await (await fetch(`${site.url}/demo/demo.js`)).text();
+    const ids = new Set([...js.matchAll(/\$\("([\w-]+)"\)/g)].map((m) => m[1]));
+    for (const t of ["publish", "watch"]) ids.add(`tab-${t}`).add(`panel-${t}`);
+    assert.ok(ids.size > 20);
+    for (const id of ids) assert.match(html, new RegExp(`\\sid="${id}"`), `#${id} is missing from /demo/`);
+  } finally {
+    site.close();
+  }
+});
+
+test("pages only link to stylesheets, scripts and icons that exist", async () => {
+  const site = await serve(0);
+  try {
+    for (const path of ["/", "/demo/", "/404.html"]) {
+      const html = await (await fetch(`${site.url}${path}`)).text();
+      for (const [, ref] of html.matchAll(/(?:src|href)="(\/[^"#]*)"/g)) {
+        const r = await fetch(`${site.url}${ref}`);
+        assert.equal(r.status, 200, `${path} links to ${ref}, which is missing`);
+      }
+    }
+  } finally {
+    site.close();
+  }
+});

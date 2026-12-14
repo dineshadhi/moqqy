@@ -85,3 +85,13 @@ jobs:
         with:
           node-version: 22
       - run: node --test
+      # Every page at desktop and phone sizes, dark and light. Fails on a
+      # script error or a page wider than a phone; the pictures are kept so a
+      # design change can be reviewed before it deploys.
+      - run: node e2e/screenshots.mjs screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-screenshots
+          path: web/screenshots/
+          retention-days: 14

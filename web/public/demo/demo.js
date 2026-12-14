@@ -33,9 +33,10 @@ function relayUrl(base, token) {
   return t ? `${b}/${encodeURIComponent(t)}` : b;
 }
 
-function setStatus(el, text, error = false) {
+function setStatus(el, text, error = false, live = false) {
   el.textContent = text;
   el.classList.toggle("error", error);
+  el.classList.toggle("live", live && !error);
 }
 
 function describe(e) {
@@ -77,14 +78,26 @@ function checkSupport() {
 // Tabs
 // ---------------------------------------------------------------------
 
+const TABS = ["publish", "watch"];
+
 function selectTab(name) {
-  for (const t of ["publish", "watch"]) {
-    $(`tab-${t}`).setAttribute("aria-selected", String(t === name));
+  for (const t of TABS) {
+    const tab = $(`tab-${t}`);
+    tab.setAttribute("aria-selected", String(t === name));
+    tab.tabIndex = t === name ? 0 : -1;
     $(`panel-${t}`).hidden = t !== name;
   }
 }
-$("tab-publish").onclick = () => selectTab("publish");
-$("tab-watch").onclick = () => selectTab("watch");
+for (const t of TABS) {
+  $(`tab-${t}`).onclick = () => selectTab(t);
+  $(`tab-${t}`).onkeydown = (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const other = TABS[1 - TABS.indexOf(t)];
+    selectTab(other);
+    $(`tab-${other}`).focus();
+  };
+}
 
 // ---------------------------------------------------------------------
 // Publish
@@ -147,7 +160,12 @@ async function startPublishing(kind) {
     $("pub-link").value = link.toString();
     $("pub-share").hidden = false;
     $("pub-stop").disabled = false;
-    setStatus(status, `Live as "${name}".${viewToken || siteWatchUrl ? " Share the link below." : " Viewers need a subscribe token for this relay."}`);
+    setStatus(
+      status,
+      `Live as "${name}".${viewToken || siteWatchUrl ? " Share the link below." : " Viewers need a subscribe token for this relay."}`,
+      false,
+      true,
+    );
 
     pub.timer = setInterval(() => {
       const s = publisher.stats;
@@ -220,7 +238,7 @@ async function startWatching() {
     watch = { session, player };
     setStatus(status, `Subscribing to "${name}"…`);
     player.onframe = () => {
-      if (player.stats.frames === 1) setStatus(status, `Watching "${name}".`);
+      if (player.stats.frames === 1) setStatus(status, `Watching "${name}".`, false, true);
     };
     const subscription = await player.play(session, `${NAMESPACE_PREFIX}/${name}`);
     if (player.stats.frames === 0) setStatus(status, "Waiting for the next keyframe…");
