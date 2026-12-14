@@ -28,7 +28,8 @@ use std::collections::{BTreeMap, VecDeque};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelayEvent {
     /// A session announced a namespace. A namespace announced again by
-    /// another session moves to the newer one.
+    /// another session routes to the newer one; if the newer one withdraws
+    /// or leaves, the namespace routes to the older one again.
     Announced {
         session: SessionId,
         namespace: TrackNamespace,
@@ -84,8 +85,10 @@ struct Upstream {
 /// Routes subscriptions from subscribers to publishers and fans objects out.
 #[derive(Debug, Default)]
 pub struct Relay {
-    /// Announced namespace -> (session, PUBLISH_NAMESPACE request id).
-    announced: BTreeMap<TrackNamespace, (SessionId, u64)>,
+    /// Announced namespace -> every (session, PUBLISH_NAMESPACE request id)
+    /// that announced it and has not withdrawn, oldest first. The newest
+    /// is the one subscriptions are routed to. Never empty.
+    announced: BTreeMap<TrackNamespace, Vec<(SessionId, u64)>>,
     upstream: BTreeMap<TrackKey, Upstream>,
     /// (publisher session, upstream request id) -> track.
     by_request: BTreeMap<(SessionId, u64), TrackKey>,
@@ -105,9 +108,12 @@ impl Relay {
         self.events.pop_front()
     }
 
-    /// The namespaces announced now, with the session that announced each.
+    /// The namespaces announced now, with the session that subscriptions
+    /// to each are routed to: the newest of those that announced it.
     pub fn announced(&self) -> impl Iterator<Item = (&TrackNamespace, SessionId)> + '_ {
-        self.announced.iter().map(|(ns, (s, _))| (ns, *s))
+        self.announced
+            .iter()
+            .filter_map(|(ns, by)| by.last().map(|(s, _)| (ns, *s)))
     }
 
     /// The tracks the relay carries now, with how many subscribers each has.
@@ -137,18 +143,7 @@ impl Relay {
                 ..
             } => self.on_announce(sessions, session, *request_id, namespace),
             SessionEvent::NamespaceDone { request_id } => {
-                let found = self
-                    .announced
-                    .iter()
-                    .find(|(_, v)| **v == (session, *request_id))
-                    .map(|(ns, _)| ns.clone());
-                if let Some(ns) = found {
-                    self.announced.remove(&ns);
-                    self.events.push_back(RelayEvent::Withdrawn {
-                        session,
-                        namespace: ns,
-                    });
-                }
+                self.withdraw(|s, r| s == session && r == *request_id);
             }
             SessionEvent::SubscribeRequested {
                 namespace, name, ..
@@ -165,6 +160,7 @@ impl Relay {
                 let Some(key) = o
                     .request_id
                     .and_then(|r| self.by_request.get(&(session, r)))
+                    .cloned()
                 else {
                     return false;
                 };
@@ -180,6 +176,9 @@ impl Relay {
                         )
                         .ok();
                     }
+                    // A new group ends the subscriptions whose range is over;
+                    // if that was the last one, stop pulling the track.
+                    self.drop_if_idle(sessions, &key);
                 }
             }
             SessionEvent::RequestError {
@@ -244,30 +243,46 @@ impl Relay {
         if s.accept_request(ep, request_id, Kvps::new()).is_err() {
             return;
         }
-        if let Some((old, _)) = self
-            .announced
-            .insert(namespace.clone(), (session, request_id))
-        {
-            if old != session {
-                self.events.push_back(RelayEvent::Withdrawn {
-                    session: old,
-                    namespace: namespace.clone(),
-                });
-            }
-        }
+        self.announced
+            .entry(namespace.clone())
+            .or_default()
+            .push((session, request_id));
         self.events.push_back(RelayEvent::Announced {
             session,
             namespace: namespace.clone(),
         });
     }
 
-    /// The session that announced the longest prefix of `namespace`.
+    /// The session that announced the longest prefix of `namespace`, the
+    /// newest if several did.
     fn route(&self, namespace: &TrackNamespace) -> Option<SessionId> {
         self.announced
             .iter()
             .filter(|(ns, _)| namespace.has_prefix(ns))
             .max_by_key(|(ns, _)| ns.fields().len())
-            .map(|(_, (s, _))| *s)
+            .and_then(|(_, by)| by.last())
+            .map(|(s, _)| *s)
+    }
+
+    /// Ends every announcement `gone(session, request id)` matches. A
+    /// namespace that other sessions still announce stays, routed to the
+    /// newest of them.
+    fn withdraw(&mut self, gone: impl Fn(SessionId, u64) -> bool) {
+        let mut withdrawn = Vec::new();
+        self.announced.retain(|ns, by| {
+            by.retain(|&(s, r)| {
+                let g = gone(s, r);
+                if g {
+                    withdrawn.push((s, ns.clone()));
+                }
+                !g
+            });
+            !by.is_empty()
+        });
+        for (session, namespace) in withdrawn {
+            self.events
+                .push_back(RelayEvent::Withdrawn { session, namespace });
+        }
     }
 
     fn on_subscribe(
@@ -344,13 +359,15 @@ impl Relay {
                     name: name.clone(),
                 })
             }
-            Some(PublisherEvent::Refused { .. }) => self.events.push_back(RelayEvent::Refused {
-                session,
-                namespace: namespace.clone(),
-                name: name.clone(),
-                code: request_error::INVALID_RANGE,
-                reason: "the requested range is not available".into(),
-            }),
+            Some(PublisherEvent::Refused { code, reason, .. }) => {
+                self.events.push_back(RelayEvent::Refused {
+                    session,
+                    namespace: namespace.clone(),
+                    name: name.clone(),
+                    code,
+                    reason,
+                })
+            }
             _ => {}
         }
     }
@@ -470,19 +487,7 @@ impl Relay {
             up.waiting.retain(|(s, _)| *s != session);
         }
         // As a publisher.
-        let gone: Vec<TrackNamespace> = self
-            .announced
-            .iter()
-            .filter(|(_, (s, _))| *s == session)
-            .map(|(ns, _)| ns.clone())
-            .collect();
-        for ns in gone {
-            self.announced.remove(&ns);
-            self.events.push_back(RelayEvent::Withdrawn {
-                session,
-                namespace: ns,
-            });
-        }
+        self.withdraw(|s, _| s == session);
         let fed: Vec<TrackKey> = self
             .upstream
             .iter()

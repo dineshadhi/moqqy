@@ -75,11 +75,15 @@ pub enum PublisherEvent {
         request_id: u64,
         track: Vec<u8>,
     },
-    /// A SUBSCRIBE for a track this publisher does not have was refused.
+    /// A SUBSCRIBE was refused, with the code and reason sent to the
+    /// subscriber. If the subscriber's session was gone or could not take
+    /// the answer, nothing was sent and the reason says so.
     Refused {
         session: SessionId,
         request_id: u64,
         track: Vec<u8>,
+        code: u64,
+        reason: String,
     },
     /// The namespace announcement was accepted.
     Announced { session: SessionId },
@@ -263,38 +267,26 @@ impl Publisher {
         name: &[u8],
         params: &Kvps,
     ) -> PublisherEvent {
+        let refused = |code: u64, reason: &str| PublisherEvent::Refused {
+            session,
+            request_id,
+            track: name.to_vec(),
+            code,
+            reason: reason.into(),
+        };
         let Some((s, ep)) = sessions.session(session) else {
-            return PublisherEvent::Refused {
-                session,
-                request_id,
-                track: name.to_vec(),
-            };
+            return refused(request_error::INTERNAL_ERROR, "the session is gone");
+        };
+        let mut reject = |code: u64, reason: &str| {
+            s.reject_request(ep, request_id, code, reason).ok();
+            refused(code, reason)
         };
         let Some(track) = self.tracks.get(name) else {
-            s.reject_request(
-                ep,
-                request_id,
-                request_error::DOES_NOT_EXIST,
-                "no such track",
-            )
-            .ok();
-            return PublisherEvent::Refused {
-                session,
-                request_id,
-                track: name.to_vec(),
-            };
+            return reject(request_error::DOES_NOT_EXIST, "no such track");
         };
         let filter = match params.subscription_filter() {
             Ok(f) => f,
-            Err(_) => {
-                s.reject_request(ep, request_id, request_error::INVALID_RANGE, "bad filter")
-                    .ok();
-                return PublisherEvent::Refused {
-                    session,
-                    request_id,
-                    track: name.to_vec(),
-                };
-            }
+            Err(_) => return reject(request_error::INVALID_RANGE, "bad filter"),
         };
         let current = track.group;
         let next_group = current.map_or(0, |g| g + 1);
@@ -313,28 +305,14 @@ impl Publisher {
             },
         };
         if end_group.is_some_and(|e| current.is_some_and(|g| e < g)) {
-            s.reject_request(
-                ep,
-                request_id,
-                request_error::INVALID_RANGE,
-                "range has passed",
-            )
-            .ok();
-            return PublisherEvent::Refused {
-                session,
-                request_id,
-                track: name.to_vec(),
-            };
+            return reject(request_error::INVALID_RANGE, "range has passed");
         }
         let alias = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
-        if s.accept_subscribe(ep, request_id, alias, largest, Kvps::new())
-            .is_err()
-        {
-            return PublisherEvent::Refused {
-                session,
-                request_id,
-                track: name.to_vec(),
-            };
+        if let Err(e) = s.accept_subscribe(ep, request_id, alias, largest, Kvps::new()) {
+            return refused(
+                request_error::INTERNAL_ERROR,
+                &format!("could not accept: {e}"),
+            );
         }
         let mut sub = Sub {
             track: name.to_vec(),

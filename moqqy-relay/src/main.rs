@@ -123,21 +123,16 @@ fn main() {
         };
         if let Some((id, event)) = polled {
             if !relay.handle(&mut server, id, &event) {
-                match event {
-                    SessionEvent::Requested { path, .. } => {
-                        if !a.quiet {
-                            eprintln!("{id:?} connected over WebTransport at {path}");
-                        }
-                        if let Some((s, ep)) = server.session(id) {
-                            s.accept(ep).ok();
-                        }
+                if let SessionEvent::Requested { path, .. } = event {
+                    if !a.quiet {
+                        eprintln!("{id:?} connected over WebTransport at {path}");
                     }
-                    SessionEvent::Closed { reason } if !a.quiet => {
-                        eprintln!("{id:?} left: {reason}")
+                    if let Some((s, ep)) = server.session(id) {
+                        s.accept(ep).ok();
                     }
-                    _ => {}
                 }
             } else if let SessionEvent::Closed { reason } = &event {
+                // The relay handles every Closed; it is logged here.
                 if !a.quiet {
                     eprintln!("{id:?} left: {reason}");
                 }

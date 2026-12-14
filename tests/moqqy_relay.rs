@@ -4,7 +4,7 @@
 mod common;
 
 use common::{backend_pairs, pki};
-use moqqy::coding::{Kvps, TrackNamespace};
+use moqqy::coding::{Kvps, Location, TrackNamespace};
 use moqqy::io::{Client, ClientOptions, Server, ServerOptions};
 use moqqy::message::{request_error, SubscriptionFilter};
 use moqqy::pubsub::{Publisher, PublisherEvent, Subscriber, SubscriberEvent};
@@ -256,5 +256,147 @@ fn relay_fans_one_publisher_out_to_many_subscribers() {
         b.close(0, "bye").unwrap();
         stop_tx.send(()).unwrap();
         relay.join().unwrap();
+    }
+}
+
+/// A relay on its own thread, with what it logs.
+struct Running {
+    port: u16,
+    ca: CertificateDer<'static>,
+    stop: mpsc::Sender<()>,
+    log: mpsc::Receiver<RelayEvent>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Running {
+    fn start(sb: Backend) -> Running {
+        let pki = pki();
+        let mut options = ServerOptions::new(pki.chain, pki.key);
+        options.backend = Some(sb);
+        let server = Server::bind("127.0.0.1:0".parse().unwrap(), options).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let (stop, stop_rx) = mpsc::channel();
+        let (log_tx, log) = mpsc::channel();
+        let thread = std::thread::spawn(move || run_relay(server, stop_rx, log_tx));
+        Running {
+            port,
+            ca: pki.ca,
+            stop,
+            log,
+            thread,
+        }
+    }
+
+    /// Waits for the relay to log an event that `want` matches.
+    fn logged(&self, want: impl Fn(&RelayEvent) -> bool) -> RelayEvent {
+        loop {
+            let e = self.log.recv_timeout(Duration::from_secs(5)).unwrap();
+            if want(&e) {
+                return e;
+            }
+        }
+    }
+
+    /// A publisher of `live/cam` that has announced it.
+    fn publisher(&self, cb: Backend) -> Pub {
+        let mut p = Pub {
+            c: connect(cb, self.port, &self.ca, false),
+            p: Publisher::new(TrackNamespace::from_path("live/cam")),
+            events: Vec::new(),
+        };
+        p.p.add_track("video", 0);
+        let (s, ep) = p.c.session();
+        p.p.announce(s, ep).unwrap();
+        p.wait_events(1);
+        assert!(matches!(p.events[0], PublisherEvent::Announced { .. }));
+        self.logged(|e| matches!(e, RelayEvent::Announced { .. }));
+        p
+    }
+
+    fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.thread.join().unwrap();
+    }
+}
+
+#[test]
+fn namespace_falls_back_to_the_older_announcer() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let relay = Running::start(sb);
+        let mut a = relay.publisher(cb);
+        let b = relay.publisher(cb);
+
+        // The newer announcer leaves. The older one never withdrew, so the
+        // namespace stays routable, now to it.
+        b.c.close(0, "bye").unwrap();
+        relay.logged(|e| matches!(e, RelayEvent::Withdrawn { .. }));
+
+        a.write(true, "from a");
+        let mut c = connect(cb, relay.port, &relay.ca, true);
+        let mut sc = Subscriber::new();
+        let id = subscribe(&mut c, &mut sc, "live/cam");
+        match next(&mut a, &mut c, &mut sc) {
+            SubscriberEvent::Started { id: got, .. } => assert_eq!(got, id),
+            e => panic!("expected the subscription to start, got {e:?}"),
+        }
+        assert_eq!(texts(&mut a, &mut c, &mut sc, 1), ["0/0 from a"]);
+
+        c.close(0, "bye").unwrap();
+        a.c.close(0, "bye").unwrap();
+        relay.stop();
+    }
+}
+
+#[test]
+fn relay_lets_go_of_a_track_when_the_last_range_ends() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let relay = Running::start(sb);
+        let mut p = relay.publisher(cb);
+        p.write(true, "g0");
+
+        // The only subscriber wants group 0 and no more.
+        let mut c = connect(cb, relay.port, &relay.ca, false);
+        let mut sc = Subscriber::new();
+        let (s, ep) = c.session();
+        let id = sc
+            .subscribe(
+                s,
+                ep,
+                TrackNamespace::from_path("live/cam"),
+                "video",
+                SubscriptionFilter::AbsoluteRange {
+                    start: Location::new(0, 0),
+                    end_group: 0,
+                },
+            )
+            .unwrap();
+        match next(&mut p, &mut c, &mut sc) {
+            SubscriberEvent::Started { id: got, .. } => assert_eq!(got, id),
+            e => panic!("expected the subscription to start, got {e:?}"),
+        }
+        assert_eq!(texts(&mut p, &mut c, &mut sc, 1), ["0/0 g0"]);
+        let subscribed = p.events.len();
+
+        // Group 1 is past its range: the subscription ends, and with no
+        // subscriber left the relay unsubscribes from the publisher.
+        p.write(true, "g1");
+        match next(&mut p, &mut c, &mut sc) {
+            SubscriberEvent::Ended { id: got, .. } => assert_eq!(got, id),
+            e => panic!("expected the subscription to end, got {e:?}"),
+        }
+        relay.logged(|e| matches!(e, RelayEvent::TrackClosed { .. }));
+        p.wait_events(subscribed + 1);
+        assert!(
+            matches!(p.events[subscribed], PublisherEvent::Unsubscribed { .. }),
+            "{:?}",
+            &p.events[subscribed..]
+        );
+        assert_eq!(p.p.subscribers(b"video"), 0);
+
+        c.close(0, "bye").unwrap();
+        p.c.close(0, "bye").unwrap();
+        relay.stop();
     }
 }

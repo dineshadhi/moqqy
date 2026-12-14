@@ -14,9 +14,20 @@ break the API).
   (`cargo run --example client -- pub|sub <url>`), and `tokio_client` is
   the same program on `moqqy::tokio::Client`. CI runs both clients against
   both servers and through `moqqy-relay`.
+- `pubsub::PublisherEvent::Refused` carries the `code` and `reason` the
+  subscriber was told, and `relay::RelayEvent::Refused` reports them
+  instead of always saying INVALID_RANGE. Code that matches `Refused`
+  with every field listed needs `..` or the two new fields.
 
 ### Fixed
 
+- The relay keeps every session that announced a namespace. When the
+  newest one withdraws or leaves, the namespace routes to the one before
+  it, instead of refusing every new SUBSCRIBE while that one is still
+  connected.
+- The relay unsubscribes from the publisher when a track's last
+  subscriber ends because its subscription range is over, instead of
+  pulling the track until the publisher leaves.
 - Objects with an empty payload reach the application again. The session
   reported them with status `Some(ObjectStatus::Normal)`, so
   `pubsub::Subscriber` and `relay::Relay` took them for status objects
