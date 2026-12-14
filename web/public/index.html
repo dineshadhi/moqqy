@@ -47,7 +47,7 @@
   <section class="hero">
     <div class="wrap hero-inner">
       <a class="pill" href="https://crates.io/crates/moqqy">
-        <span class="tag">v0.1.0</span>
+        <span class="tag">v0.2.0</span>
         <span>Now on crates.io</span>
         <span class="arrow" aria-hidden="true">→</span>
       </a>
@@ -232,13 +232,13 @@
                 </button>
               </div>
 <pre id="dep-quinn" role="tabpanel" aria-labelledby="tab-quinn" data-tabpanel><code><span class="k">[dependencies]</span>
-moqqy = <span class="s">"0.1"</span>  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
+moqqy = <span class="s">"0.2"</span>  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
 <pre id="dep-quiche" role="tabpanel" aria-labelledby="tab-quiche" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># quiche and BoringSSL</span>
-moqqy = { version = <span class="s">"0.1"</span>, default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { version = <span class="s">"0.2"</span>, default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
 <pre id="dep-both" role="tabpanel" aria-labelledby="tab-both" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># both stacks; pick one per connection</span>
-moqqy = { version = <span class="s">"0.1"</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { version = <span class="s">"0.2"</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
             </div>
           </li>
           <li data-reveal>
@@ -309,8 +309,9 @@ session.<span class="f">subscribe</span>(
         <p>
           Each layer passes bytes and events to the next. None of them opens a
           socket or reads the clock: the caller passes the time in. Drive the whole stack from your own
-          event loop, from a test, or from the small blocking client in
-          <code>moqqy::io</code>.
+          event loop, from a test, from the blocking client and server in
+          <code>moqqy::io</code>, or from the async ones in
+          <code>moqqy::tokio</code>.
         </p>
         <p>
           The browser library mirrors the <code>coding</code>,
@@ -324,7 +325,14 @@ session.<span class="f">subscribe</span>(
         </ul>
       </div>
       <div class="stack" data-reveal aria-label="The layers of moqqy, from top to bottom">
-        <div class="layer"><b>io</b><span>Blocking UDP client for tools and tests</span></div>
+        <div class="layer-split">
+          <div class="layer"><b>io</b><span>Blocking client and server</span></div>
+          <div class="layer"><b>tokio</b><span>Async client and server</span></div>
+        </div>
+        <div class="layer-split">
+          <div class="layer"><b>pubsub</b><span>Publisher and subscriber</span></div>
+          <div class="layer"><b>relay</b><span>Fan-out relay</span></div>
+        </div>
         <div class="layer core"><b>session</b><span>MoQT: SETUP, requests, subscriptions, objects</span></div>
         <div class="layer-split three">
           <div class="layer"><b>message</b><span>Control messages</span></div>
@@ -354,6 +362,9 @@ session.<span class="f">subscribe</span>(
         <div class="status-row"><b>Subgroup streams and datagrams</b><span class="state">Done</span><span class="note">Objects with properties and status</span></div>
         <div class="status-row"><b>quinn and quiche backends</b><span class="state">Done</span><span class="note">All four client and server pairings tested</span></div>
         <div class="status-row"><b>Cloudflare relay interop</b><span class="state">Passing</span><span class="note">Live in CI on every change</span></div>
+        <div class="status-row"><b>Server, publisher and subscriber</b><span class="state">Done</span><span class="note">Both transports on one port; late joiners start at the group in progress</span></div>
+        <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Done</span><span class="note">SUBSCRIBE and PUBLISH_NAMESPACE; no auth yet</span></div>
+        <div class="status-row"><b>Async drivers on tokio</b><span class="state">Done</span><span class="note">Behind the <code>tokio</code> feature</span></div>
         <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Done</span><span class="note">WebTransport and WebCodecs</span></div>
         <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state todo">Not yet</span><span class="note">Wire format done; the session answers NOT_SUPPORTED</span></div>
       </div>
