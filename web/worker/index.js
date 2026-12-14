@@ -58,15 +58,29 @@ function relayBase(env) {
   return (env.MOQQY_RELAY_BASE || DEFAULT_RELAY).replace(/\/+$/, "");
 }
 
+/**
+ * A relay token as pasted into a Worker secret, cleaned up: surrounding
+ * whitespace and quotes removed, a "Bearer " prefix dropped, and a whole
+ * relay URL cut down to the token after its last slash. A stray newline or
+ * space would otherwise end up encoded in the URL, and the relay would turn
+ * the connection down as unauthorized.
+ */
+export function relayToken(value) {
+  let token = String(value ?? "").trim().replace(/^["']|["']$/g, "").trim();
+  token = token.replace(/^bearer\s+/i, "");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) token = token.replace(/\/+$/, "").split("/").pop();
+  return token;
+}
+
 /** Open publishing needs a publish token and both Turnstile keys. */
 export function openPublishing(env) {
-  return !!(env.MOQQY_RELAY_PUB_SUB_TOKEN && env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY);
+  return !!(relayToken(env.MOQQY_RELAY_PUB_SUB_TOKEN) && env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY);
 }
 
 /** What the demo needs to know about the relay. */
 export function relayInfo(env) {
   const base = relayBase(env);
-  const token = env.MOQQY_RELAY_SUB_TOKEN;
+  const token = relayToken(env.MOQQY_RELAY_SUB_TOKEN);
   return {
     relay: base,
     draft: "draft-ietf-moq-transport-18",
@@ -74,7 +88,7 @@ export function relayInfo(env) {
     watchUrl: token ? `${base}/${encodeURIComponent(token)}` : null,
     // Set when visitors can publish without a token of their own. The site
     // key is public by design: the page needs it to show the check.
-    open: openPublishing(env) ? { turnstileSiteKey: env.TURNSTILE_SITE_KEY, ...OPEN_LIMITS } : null,
+    open: openPublishing(env) ? { turnstileSiteKey: String(env.TURNSTILE_SITE_KEY).trim(), ...OPEN_LIMITS } : null,
   };
 }
 
@@ -108,7 +122,7 @@ async function allowed(env, key, now = Date.now()) {
 
 async function verifyTurnstile(env, token, ip) {
   const form = new FormData();
-  form.append("secret", env.TURNSTILE_SECRET_KEY);
+  form.append("secret", String(env.TURNSTILE_SECRET_KEY).trim());
   form.append("response", token);
   if (ip) form.append("remoteip", ip);
   try {
@@ -141,7 +155,7 @@ async function publish(request, env) {
     return json({ error: "The bot check failed. Reload the page and try again." }, 403);
   }
   return json({
-    url: `${relayBase(env)}/${encodeURIComponent(env.MOQQY_RELAY_PUB_SUB_TOKEN)}`,
+    url: `${relayBase(env)}/${encodeURIComponent(relayToken(env.MOQQY_RELAY_PUB_SUB_TOKEN))}`,
     name: streamName(),
     ...OPEN_LIMITS,
   });
