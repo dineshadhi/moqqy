@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest something moqqy should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: The problem you are trying to solve, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: draft
+    attributes:
+      label: Draft reference
+      description: If this is part of MoQ Transport, the draft version and section.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

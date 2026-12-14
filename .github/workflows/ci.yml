@@ -36,6 +36,34 @@ jobs:
           key: ${{ matrix.features }}
       - run: cargo test --no-default-features --features ${{ matrix.features }}
 
+  msrv:
+    # The oldest Rust that Cargo.toml's rust-version promises.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - run: sudo apt-get update && sudo apt-get install -y cmake clang
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: cargo check --all-targets --features quinn,quiche
+
+  package:
+    # What would be uploaded to crates.io builds on its own, and the docs build
+    # without warnings.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y cmake clang
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package
+      - run: cargo publish --dry-run
+      - run: cargo doc --no-deps --features quinn,quiche
+        env:
+          RUSTDOCFLAGS: -D warnings
+
   web:
     # The browser library, the Worker and the local server. The shared wire
     # vectors are also checked from Rust by tests/web_vectors.rs.

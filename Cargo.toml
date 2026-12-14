@@ -2,14 +2,31 @@
 name = "moqqy"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Media over QUIC Transport (draft-ietf-moq-transport-18) in Rust: sans-io core, quinn and quiche backends, WebTransport and raw QUIC"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dineshadhi/moqqy"
 homepage = "https://moqqy.com"
+documentation = "https://docs.rs/moqqy"
+readme = "README.md"
 keywords = ["moq", "quic", "webtransport", "media", "sans-io"]
 categories = ["network-programming", "multimedia"]
-publish = false
+# Only what a user of the crate needs; the site, CI and tests stay in the repo.
+include = [
+    "/src/**/*.rs",
+    "/examples/**/*.rs",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+    "/NOTICE",
+]
+
+[package.metadata.docs.rs]
+# docs.rs builds the default quinn backend; quiche needs cmake and clang for
+# BoringSSL, which docs.rs builds cannot rely on.
+features = ["quinn"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["quinn"]

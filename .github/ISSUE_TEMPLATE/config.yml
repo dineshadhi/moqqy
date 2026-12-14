@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/dineshadhi/moqqy/security/advisories/new
+    about: Report security problems privately, not as an issue.
+  - name: MoQ Transport draft
+    url: https://datatracker.ietf.org/doc/draft-ietf-moq-transport/
+    about: Questions about the protocol itself belong with the IETF MoQ working group.

@@ -1,5 +1,12 @@
 # moqqy
 
+[![crates.io](https://img.shields.io/crates/v/moqqy.svg)](https://crates.io/crates/moqqy)
+[![docs.rs](https://img.shields.io/docsrs/moqqy)](https://docs.rs/moqqy)
+[![CI](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml)
+[![Live relay](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![MSRV 1.88](https://img.shields.io/badge/rustc-1.88+-orange.svg)](https://github.com/dineshadhi/moqqy/blob/main/Cargo.toml)
+
 Media over QUIC Transport (MoQT) for Rust, built sans-io, running on either
 [quinn](https://github.com/quinn-rs/quinn) or
 [quiche](https://github.com/cloudflare/quiche).
@@ -7,6 +14,8 @@ Media over QUIC Transport (MoQT) for Rust, built sans-io, running on either
 moqqy speaks **draft-ietf-moq-transport-18**, the version Cloudflare's MoQ
 relay supports. It works over raw QUIC (`moqt://`, ALPN `moqt-18`) and over
 WebTransport on HTTP/3 (`https://`).
+
+Website and live video demo: **[moqqy.com](https://moqqy.com)**
 
 ## Design
 
@@ -72,12 +81,12 @@ Without them the tests print a note and pass.
 
 ## In the browser
 
-[`web/`](web/) holds moqqy.com: the project site, a dependency-free JavaScript
+[`web/`](https://github.com/dineshadhi/moqqy/blob/main/web) holds moqqy.com: the project site, a dependency-free JavaScript
 port of the MoQT session for browsers, and a live video demo that publishes a
 camera or screen with WebCodecs and plays it in another browser. Shared wire
 vectors (`tests/web_vectors.rs`) keep the JavaScript port byte for byte
 compatible with this crate, and the `Live relay` workflow runs the demo in
-headless Chrome through the same relay. See [web/README.md](web/README.md).
+headless Chrome through the same relay. See [web/README.md](https://github.com/dineshadhi/moqqy/blob/main/web/README.md).
 
 ## Features
 
@@ -88,10 +97,26 @@ headless Chrome through the same relay. See [web/README.md](web/README.md).
 
 ## Status
 
-Work in progress. See [docs/design.md](docs/design.md) for the layout and
-the plan.
+| Area | State |
+|------|-------|
+| Wire format (control messages, subgroup and FETCH streams, datagrams) | Done, draft-18 |
+| SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, TRACK_STATUS | Done |
+| WebTransport over HTTP/3, raw QUIC | Done, both backends |
+| Live interop with Cloudflare's draft-18 relay | Passing in CI on every backend pair |
+| FETCH, SUBSCRIBE_TRACKS | Parsed; requests answered with NOT_SUPPORTED |
+| Async runtime adapters (tokio and others) | Not yet; drive the sans-io types or use `io::Client` |
+
+The API may change before 1.0, and MoQT itself is still an IETF draft. See
+[docs/design.md](https://github.com/dineshadhi/moqqy/blob/main/docs/design.md) for how the layers fit together and
+[CHANGELOG.md](https://github.com/dineshadhi/moqqy/blob/main/CHANGELOG.md) for what changed.
+
+## Contributing
+
+Issues and pull requests are welcome; see
+[CONTRIBUTING.md](https://github.com/dineshadhi/moqqy/blob/main/CONTRIBUTING.md). Report security problems privately as
+described in [SECURITY.md](https://github.com/dineshadhi/moqqy/blob/main/SECURITY.md).
 
 ## License
 
-Dual-licensed under MIT or Apache-2.0, at your option. See [NOTICE](NOTICE)
+Dual-licensed under MIT or Apache-2.0, at your option. See [NOTICE](https://github.com/dineshadhi/moqqy/blob/main/NOTICE)
 for the projects moqqy learned from.
