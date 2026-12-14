@@ -37,6 +37,8 @@ break the API).
   token of their own: the demo only uses the ones the Worker holds.
 - Website: the home page is titled Moqqy, with a plain-language line on what
   it does.
+- Website: a new logo, a play button inside a Q, used as the favicon and in
+  the header and footer.
 
 ### Fixed
 
