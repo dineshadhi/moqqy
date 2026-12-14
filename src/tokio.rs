@@ -52,8 +52,8 @@
 //! `next_event`.
 
 use crate::io::{
-    bare_host, closed_reason, prefer_ipv4, pump_client, ClientOptions, IoError, ServerOptions,
-    ServerState, SessionId, Target,
+    bare_host, closed_reason, is_unreachable, prefer_ipv4, pump_client, ClientOptions, IoError,
+    ServerOptions, ServerState, SessionId, Target,
 };
 use crate::quic::{Endpoint, Transmit};
 use crate::session::{Session, SessionEvent};
@@ -139,12 +139,6 @@ impl Socket {
         }
         Ok(())
     }
-}
-
-/// On some systems an ICMP "port unreachable" from a peer that went away
-/// surfaces on the next send or receive; it says nothing about other peers.
-fn is_unreachable(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::ConnectionReset
 }
 
 /// A connected MoQT client, driven by tokio.

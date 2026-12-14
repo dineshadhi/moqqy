@@ -306,6 +306,8 @@ impl Socket {
                 Ok(_) => {}
                 // A full socket buffer drops the packet; QUIC resends it.
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                // One peer we cannot reach; the endpoint will time it out.
+                Err(e) if is_unreachable(&e) => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -341,9 +343,7 @@ impl Socket {
                     e.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
-            // On some systems an ICMP "port unreachable" from a client that
-            // went away surfaces here; it says nothing about other peers.
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(e) if is_unreachable(&e) => {}
             Err(e) => return Err(e.into()),
         }
         let now = Instant::now();
@@ -352,6 +352,24 @@ impl Socket {
         }
         Ok(())
     }
+}
+
+/// Whether a socket error is about one peer rather than the socket.
+///
+/// On some systems an ICMP error from a peer that went away, or a route to
+/// it that disappeared, surfaces on the next send or receive. It says
+/// nothing about the other peers, so the drivers carry on and let the
+/// endpoint time that peer out instead of failing every session.
+pub(crate) fn is_unreachable(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        ConnectionReset
+            | ConnectionRefused
+            | HostUnreachable
+            | NetworkUnreachable
+            | PermissionDenied
+    )
 }
 
 /// Names one session on a [`Server`]. It is the session's QUIC connection.
@@ -636,5 +654,31 @@ impl crate::pubsub::SessionSet for Client {
 impl crate::pubsub::SessionSet for Server {
     fn session(&mut self, id: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
         Server::session(self, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_unreachable;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn errors_about_one_peer_are_not_fatal() {
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::PermissionDenied,
+        ] {
+            assert!(is_unreachable(&Error::from(kind)), "{kind:?}");
+        }
+        for kind in [
+            ErrorKind::AddrInUse,
+            ErrorKind::InvalidInput,
+            ErrorKind::Other,
+        ] {
+            assert!(!is_unreachable(&Error::from(kind)), "{kind:?}");
+        }
     }
 }

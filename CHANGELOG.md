@@ -21,6 +21,12 @@ break the API).
   reported them with status `Some(ObjectStatus::Normal)`, so
   `pubsub::Subscriber` and `relay::Relay` took them for status objects
   and dropped them. `ReceivedObject::status` is now `None` for them.
+- `io::Server` (and so `moqqy-relay`) no longer stops when a send to one
+  peer fails because that peer is unreachable: connection reset or
+  refused, host or network unreachable, or a firewall's permission
+  denied. The packet is dropped and QUIC times that peer out, as
+  `io::Client`, `tokio::Client` and `tokio::Server` now also do for all
+  of these errors.
 
 ## [0.2.0] - 2026-12-14
 
