@@ -40,8 +40,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: node --test
@@ -62,7 +62,7 @@ jobs:
         if: env.HAS_SECRETS != 'true'
         run: |
           echo "::warning::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not both set, so moqqy.com was not deployed. See web/README.md."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.HAS_SECRETS == 'true'
       - name: Deploy the Worker
         if: env.HAS_SECRETS == 'true'
