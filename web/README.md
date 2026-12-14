@@ -92,6 +92,12 @@ one in a link. Set these as Worker secrets, in the dashboard (Workers & Pages,
 `moqqy`, Settings, Variables and Secrets, Add, type Secret) or with
 `npx wrangler secret put <NAME>` in this folder. Deploys keep them.
 
+Use type Secret, not Text. A deploy deletes Text variables that
+`wrangler.jsonc` does not list, and wrangler prints their values in the
+deploy log as it does. The deploy workflow checks for this first
+(`scripts/check-worker-vars.mjs`): it hides every Text value from the log and
+stops, naming the variables, before wrangler runs.
+
 | Secret | Value | What it turns on |
 | --- | --- | --- |
 | `MOQQY_RELAY_SUB_TOKEN` | A subscribe-only relay token | Watching with no token: `/api/relay` gives every visitor this watch URL |
