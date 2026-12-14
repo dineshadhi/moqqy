@@ -138,3 +138,150 @@ fn client_subscribes_over_udp() {
         }
     }
 }
+
+/// Runs an `io::Server` until two sessions have come and gone. Each
+/// subscriber to `clock/now` gets three objects naming its transport.
+/// WebTransport requests for `/private` are refused with 403.
+fn run_server(mut server: moqqy::io::Server) -> Vec<String> {
+    let mut log = Vec::new();
+    let mut closed = 0;
+    let started = Instant::now();
+    while closed < 3 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "server log: {log:?}"
+        );
+        let Some((id, event)) = server.poll(Duration::from_millis(100)).unwrap() else {
+            continue;
+        };
+        let wt = server.is_webtransport(id);
+        match event {
+            SessionEvent::Requested { path, .. } => {
+                let (s, ep) = server.session(id).unwrap();
+                if path.starts_with("/private") {
+                    s.reject(ep, 403).unwrap();
+                    log.push("rejected".into());
+                } else {
+                    s.accept(ep).unwrap();
+                }
+            }
+            SessionEvent::Ready { .. } => {
+                assert!(server.remote_address(id).is_some());
+                log.push(format!("ready webtransport={}", wt.unwrap()));
+            }
+            SessionEvent::SubscribeRequested {
+                request_id, name, ..
+            } => {
+                assert_eq!(name, b"now");
+                let label = if wt.unwrap() { "wt" } else { "quic" };
+                let (s, ep) = server.session(id).unwrap();
+                s.accept_subscribe(ep, request_id, 7, None, Kvps::new())
+                    .unwrap();
+                let st = s
+                    .open_subgroup(ep, &SubgroupHeader::new(7, 0, 0, 0))
+                    .unwrap();
+                for i in 0..3u64 {
+                    s.write_object(ep, st, i, &Kvps::new(), format!("{label} {i}").as_bytes())
+                        .unwrap();
+                }
+                s.close_subgroup(ep, st).unwrap();
+            }
+            SessionEvent::Closed { .. } => {
+                closed += 1;
+                assert!(
+                    server.session(id).is_none(),
+                    "a closed session stays listed"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(server.sessions().count(), 0);
+    server.shutdown(0, "bye").unwrap();
+    log
+}
+
+fn read_three(c: &mut Client, rid: u64) -> Vec<String> {
+    let mut got = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while got.len() < 3 {
+        assert!(Instant::now() < deadline, "objects so far: {got:?}");
+        if let Some(SessionEvent::Object(o)) = c.poll(Duration::from_millis(100)).unwrap() {
+            assert_eq!(o.request_id, Some(rid));
+            got.push(String::from_utf8(o.payload.to_vec()).unwrap());
+        }
+    }
+    got
+}
+
+#[test]
+fn server_takes_raw_quic_and_webtransport_on_one_port() {
+    use moqqy::io::{IoError, Server, ServerOptions};
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let pki = pki();
+        let mut options = ServerOptions::new(pki.chain, pki.key);
+        options.backend = Some(sb);
+        let server = Server::bind("127.0.0.1:0".parse().unwrap(), options).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || run_server(server));
+
+        let client_options = || ClientOptions {
+            backend: Some(cb),
+            extra_roots: vec![pki.ca.clone()],
+            implementation: None,
+            remote: None,
+        };
+        let mut quic = Client::connect(
+            &format!("moqt://localhost:{port}/clock"),
+            client_options(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut wt = Client::connect(
+            &format!("https://localhost:{port}/clock"),
+            client_options(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        // Both sessions are open at once on the same socket.
+        let mut rids = Vec::new();
+        for c in [&mut quic, &mut wt] {
+            let (s, ep) = c.session();
+            let mut params = Kvps::new();
+            params.set_subscription_filter(SubscriptionFilter::LargestObject);
+            rids.push(
+                s.subscribe(ep, TrackNamespace::from_path("clock"), "now", params)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            read_three(&mut quic, rids[0]),
+            ["quic 0", "quic 1", "quic 2"]
+        );
+        assert_eq!(read_three(&mut wt, rids[1]), ["wt 0", "wt 1", "wt 2"]);
+
+        match Client::connect(
+            &format!("https://localhost:{port}/private"),
+            client_options(),
+            Duration::from_secs(5),
+        ) {
+            Err(IoError::Closed(reason)) => assert!(reason.contains("403"), "{reason}"),
+            Err(e) => panic!("expected a refusal, got {e}"),
+            Ok(_) => panic!("the private path was accepted"),
+        }
+
+        quic.close(0, "done").unwrap();
+        wt.close(0, "done").unwrap();
+        let log = handle.join().unwrap();
+        assert!(
+            log.contains(&"ready webtransport=false".to_string()),
+            "{log:?}"
+        );
+        assert!(
+            log.contains(&"ready webtransport=true".to_string()),
+            "{log:?}"
+        );
+        assert!(log.contains(&"rejected".to_string()), "{log:?}");
+    }
+}

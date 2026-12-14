@@ -7,6 +7,14 @@ break the API).
 
 ## [Unreleased]
 
+### Added
+
+- `io::Server`: a blocking MoQT server on one UDP socket that takes raw
+  QUIC and WebTransport clients on the same port, gives each its own
+  session, and hands back every session's events in turn.
+- `examples/server.rs` serves a clock straight to subscribers, with no relay.
+  `examples/clock.rs` takes `--ca` to trust such a server's own CA.
+
 ### Changed
 
 - Sending: each stream's queue keeps the chunks it was given, so a write
