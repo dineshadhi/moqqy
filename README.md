@@ -59,12 +59,21 @@ while let Some(event) = client.poll(Duration::from_secs(5))? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`examples/clock.rs` publishes the time every second and subscribes to it:
+`examples/client.rs` publishes the time every second and subscribes to it:
 
 ```text
-cargo run --example clock -- pub https://draft-18.cloudflare.mediaoverquic.com/<token>
-cargo run --example clock -- sub https://draft-18.cloudflare.mediaoverquic.com/<token>
+cargo run --example client -- pub https://draft-18.cloudflare.mediaoverquic.com/<token>
+cargo run --example client -- sub https://draft-18.cloudflare.mediaoverquic.com/<token>
 ```
+
+The examples come in pairs, blocking and on tokio:
+
+| Example | What it does |
+|---------|--------------|
+| `client` | Publishes the time (`pub`) or subscribes to it (`sub`), on `io::Client` |
+| `server` | Serves the time straight to subscribers, on `io::Server` |
+| `tokio_client` | `client` on `moqqy::tokio::Client` (needs `--features tokio`) |
+| `tokio_server` | `server` on `moqqy::tokio::Server` (needs `--features tokio`) |
 
 ### Publishing and subscribing
 
@@ -131,11 +140,11 @@ loop {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`examples/server.rs` serves a clock this way, with no relay in between:
+`examples/server.rs` serves the time this way, with no relay in between:
 
 ```text
 cargo run --example server -- --listen 127.0.0.1:4443
-cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
+cargo run --example client -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
 ```
 
 ### Async with tokio
@@ -173,10 +182,12 @@ loop {
 }
 ```
 
-`examples/tokio_server.rs` is the clock server written this way:
+`examples/tokio_server.rs` is the server written this way, and
+`examples/tokio_client.rs` is the client:
 
 ```text
 cargo run --example tokio_server --features tokio -- --listen 127.0.0.1:4443
+cargo run --example tokio_client --features tokio -- sub https://localhost:4443/ --ca moqqy-server-ca.pem
 ```
 
 ### Running a relay
@@ -198,8 +209,8 @@ trying it out:
 
 ```text
 cargo run -p moqqy-relay -- --listen 127.0.0.1:4443
-cargo run --example clock -- pub moqt://localhost:4443/ --ca moqqy-relay-ca.pem
-cargo run --example clock -- sub https://localhost:4443/ --ca moqqy-relay-ca.pem
+cargo run --example client -- pub moqt://localhost:4443/ --ca moqqy-relay-ca.pem
+cargo run --example client -- sub https://localhost:4443/ --ca moqqy-relay-ca.pem
 ```
 
 It accepts every client, so keep it private or put access control in front

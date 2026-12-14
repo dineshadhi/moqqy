@@ -242,7 +242,7 @@ moqqy = { version = <span class="s">"0.2"</span>, features = [<span class="s">"q
             </div>
           </li>
           <li data-reveal>
-            <h3>Run the clock example</h3>
+            <h3>Run the client example</h3>
             <p>One side publishes the time each second through a relay, the other prints it.</p>
             <div class="code">
               <div class="code-bar">
@@ -253,8 +253,8 @@ moqqy = { version = <span class="s">"0.2"</span>, features = [<span class="s">"q
                 </button>
               </div>
 <pre><code><span class="p">$ </span><span class="k">export</span> RELAY=https://draft-18.cloudflare.mediaoverquic.com/<span class="t">&lt;token&gt;</span>
-<span class="p">$ </span>cargo run --example clock -- pub <span class="f">$RELAY</span>
-<span class="p">$ </span>cargo run --example clock -- sub <span class="f">$RELAY</span>  <span class="c"># in a second terminal</span></code></pre>
+<span class="p">$ </span>cargo run --example client -- pub <span class="f">$RELAY</span>
+<span class="p">$ </span>cargo run --example client -- sub <span class="f">$RELAY</span>  <span class="c"># in a second terminal</span></code></pre>
             </div>
           </li>
           <li data-reveal>

@@ -7,6 +7,14 @@ break the API).
 
 ## [Unreleased]
 
+### Changed
+
+- The examples are now `client`, `server`, `tokio_client` and
+  `tokio_server`. `client` is the old `clock` example under a new name
+  (`cargo run --example client -- pub|sub <url>`), and `tokio_client` is
+  the same program on `moqqy::tokio::Client`. CI runs both clients against
+  both servers and through `moqqy-relay`.
+
 ## [0.2.0] - 2026-12-14
 
 moqqy can now serve as well as connect. This release adds a server that

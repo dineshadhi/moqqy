@@ -43,31 +43,42 @@ jobs:
         with:
           key: ${{ matrix.features }}
       - run: cargo test --workspace --no-default-features --features ${{ matrix.features }},tokio
-      # The server examples (blocking and tokio) and the clock example talk
-      # to each other over raw QUIC and WebTransport on one port.
+      # Both client examples (blocking and tokio) subscribe to both server
+      # examples, over raw QUIC and WebTransport on one port.
       - name: Examples
         run: |
           cargo build --no-default-features --features ${{ matrix.features }},tokio --examples
-          ./target/debug/examples/server --listen 127.0.0.1:4443 --seconds 30 &
-          for _ in $(seq 50); do [ -f moqqy-server-ca.pem ] && break; sleep 0.2; done
-          ./target/debug/examples/clock sub moqt://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
-          ./target/debug/examples/clock sub https://localhost:4443/ --ca moqqy-server-ca.pem --seconds 4
-          rm moqqy-server-ca.pem
-          ./target/debug/examples/tokio_server --listen 127.0.0.1:4445 --seconds 30 &
-          for _ in $(seq 50); do [ -f moqqy-server-ca.pem ] && break; sleep 0.2; done
-          ./target/debug/examples/clock sub moqt://localhost:4445/ --ca moqqy-server-ca.pem --seconds 4
-          ./target/debug/examples/clock sub https://localhost:4445/ --ca moqqy-server-ca.pem --seconds 4
-      # The clock publishes through moqqy-relay to a subscriber on each
-      # transport.
+          for server in server tokio_server; do
+            rm -f moqqy-server-ca.pem
+            ./target/debug/examples/$server --listen 127.0.0.1:4443 --seconds 20 &
+            for _ in $(seq 50); do [ -f moqqy-server-ca.pem ] && break; sleep 0.2; done
+            for client in client tokio_client; do
+              for scheme in moqt https; do
+                echo "$client -> $server over $scheme"
+                ./target/debug/examples/$client sub $scheme://localhost:4443/ --ca moqqy-server-ca.pem --seconds 3
+              done
+            done
+            wait
+          done
+      # Each client example publishes through moqqy-relay, and both client
+      # examples subscribe to it over each transport.
       - name: Relay
         run: |
           cargo build -p moqqy-relay --no-default-features --features ${{ matrix.features }}
-          ./target/debug/moqqy-relay --listen 127.0.0.1:4444 --seconds 40 &
+          ./target/debug/moqqy-relay --listen 127.0.0.1:4444 --seconds 60 &
           for _ in $(seq 50); do [ -f moqqy-relay-ca.pem ] && break; sleep 0.2; done
-          ./target/debug/examples/clock pub moqt://localhost:4444/ --ca moqqy-relay-ca.pem --seconds 20 &
+          for client in client tokio_client; do
+            ./target/debug/examples/$client pub moqt://localhost:4444/ --ca moqqy-relay-ca.pem --namespace demo/$client --seconds 40 &
+          done
           sleep 1
-          ./target/debug/examples/clock sub moqt://localhost:4444/ --ca moqqy-relay-ca.pem --seconds 4
-          ./target/debug/examples/clock sub https://localhost:4444/ --ca moqqy-relay-ca.pem --seconds 4
+          for publisher in client tokio_client; do
+            for client in client tokio_client; do
+              for scheme in moqt https; do
+                echo "$publisher -> relay -> $client over $scheme"
+                ./target/debug/examples/$client sub $scheme://localhost:4444/ --ca moqqy-relay-ca.pem --namespace demo/$publisher --seconds 3
+              done
+            done
+          done
 
   msrv:
     # The oldest Rust that Cargo.toml's rust-version promises.

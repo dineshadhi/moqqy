@@ -1,18 +1,20 @@
-//! A clock served straight from a MoQT server, with no relay in between,
-//! using [`moqqy::pubsub::Publisher`].
-//! Clients over raw QUIC and WebTransport share one UDP port.
+//! A MoQT server on the blocking [`moqqy::io::Server`] that serves the time
+//! straight to subscribers, with no relay in between, using
+//! [`moqqy::pubsub::Publisher`]. Clients over raw QUIC and WebTransport share
+//! one UDP port. `tokio_server` is the same program on tokio.
 //!
 //! ```text
 //! cargo run --example server -- --listen 127.0.0.1:4443
-//! cargo run --example clock -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
-//! cargo run --example clock -- sub https://localhost:4443/ --ca moqqy-server-ca.pem
+//! cargo run --example client -- sub moqt://localhost:4443/ --ca moqqy-server-ca.pem
+//! cargo run --example client -- sub https://localhost:4443/ --ca moqqy-server-ca.pem
 //! ```
 //!
 //! With no `--cert` and `--key` (PEM files), the server makes a throwaway
 //! CA and a `localhost` certificate, and writes the CA to
 //! `moqqy-server-ca.pem` for clients to trust. The namespace is
-//! `moqqy/clock` (the clock example's default) and the track is `now`. Add `--backend quiche` to use quiche, and `--seconds N`
-//! to stop after N seconds.
+//! `moqqy/clock` (the client example's default) and the track is `now`.
+//! Add `--backend quiche` to use quiche, and `--seconds N` to stop after N
+//! seconds.
 
 use moqqy::coding::{Kvps, TrackNamespace};
 use moqqy::io::{Server, ServerOptions};
