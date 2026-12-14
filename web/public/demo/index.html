@@ -5,110 +5,190 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Live video demo · moqqy</title>
   <meta name="description" content="Publish your camera or screen over Media over QUIC and watch it from another browser, through Cloudflare's MoQ relay.">
+  <meta name="theme-color" content="#07080d" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
+  <meta property="og:title" content="Live video over MoQ · moqqy">
+  <meta property="og:description" content="Publish your camera through a Media over QUIC relay and watch it on another device, right in the browser.">
+  <meta property="og:url" content="https://moqqy.com/demo/">
+  <link rel="canonical" href="https://moqqy.com/demo/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/site.js"></script>
   <script type="module" src="/demo/demo.js"></script>
 </head>
 <body>
-<header class="site">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
   <div class="wrap">
-    <a class="brand" href="/"><img src="/favicon.svg" alt="">moqqy</a>
-    <nav class="links">
-      <a href="/#why">Why</a>
+    <a class="brand" href="/" aria-label="moqqy home"><img src="/favicon.svg" alt="" width="28" height="28">moqqy</a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+      <svg class="open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      <svg class="close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/#features">Features</a>
       <a href="/#start">Get started</a>
-      <a href="/demo/">Live demo</a>
-      <a href="https://github.com/dineshadhi/moqqy">GitHub</a>
+      <a href="/#design">Design</a>
+      <a href="https://docs.rs/moqqy">Docs</a>
+      <span class="sep" aria-hidden="true"></span>
+      <a class="icon-link" href="https://github.com/dineshadhi/moqqy">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+      <a class="button primary small" href="/demo/" aria-current="page">Live demo</a>
     </nav>
   </div>
 </header>
 
-<main class="demo wrap">
-  <h1>Live video over MoQ</h1>
-  <p class="sub">
-    Publish your camera or screen through a MoQ draft-18 relay and watch it in
-    another tab or on another device. Video is encoded in the browser with
-    WebCodecs and sent with moqqy's browser client over WebTransport.
-  </p>
-  <p id="support" class="status error" hidden></p>
-
-  <div class="tabs" role="tablist">
-    <button role="tab" id="tab-publish" aria-selected="true" aria-controls="panel-publish">Publish</button>
-    <button role="tab" id="tab-watch" aria-selected="false" aria-controls="panel-watch">Watch</button>
+<main id="main" class="demo-page wrap">
+  <div class="demo-head">
+    <div>
+      <h1>Live video over <span class="grad-text">MoQ</span></h1>
+      <p>
+        Publish your camera or screen through a draft-18 relay and watch it in
+        another tab or on another device. The browser encodes with WebCodecs
+        and moqqy's browser client carries it over WebTransport.
+      </p>
+    </div>
+    <div class="meta" aria-label="What this demo uses">
+      <span class="chip">moqt-18</span>
+      <span class="chip">WebTransport</span>
+      <span class="chip">H.264</span>
+    </div>
   </div>
 
-  <div class="two">
-    <div>
-      <section class="panel" id="panel-publish" role="tabpanel">
-        <div class="form">
-          <label>Relay
-            <input id="pub-relay" type="url" spellcheck="false">
+  <p id="support" class="alert" role="alert" hidden></p>
+
+  <div class="demo-grid">
+    <div class="panel-card">
+      <div class="segmented" role="tablist" aria-label="Mode">
+        <button type="button" role="tab" id="tab-publish" aria-selected="true" aria-controls="panel-publish">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM15 11l6-3v8l-6-3"/></svg>
+          Publish
+        </button>
+        <button type="button" role="tab" id="tab-watch" aria-selected="false" aria-controls="panel-watch" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+          Watch
+        </button>
+      </div>
+
+      <section class="tabpanel" id="panel-publish" role="tabpanel" aria-labelledby="tab-publish">
+        <div class="fields">
+          <label class="field"><span>Publish token</span>
+            <input id="pub-token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="Your relay's publish token">
           </label>
-          <label>Publish token (publish and subscribe)
-            <input id="pub-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your relay's publish token">
-          </label>
-          <label>Viewer token (subscribe only, optional, goes in the share link)
-            <input id="pub-view-token" type="password" autocomplete="off" spellcheck="false">
-          </label>
-          <label>Broadcast name
-            <input id="pub-name" spellcheck="false">
-          </label>
-          <label>Quality
-            <select id="pub-quality">
-              <option value="480">480p · 0.8 Mbps</option>
-              <option value="720" selected>720p · 1.5 Mbps</option>
-              <option value="1080">1080p · 3 Mbps</option>
-            </select>
-          </label>
+          <div class="field-row">
+            <label class="field"><span>Broadcast name</span>
+              <input id="pub-name" class="mono" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field"><span>Quality</span>
+              <select id="pub-quality">
+                <option value="480">480p · 0.8 Mbps</option>
+                <option value="720" selected>720p · 1.5 Mbps</option>
+                <option value="1080">1080p · 3 Mbps</option>
+              </select>
+            </label>
+          </div>
+          <details class="more">
+            <summary>Relay and viewer token</summary>
+            <div class="fields">
+              <label class="field"><span>Relay</span>
+                <input id="pub-relay" class="mono" type="url" spellcheck="false" autocomplete="off">
+              </label>
+              <label class="field"><span>Viewer token <small>subscribe only, goes in the share link</small></span>
+                <input id="pub-view-token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="Optional">
+              </label>
+            </div>
+          </details>
         </div>
-        <div class="row">
-          <button class="button primary" id="pub-camera">Share camera</button>
-          <button class="button" id="pub-screen">Share screen</button>
-          <button class="button" id="pub-stop" disabled>Stop</button>
+
+        <div class="actions-row">
+          <button type="button" class="button primary" id="pub-camera">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM15 11l6-3v8l-6-3"/></svg>
+            Share camera
+          </button>
+          <button type="button" class="button" id="pub-screen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            Share screen
+          </button>
+          <button type="button" class="button danger" id="pub-stop" disabled>Stop</button>
         </div>
-        <p class="status" id="pub-status"></p>
+        <p class="status" id="pub-status" role="status" aria-live="polite"></p>
         <div class="share" id="pub-share" hidden>
           <input id="pub-link" readonly aria-label="Watch link">
-          <button class="button" id="pub-copy">Copy link</button>
+          <button type="button" class="button small" id="pub-copy">Copy link</button>
         </div>
-        <p class="note">Tokens stay in this browser (local storage). Anyone with the share link can watch while you publish, so share a subscribe-only token, not your publish token.</p>
+        <p class="hint">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          <span>Tokens stay in this browser. Anyone with the share link can watch while you publish, so give viewers a subscribe-only token, not your publish token.</span>
+        </p>
       </section>
 
-      <section class="panel" id="panel-watch" role="tabpanel" hidden>
-        <div class="form">
-          <label>Relay
-            <input id="watch-relay" type="url" spellcheck="false">
+      <section class="tabpanel" id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" hidden>
+        <div class="fields">
+          <label class="field"><span>Broadcast name</span>
+            <input id="watch-name" class="mono" spellcheck="false" autocomplete="off" placeholder="For example amber-gale-123">
           </label>
-          <label>Watch token
-            <input id="watch-token" type="password" autocomplete="off" spellcheck="false" placeholder="A subscribe-only token">
+          <label class="field"><span>Watch token</span>
+            <input id="watch-token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="A subscribe-only token">
           </label>
-          <label>Broadcast name
-            <input id="watch-name" spellcheck="false">
-          </label>
+          <details class="more">
+            <summary>Relay</summary>
+            <div class="fields">
+              <label class="field"><span>Relay</span>
+                <input id="watch-relay" class="mono" type="url" spellcheck="false" autocomplete="off">
+              </label>
+            </div>
+          </details>
         </div>
-        <div class="row">
-          <button class="button primary" id="watch-start">Watch</button>
-          <button class="button" id="watch-stop" disabled>Stop</button>
+        <div class="actions-row">
+          <button type="button" class="button primary" id="watch-start">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.5v13l11-6.5z"/></svg>
+            Watch
+          </button>
+          <button type="button" class="button danger" id="watch-stop" disabled>Stop</button>
         </div>
-        <p class="status" id="watch-status"></p>
+        <p class="status" id="watch-status" role="status" aria-live="polite"></p>
       </section>
     </div>
 
-    <div>
+    <div class="viewer">
       <div class="stage">
         <video id="preview" muted playsinline hidden></video>
         <canvas id="screen" hidden></canvas>
-        <div class="placeholder" id="placeholder">Nothing playing yet</div>
+        <div class="placeholder" id="placeholder">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>
+          <span><b>Nothing playing yet</b>Share your camera, or open a watch link.</span>
+        </div>
       </div>
-      <div class="stats" id="stats"></div>
+      <div class="stats" id="stats" aria-live="off"></div>
     </div>
   </div>
 
-  <p class="note">
-    Needs a browser with WebTransport and WebCodecs: Chrome, Edge or Firefox,
-    and Safari 18.4 or later where WebTransport is enabled. The delay figure
-    compares the publisher's and viewer's clocks, so it is only exact when both
-    clocks are in sync.
-  </p>
+  <div class="demo-notes">
+    <div>
+      <h3>How it works</h3>
+      <p>Each group of pictures starts with a keyframe and travels on its own QUIC stream. When a new viewer subscribes, the publisher starts a fresh group so playback begins at once.</p>
+    </div>
+    <div>
+      <h3>Browser support</h3>
+      <p>Needs WebTransport and WebCodecs: Chrome, Edge or Firefox, or Safari 18.4 and later where WebTransport is on.</p>
+    </div>
+    <div>
+      <h3>About the delay figure</h3>
+      <p>It compares the publisher's clock with the viewer's, so it is only exact when both clocks are in sync.</p>
+    </div>
+  </div>
 </main>
+
+<footer class="site-footer slim">
+  <div class="wrap">
+    <div class="legal">
+      <span>moqqy · Licensed under MIT or Apache-2.0.</span>
+      <span><a href="/">Home</a> · <a href="https://github.com/dineshadhi/moqqy">GitHub</a> · <a href="https://datatracker.ietf.org/doc/draft-ietf-moq-transport/">MoQ Transport draft</a></span>
+    </div>
+  </div>
+</footer>
 </body>
 </html>

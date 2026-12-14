@@ -6,13 +6,14 @@ build step.
 
 | Path | What it is |
 | --- | --- |
-| `public/` | The site: the home page, `/demo/` and the browser client |
+| `public/` | The site: the home page, `/demo/`, the 404 page, one stylesheet (`styles.css`) and small page scripts (`site.js`), plus the browser client |
 | `public/js/moqqy/` | The browser MoQ client (draft-18 over WebTransport) and the WebCodecs video publisher and player |
 | `worker/index.js` | The Worker: security headers, `www` redirect, `/api/relay` |
 | `wrangler.jsonc` | Worker config, including the `moqqy.com` custom domains |
 | `serve.js` | Runs the same Worker locally under Node, with `public/` as the assets |
 | `test/` | Unit tests (`node --test`), including wire vectors shared with the Rust crate |
 | `e2e/browser.mjs` | Headless Chrome publishes a fake camera through a live relay and a second tab watches it |
+| `e2e/screenshots.mjs` | Full-page screenshots of every page at desktop and phone sizes, dark and light; CI keeps them as the `site-screenshots` artifact |
 
 ## The browser client
 
@@ -44,10 +45,15 @@ a new group, so a viewer that joins late starts at the next keyframe.
 node serve.js            # http://localhost:8787
 node --test              # unit tests
 MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs
+node e2e/screenshots.mjs # PNGs in ./screenshots
 ```
 
 `localhost` counts as a secure origin, so camera capture and WebTransport work
 without a certificate.
+
+The pages load only same-origin scripts and styles (the Worker's Content
+Security Policy forbids inline ones, and a test checks that), use no web fonts,
+and follow the visitor's light or dark setting and reduced-motion preference.
 
 ## Deploy to Cloudflare
 

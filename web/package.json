@@ -8,6 +8,7 @@
     "test": "node --test",
     "start": "node serve.js",
     "e2e": "node e2e/browser.mjs",
+    "screenshots": "node e2e/screenshots.mjs",
     "dev": "npx wrangler dev",
     "deploy": "npx wrangler deploy"
   },
