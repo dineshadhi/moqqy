@@ -9,6 +9,9 @@ break the API).
 
 ### Added
 
+- `Publisher::write_datagram_at`, and `ReceivedObject::end_of_group` for
+  datagrams marked as the last of their group. A `ReceivedObject` literal
+  needs the new field.
 - `moqqy-test-client`, a test client for the
   [MoQ interop runner](https://github.com/englishm/moq-interop-runner) that
   runs its nine draft-18 test cases and prints TAP, and Docker images of it
@@ -55,10 +58,13 @@ break the API).
 
 ### Fixed
 
+- The relay forwards objects that arrive as datagrams as datagrams, end of
+  group included, instead of putting them on a subgroup stream.
+- `Publisher` (and so the relay) accepts a SUBSCRIBE with FORWARD 0 and sends
+  it no objects, as draft-18 asks, instead of ignoring the parameter.
 - WebTransport ignores HTTP/3 frames of reserved or unknown type ahead of the
   CONNECT request or its response, as RFC 9114 requires. moxygen and moqx
   send them, and moqqy used to end the session (`unexpected frame`).
-
 - `Session::unsubscribe` and `Session::publish_namespace_done` (and the
   web client's `Subscription.unsubscribe` and `Announcement.done`) sent
   UNSUBSCRIBE and PUBLISH_NAMESPACE_DONE, which draft-18 removed; a strict
