@@ -886,3 +886,96 @@ fn publish_done_with_a_wrong_stream_count_still_ends() {
         assert!(!m.c.is_closed());
     });
 }
+
+#[test]
+fn namespace_subscriber_hears_namespaces_come_and_go() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid =
+            m.c.subscribe_namespace(&mut m.lo.a, ns(), Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::NamespaceSubscribeRequested { .. }))
+        });
+        let room = TrackNamespace::from_path("room");
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        s.accept_request(&mut lo.b, rid, Kvps::new()).unwrap();
+        s.send_namespace(&mut lo.b, rid, room.clone()).unwrap();
+        s.send_namespace_done(&mut lo.b, rid, room.clone()).unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::NamespaceRemoved { .. }))
+        });
+        let got: Vec<_> = m
+            .cev
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    SessionEvent::RequestOk { .. }
+                        | SessionEvent::NamespaceAdded { .. }
+                        | SessionEvent::NamespaceRemoved { .. }
+                )
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                SessionEvent::RequestOk {
+                    request_id: rid,
+                    params: Kvps::new(),
+                    track_properties: Kvps::new(),
+                },
+                SessionEvent::NamespaceAdded {
+                    request_id: rid,
+                    suffix: room.clone(),
+                },
+                SessionEvent::NamespaceRemoved {
+                    request_id: rid,
+                    suffix: room,
+                },
+            ]
+        );
+        // Cancelling the namespace subscription reaches the publisher.
+        m.c.cancel_request(&mut m.lo.a, rid).unwrap();
+        m.run(|m| {
+            m.sev.iter().any(
+                |e| matches!(e, SessionEvent::RequestClosed { request_id } if *request_id == rid),
+            )
+        });
+        assert!(!m.c.is_closed());
+        assert!(!m.s.as_ref().unwrap().is_closed());
+    });
+}
+
+#[test]
+fn publish_answered_with_request_ok_is_accepted() {
+    // Draft-18 makes PUBLISH_OK an alias of REQUEST_OK; peers send either.
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid =
+            m.c.publish(&mut m.lo.a, ns(), "push", 7, Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_request(&mut lo.b, rid, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev.iter().any(
+                |e| matches!(e, SessionEvent::PublishOk { request_id, .. } if *request_id == rid),
+            )
+        });
+        assert!(!m.c.is_closed());
+    });
+}

@@ -18,15 +18,31 @@
 //! [`SessionEvent::Requested`] to the caller, which can accept or refuse by
 //! path. The `moqqy-relay` program runs one on an [`crate::io::Server`].
 //!
-//! Not yet supported, and refused with NOT_SUPPORTED: SUBSCRIBE_NAMESPACE,
-//! PUBLISH (a track pushed without a SUBSCRIBE), and TRACK_STATUS.
+//! SUBSCRIBE_NAMESPACE is answered with a NAMESPACE for every announced
+//! namespace under the prefix, then a NAMESPACE or NAMESPACE_DONE as
+//! namespaces appear and go. A namespace announced by several sessions
+//! stays until the last of them withdraws.
+//!
+//! A SUBSCRIBE with a RENDEZVOUS_TIMEOUT for a namespace nobody has
+//! announced is held until a publisher announces it, and refused with
+//! TIMEOUT when the wait (at most [`MAX_RENDEZVOUS`]) runs out; drivers that
+//! want the timeout call [`Relay::handle_timeout`]. Without the parameter
+//! such a SUBSCRIBE is refused at once with DOES_NOT_EXIST.
+//!
+//! Not yet supported, and refused with NOT_SUPPORTED: PUBLISH (a track
+//! pushed without a SUBSCRIBE) and TRACK_STATUS.
 
+use crate::coding::param;
 use crate::coding::{Kvps, Location, TrackNamespace};
 use crate::data::ObjectStatus;
 use crate::message::{request_error, ParamsExt, SubscriptionFilter};
 use crate::pubsub::{JoinAt, Publisher, PublisherEvent, SessionId, SessionSet};
 use crate::session::SessionEvent;
 use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+/// The longest RENDEZVOUS_TIMEOUT the relay honours.
+pub const MAX_RENDEZVOUS: Duration = Duration::from_secs(30);
 
 /// Something the relay did, for logs and metrics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +54,7 @@ pub enum RelayEvent {
         session: SessionId,
         namespace: TrackNamespace,
     },
-    /// An announcement ended, by PUBLISH_NAMESPACE_DONE or its session
+    /// An announcement ended, by its publisher cancelling it or its session
     /// closing. Tracks already flowing keep flowing.
     Withdrawn {
         session: SessionId,
@@ -98,7 +114,26 @@ pub struct Relay {
     by_request: BTreeMap<(SessionId, u64), TrackKey>,
     /// One publisher per track namespace, serving subscribers.
     downstream: BTreeMap<TrackNamespace, Publisher>,
+    /// (subscriber session, SUBSCRIBE_NAMESPACE request id) -> prefix.
+    ns_subs: BTreeMap<(SessionId, u64), TrackNamespace>,
+    /// SUBSCRIBEs waiting for a publisher to announce their namespace.
+    rendezvous: Vec<Rendezvous>,
     events: VecDeque<RelayEvent>,
+}
+
+/// A SUBSCRIBE held for its RENDEZVOUS_TIMEOUT.
+#[derive(Debug)]
+struct Rendezvous {
+    session: SessionId,
+    event: SessionEvent,
+    wait: Duration,
+    /// Set on the first [`Relay::handle_timeout`] after it arrived.
+    deadline: Option<Instant>,
+}
+
+/// What follows `prefix` in `namespace`, which must start with it.
+fn suffix(namespace: &TrackNamespace, prefix: &TrackNamespace) -> TrackNamespace {
+    TrackNamespace(namespace.fields()[prefix.fields().len()..].to_vec())
 }
 
 impl Relay {
@@ -110,6 +145,39 @@ impl Relay {
     /// kept, so call this regularly if you call it at all.
     pub fn poll_event(&mut self) -> Option<RelayEvent> {
         self.events.pop_front()
+    }
+
+    /// When [`Relay::handle_timeout`] next has work: the earliest held
+    /// SUBSCRIBE's deadline, or now if one has none yet.
+    pub fn poll_timeout(&self) -> Option<Instant> {
+        self.rendezvous
+            .iter()
+            .map(|r| r.deadline.unwrap_or_else(Instant::now))
+            .min()
+    }
+
+    /// Refuses with TIMEOUT the held SUBSCRIBEs whose RENDEZVOUS_TIMEOUT has
+    /// run out by `now`. Call it regularly (each turn of the event loop).
+    pub fn handle_timeout(&mut self, sessions: &mut impl SessionSet, now: Instant) {
+        let mut expired = Vec::new();
+        self.rendezvous.retain_mut(|r| {
+            let deadline = *r.deadline.get_or_insert(now + r.wait);
+            if deadline <= now {
+                expired.push((r.session, r.event.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        for (session, event) in expired {
+            self.refuse(
+                sessions,
+                session,
+                &event,
+                request_error::TIMEOUT,
+                "no publisher appeared in time",
+            );
+        }
     }
 
     /// The namespaces announced now, with the session that subscriptions
@@ -147,8 +215,11 @@ impl Relay {
                 ..
             } => self.on_announce(sessions, session, *request_id, namespace),
             SessionEvent::NamespaceDone { request_id } => {
-                self.withdraw(|s, r| s == session && r == *request_id);
+                self.withdraw(sessions, |s, r| s == session && r == *request_id);
             }
+            SessionEvent::NamespaceSubscribeRequested {
+                request_id, prefix, ..
+            } => self.on_subscribe_namespace(sessions, session, *request_id, prefix),
             SessionEvent::SubscribeRequested {
                 namespace, name, ..
             } => self.on_subscribe(sessions, session, namespace, name, event),
@@ -214,6 +285,8 @@ impl Relay {
                 };
                 self.close_track(sessions, &key, reason, false);
             }
+            SessionEvent::RequestClosed { request_id }
+                if self.ns_subs.remove(&(session, *request_id)).is_some() => {}
             SessionEvent::RequestClosed { request_id } => {
                 if let Some(key) = self.by_request.get(&(session, *request_id)).cloned() {
                     self.close_track(sessions, &key, "publisher closed the request", false);
@@ -222,8 +295,7 @@ impl Relay {
                 }
             }
             SessionEvent::Closed { .. } => self.on_closed(sessions, session),
-            SessionEvent::NamespaceSubscribeRequested { request_id, .. }
-            | SessionEvent::PublishRequested { request_id, .. }
+            SessionEvent::PublishRequested { request_id, .. }
             | SessionEvent::TrackStatusRequested { request_id, .. } => {
                 if let Some((s, ep)) = sessions.session(session) {
                     s.reject_request(
@@ -253,14 +325,93 @@ impl Relay {
         if s.accept_request(ep, request_id, Kvps::new()).is_err() {
             return;
         }
-        self.announced
-            .entry(namespace.clone())
-            .or_default()
-            .push((session, request_id));
+        let by = self.announced.entry(namespace.clone()).or_default();
+        let new = by.is_empty();
+        by.push((session, request_id));
         self.events.push_back(RelayEvent::Announced {
             session,
             namespace: namespace.clone(),
         });
+        if new {
+            self.tell_namespace_subscribers(sessions, namespace, true);
+        }
+        // Held SUBSCRIBEs this namespace serves go ahead now.
+        let (ready, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.rendezvous)
+            .into_iter()
+            .partition(|r| match &r.event {
+                SessionEvent::SubscribeRequested { namespace: n, .. } => n.has_prefix(namespace),
+                _ => false,
+            });
+        self.rendezvous = held;
+        for r in ready {
+            if let SessionEvent::SubscribeRequested {
+                namespace: n, name, ..
+            } = &r.event
+            {
+                self.on_subscribe(sessions, r.session, &n.clone(), &name.clone(), &r.event);
+            }
+        }
+    }
+
+    fn on_subscribe_namespace(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        prefix: &TrackNamespace,
+    ) {
+        let Some((s, ep)) = sessions.session(session) else {
+            return;
+        };
+        // Prefixes of one session may not overlap (draft-18 §9.20).
+        let overlaps = self.ns_subs.iter().any(|((sess, _), p)| {
+            *sess == session && (p.has_prefix(prefix) || prefix.has_prefix(p))
+        });
+        if overlaps {
+            s.reject_request(
+                ep,
+                request_id,
+                request_error::PREFIX_OVERLAP,
+                "overlaps an existing namespace subscription",
+            )
+            .ok();
+            return;
+        }
+        if s.accept_request(ep, request_id, Kvps::new()).is_err() {
+            return;
+        }
+        for ns in self.announced.keys().filter(|ns| ns.has_prefix(prefix)) {
+            if s.send_namespace(ep, request_id, suffix(ns, prefix))
+                .is_err()
+            {
+                return;
+            }
+        }
+        self.ns_subs.insert((session, request_id), prefix.clone());
+    }
+
+    /// Sends NAMESPACE (`added`) or NAMESPACE_DONE for `namespace` to every
+    /// namespace subscription whose prefix it falls under.
+    fn tell_namespace_subscribers(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        namespace: &TrackNamespace,
+        added: bool,
+    ) {
+        for ((session, request_id), prefix) in &self.ns_subs {
+            if !namespace.has_prefix(prefix) {
+                continue;
+            }
+            let Some((s, ep)) = sessions.session(*session) else {
+                continue;
+            };
+            let sfx = suffix(namespace, prefix);
+            let _ = if added {
+                s.send_namespace(ep, *request_id, sfx)
+            } else {
+                s.send_namespace_done(ep, *request_id, sfx)
+            };
+        }
     }
 
     /// The session that announced the longest prefix of `namespace`, the
@@ -277,8 +428,9 @@ impl Relay {
     /// Ends every announcement `gone(session, request id)` matches. A
     /// namespace that other sessions still announce stays, routed to the
     /// newest of them.
-    fn withdraw(&mut self, gone: impl Fn(SessionId, u64) -> bool) {
+    fn withdraw(&mut self, sessions: &mut impl SessionSet, gone: impl Fn(SessionId, u64) -> bool) {
         let mut withdrawn = Vec::new();
+        let mut emptied = Vec::new();
         self.announced.retain(|ns, by| {
             by.retain(|&(s, r)| {
                 let g = gone(s, r);
@@ -287,11 +439,17 @@ impl Relay {
                 }
                 !g
             });
+            if by.is_empty() {
+                emptied.push(ns.clone());
+            }
             !by.is_empty()
         });
         for (session, namespace) in withdrawn {
             self.events
                 .push_back(RelayEvent::Withdrawn { session, namespace });
+        }
+        for namespace in emptied {
+            self.tell_namespace_subscribers(sessions, &namespace, false);
         }
     }
 
@@ -313,6 +471,22 @@ impl Relay {
             return;
         }
         let Some(publisher) = self.route(namespace) else {
+            let wait = match event {
+                SessionEvent::SubscribeRequested { params, .. } => params
+                    .get_int(param::RENDEZVOUS_TIMEOUT)
+                    .map(Duration::from_millis)
+                    .unwrap_or_default(),
+                _ => Duration::ZERO,
+            };
+            if !wait.is_zero() {
+                self.rendezvous.push(Rendezvous {
+                    session,
+                    event: event.clone(),
+                    wait: wait.min(MAX_RENDEZVOUS),
+                    deadline: None,
+                });
+                return;
+            }
             self.refuse(
                 sessions,
                 session,
@@ -451,6 +625,15 @@ impl Relay {
         request_id: u64,
         event: &SessionEvent,
     ) -> bool {
+        // Still waiting for a publisher to announce?
+        let before = self.rendezvous.len();
+        self.rendezvous.retain(|r| {
+            !(r.session == session
+                && matches!(r.event, SessionEvent::SubscribeRequested { request_id: x, .. } if x == request_id))
+        });
+        if self.rendezvous.len() != before {
+            return true;
+        }
         // Still waiting for the publisher?
         let mut found = None;
         for (key, up) in self.upstream.iter_mut() {
@@ -496,8 +679,10 @@ impl Relay {
         for up in self.upstream.values_mut() {
             up.waiting.retain(|(s, _)| *s != session);
         }
+        self.ns_subs.retain(|(s, _), _| *s != session);
+        self.rendezvous.retain(|r| r.session != session);
         // As a publisher.
-        self.withdraw(|s, _| s == session);
+        self.withdraw(sessions, |s, _| s == session);
         let fed: Vec<TrackKey> = self
             .upstream
             .iter()

@@ -9,6 +9,29 @@ break the API).
 
 ### Added
 
+- `moqqy-test-client`, a test client for the
+  [MoQ interop runner](https://github.com/englishm/moq-interop-runner) that
+  runs its nine draft-18 test cases and prints TAP, and Docker images of it
+  and of `moqqy-relay` in `interop/Dockerfile`. The new Interop workflow
+  runs moqqy against the other implementations the runner lists.
+- `Session::cancel_request` cancels any request the draft-18 way, by
+  resetting its stream with CANCELLED.
+- `SessionEvent::NamespaceAdded` and `NamespaceRemoved` report NAMESPACE
+  and NAMESPACE_DONE on a namespace subscription (they were dropped), and
+  `Session::send_namespace` and `send_namespace_done` send them.
+- `relay::Relay` answers SUBSCRIBE_NAMESPACE (it refused it before):
+  the namespaces under the prefix at once, then each one as it is
+  announced and withdrawn, and PREFIX_OVERLAP for overlapping prefixes on
+  one session.
+- `relay::Relay` honours RENDEZVOUS_TIMEOUT: a SUBSCRIBE for a namespace
+  nobody has announced waits up to that long (30 s at most) for a
+  publisher and is refused with TIMEOUT if none comes. Call the new
+  `Relay::handle_timeout` (with `Relay::poll_timeout`) for the timeout;
+  `moqqy-relay` does.
+- `ClientConfig::skip_verify` and `io::ClientOptions::skip_verify` accept
+  any server certificate, for testing against relays with self-signed
+  certificates. Code that builds `ClientOptions` with every field listed
+  needs the new field or `..Default::default()`.
 - `pubsub::Publisher::write_object_at` and `write_status_at`, for a relay
   passing on what it receives: objects keep their subgroup, subgroups may
   interleave, the group before the one in progress stays open for objects
@@ -31,6 +54,17 @@ break the API).
   now checked per subgroup.
 
 ### Fixed
+
+- `Session::unsubscribe` and `Session::publish_namespace_done` (and the
+  web client's `Subscription.unsubscribe` and `Announcement.done`) sent
+  UNSUBSCRIBE and PUBLISH_NAMESPACE_DONE, which draft-18 removed; a strict
+  peer must close the session on an unknown message. They now cancel the
+  request by resetting its stream, as draft-18 says. Both messages are
+  still understood from older peers.
+- A PUBLISH answered with REQUEST_OK, which draft-18 makes the same as
+  PUBLISH_OK, is accepted instead of closing the session.
+- A PUBLISH whose subscriber cancels its request stream reports
+  `Unsubscribed`, as UNSUBSCRIBE did.
 
 - A subscriber no longer loses the last objects of a subscription that
   ends while they are still arriving. PUBLISH_DONE can overtake the data

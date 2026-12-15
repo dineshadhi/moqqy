@@ -121,6 +121,7 @@ fn connect(
         ClientOptions {
             backend: Some(cb),
             extra_roots: vec![ca.clone()],
+            skip_verify: false,
             implementation: None,
             remote: None,
         },

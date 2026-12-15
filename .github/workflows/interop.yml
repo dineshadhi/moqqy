@@ -1,0 +1,132 @@
+# Runs moqqy against other MoQ Transport implementations with the MoQ
+# interop runner (https://github.com/englishm/moq-interop-runner):
+#
+# - moqqy's test client (quinn and quiche) against every draft-18 relay the
+#   runner lists, public endpoints and Docker images, raw QUIC and
+#   WebTransport;
+# - every draft-18 test client with a published image against moqqy-relay.
+#
+# The report is in the job summary and the results artifact. Other
+# implementations' relays come and go, so only moqqy against itself fails
+# the job.
+name: Interop
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+  pull_request:
+    paths:
+      - "src/**"
+      - "moqqy-relay/**"
+      - "moqqy-test-client/**"
+      - "interop/**"
+      - ".github/workflows/interop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The runner revision these results are measured with.
+  RUNNER_REF: 40533e14c6ef215e50e8b2196b0584d0233da802
+
+jobs:
+  interop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build moqqy's images
+        run: |
+          docker build -f interop/Dockerfile --target client -t moqqy-test-client:latest .
+          docker build -f interop/Dockerfile --target relay -t moqqy-relay:latest .
+          printf 'FROM moqqy-test-client:latest\nENV MOQQY_BACKEND=quiche\n' \
+            | docker build -t moqqy-test-client-quiche:latest -
+
+      - name: Fetch the interop runner
+        run: |
+          git init -q runner
+          git -C runner fetch -q --depth 1 https://github.com/englishm/moq-interop-runner "$RUNNER_REF"
+          git -C runner checkout -q FETCH_HEAD
+
+      - name: Register moqqy with the runner
+        working-directory: runner
+        run: |
+          jq '.implementations.moqqy = {
+                "name": "moqqy (quinn)",
+                "organization": "moqqy",
+                "repository": "https://github.com/dineshadhi/moqqy",
+                "draft_versions": ["draft-18"],
+                "roles": {
+                  "client": {"docker": {"image": "moqqy-test-client:latest"}},
+                  "relay": {"docker": {
+                    "image": "moqqy-relay:latest",
+                    "endpoints": [
+                      {"transport": "quic", "url": "moqt://relay:4443"},
+                      {"transport": "webtransport", "url": "https://relay:4443/moq"}
+                    ]}}
+                }
+              }
+              | .implementations["moqqy-quiche"] = {
+                "name": "moqqy (quiche)",
+                "organization": "moqqy",
+                "repository": "https://github.com/dineshadhi/moqqy",
+                "draft_versions": ["draft-18"],
+                "roles": {"client": {"docker": {"image": "moqqy-test-client-quiche:latest"}}}
+              }' implementations.json > implementations.json.new
+          mv implementations.json.new implementations.json
+          ./generate-certs.sh ./certs
+
+      - name: Pull the other implementations' images
+        working-directory: runner
+        run: |
+          jq -r '.implementations | to_entries[]
+                 | select(.value.draft_versions | index("draft-18"))
+                 | .value.roles | (.client.docker.image?, .relay.docker.image?)
+                 | select(. != null and startswith("ghcr.io/"))' implementations.json \
+            | sort -u | while read -r image; do
+                docker pull -q "$image" || echo "::warning::could not pull $image"
+              done
+
+      - name: moqqy against itself
+        working-directory: runner
+        run: |
+          ./run-interop-tests.sh --client moqqy --relay moqqy
+          ./run-interop-tests.sh --client moqqy-quiche --relay moqqy
+
+      - name: moqqy's client against other relays
+        working-directory: runner
+        env:
+          TEST_TIMEOUT: "90"
+        run: |
+          ./run-interop-tests.sh --client moqqy --only-at-target || true
+          ./run-interop-tests.sh --client moqqy-quiche --only-at-target || true
+
+      - name: Other clients against moqqy-relay
+        working-directory: runner
+        env:
+          TEST_TIMEOUT: "90"
+        run: ./run-interop-tests.sh --relay moqqy --only-at-target || true
+
+      - name: Report
+        if: always()
+        working-directory: runner
+        run: |
+          {
+            echo "## moqqy interop (draft-18)"
+            echo
+            echo "Runner revision \`${RUNNER_REF:0:12}\`."
+            echo
+            python3 ../interop/summarize.py results/*
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: interop-results
+          path: runner/results

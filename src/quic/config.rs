@@ -46,6 +46,10 @@ pub struct ClientConfig {
     pub web_pki_roots: bool,
     /// Extra trusted roots (for example a test CA or a self-signed server).
     pub extra_roots: Vec<CertificateDer<'static>>,
+    /// Accept any server certificate. Only for testing against relays with
+    /// self-signed certificates: anyone on the path can read and change the
+    /// session.
+    pub skip_verify: bool,
     pub transport: TransportConfig,
 }
 
@@ -56,6 +60,7 @@ impl ClientConfig {
             alpn,
             web_pki_roots: true,
             extra_roots: Vec::new(),
+            skip_verify: false,
             transport: TransportConfig::default(),
         }
     }
@@ -66,6 +71,7 @@ impl ClientConfig {
             alpn,
             web_pki_roots: false,
             extra_roots: roots,
+            skip_verify: false,
             transport: TransportConfig::default(),
         }
     }

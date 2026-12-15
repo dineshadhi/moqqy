@@ -104,9 +104,27 @@ class StreamReader {
     return b;
   }
 
-  cancel() {
-    this.reader.cancel().catch(() => {});
+  cancel(reason) {
+    this.reader.cancel(reason).catch(() => {});
   }
+}
+
+/** Stream reset code for a cancelled request (draft-18 §3.3.3). */
+const CANCELLED = 0x1;
+
+/**
+ * Cancels a request (draft-18 §3.3.2): resets our side of its stream and
+ * asks the peer to stop sending, both with CANCELLED. Draft-18 has no
+ * UNSUBSCRIBE or PUBLISH_NAMESPACE_DONE message; this is how a
+ * subscription or an announcement ends.
+ */
+function cancelRequest(reader, writer) {
+  const reason =
+    typeof WebTransportError === "function"
+      ? new WebTransportError({ message: "cancelled", streamErrorCode: CANCELLED })
+      : new Error("cancelled");
+  writer?.abort(reason).catch(() => {});
+  reader?.cancel(reason);
 }
 
 /** A queue that is also an async iterator, closed with end(). */
@@ -296,6 +314,7 @@ export class MoqSession {
         throw new MoqError(m.code, m.reason);
       }
       if (m.type !== "SUBSCRIBE_OK") throw new ProtocolError(`${m.type} in answer to SUBSCRIBE`);
+      sub.reader = reader;
       sub.alias = m.trackAlias;
       sub.largest = getKvp(m.params, Param.LARGEST_OBJECT) ?? null;
       this.byAlias.set(sub.alias, sub);
@@ -538,6 +557,8 @@ export class MoqSession {
     try {
       for (;;) {
         const f = await reader.next(parseMessage);
+        // A cancelled request (draft-18) throws here; UNSUBSCRIBE is what
+        // older peers send.
         if (!f || f.message.type === "UNSUBSCRIBE") break;
       }
     } catch {
@@ -582,10 +603,9 @@ export class Announcement {
     this.writer = writer;
   }
 
-  /** Withdraws the namespace (PUBLISH_NAMESPACE_DONE). */
+  /** Withdraws the namespace by cancelling its request. */
   async done() {
-    await this.writer.write(encodeMessage({ type: "PUBLISH_NAMESPACE_DONE" }));
-    await this.writer.close();
+    cancelRequest(this.reader, this.writer);
   }
 }
 
@@ -732,6 +752,7 @@ export class Subscription {
     this.alias = null;
     this.largest = null;
     this.writer = null;
+    this.reader = null;
     this.queue = new Queue();
     /** If set, objects go here instead of the iterator. */
     this.onobject = null;
@@ -764,15 +785,10 @@ export class Subscription {
     return this.queue;
   }
 
-  /** Stops the subscription (UNSUBSCRIBE). */
+  /** Stops the subscription by cancelling its request. */
   async unsubscribe() {
     if (this.ended) return;
     this.end({ status: PublishDoneCode.SUBSCRIPTION_ENDED, reason: "unsubscribed" });
-    try {
-      await this.writer.write(encodeMessage({ type: "UNSUBSCRIBE" }));
-      await this.writer.close();
-    } catch {
-      // The session is closing.
-    }
+    cancelRequest(this.reader, this.writer);
   }
 }

@@ -235,3 +235,32 @@ test("unsubscribing stops the open group streams", async () => {
   assert.equal(await withTimeout(settled((await entry).writer.closed)), "aborted");
   publisher.close();
 });
+
+test("withdrawing a namespace cancels its request stream and sends no message", async () => {
+  const { client, server } = await connected();
+  const ann = await client.publishNamespace("w/cam");
+  const written = [];
+  const write = ann.writer.write.bind(ann.writer);
+  ann.writer.write = (chunk) => (written.push(chunk), write(chunk));
+  await ann.done();
+  assert.equal(await withTimeout(settled(ann.writer.closed)), "aborted");
+  assert.deepEqual(written, [], "draft-18 has no PUBLISH_NAMESPACE_DONE");
+  // The session carries on: the namespace can be announced again.
+  await client.publishNamespace("w/cam");
+  assert.equal(client.closedReason ?? null, null);
+  assert.equal(server.closedReason ?? null, null);
+  client.close();
+});
+
+test("unsubscribing cancels the request stream and sends no message", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  publisher.publishTrack(["c"], "v");
+  const sub = await subscriber.subscribe(["c"], "v");
+  const written = [];
+  const write = sub.writer.write.bind(sub.writer);
+  sub.writer.write = (chunk) => (written.push(chunk), write(chunk));
+  await sub.unsubscribe();
+  assert.equal(await withTimeout(settled(sub.writer.closed)), "aborted");
+  assert.deepEqual(written, [], "draft-18 has no UNSUBSCRIBE");
+  publisher.close();
+});

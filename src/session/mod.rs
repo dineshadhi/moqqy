@@ -12,7 +12,8 @@
 //! * Requests on their own bidirectional streams: SUBSCRIBE, PUBLISH,
 //!   PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE and TRACK_STATUS, with their
 //!   answers (SUBSCRIBE_OK, PUBLISH_OK, REQUEST_OK, REQUEST_ERROR) and
-//!   follow-ups (PUBLISH_DONE, UNSUBSCRIBE, PUBLISH_NAMESPACE_DONE).
+//!   follow-ups (PUBLISH_DONE, NAMESPACE, NAMESPACE_DONE). A request is
+//!   cancelled by resetting its stream ([`Session::cancel_request`]).
 //!   Requests the session does not serve get REQUEST_ERROR NOT_SUPPORTED.
 //! * Objects on subgroup streams and in datagrams, both ways.
 
@@ -28,9 +29,9 @@ use crate::data::{
     SubgroupEncoder, SubgroupHeader, SubgroupId,
 };
 use crate::message::{
-    self, request_error, GoAway, Message, ParamsExt, Publish, PublishDone, PublishNamespace,
-    PublishOk, RequestError, RequestOk, Setup, Subscribe, SubscribeNamespace, SubscribeOk,
-    TrackStatus,
+    self, request_error, reset_code, GoAway, Message, Namespace, NamespaceDone, ParamsExt, Publish,
+    PublishDone, PublishNamespace, PublishOk, RequestError, RequestOk, Setup, Subscribe,
+    SubscribeNamespace, SubscribeOk, TrackStatus,
 };
 use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
 use bytes::{Buf, Bytes};
@@ -145,6 +146,18 @@ pub enum SessionEvent {
     /// The peer withdrew a namespace it had published.
     NamespaceDone {
         request_id: u64,
+    },
+    /// NAMESPACE on a namespace subscription of ours: the namespace
+    /// `suffix` (what follows the subscribed prefix) is published.
+    NamespaceAdded {
+        request_id: u64,
+        suffix: TrackNamespace,
+    },
+    /// NAMESPACE_DONE on a namespace subscription of ours: `suffix` is no
+    /// longer published.
+    NamespaceRemoved {
+        request_id: u64,
+        suffix: TrackNamespace,
     },
 
     SubscribeOk {
@@ -961,7 +974,9 @@ impl Session {
         self.out.remove(&id);
         self.transport.forget(id);
         let ev = match r.kind {
-            ReqKind::Subscribed => SessionEvent::Unsubscribed { request_id: rid },
+            ReqKind::Subscribed | ReqKind::Publish => {
+                SessionEvent::Unsubscribed { request_id: rid }
+            }
             ReqKind::NamespacePublished => SessionEvent::NamespaceDone { request_id: rid },
             _ => SessionEvent::RequestClosed { request_id: rid },
         };
@@ -1105,7 +1120,11 @@ impl Session {
                     track_properties,
                 }
             }
-            (ReqKind::Publish, Message::PublishOk(PublishOk { params })) if !answered => {
+            // Draft-18 makes PUBLISH_OK an alias of REQUEST_OK: take either.
+            (ReqKind::Publish, Message::PublishOk(PublishOk { params }))
+            | (ReqKind::Publish, Message::RequestOk(RequestOk { params, .. }))
+                if !answered =>
+            {
                 SessionEvent::PublishOk {
                     request_id: rid,
                     params,
@@ -1162,12 +1181,22 @@ impl Session {
             (ReqKind::NamespacePublished, Message::PublishNamespaceDone) => {
                 SessionEvent::NamespaceDone { request_id: rid }
             }
-            // REQUEST_UPDATE is accepted and ignored for now; NAMESPACE and
-            // NAMESPACE_DONE on a namespace subscription likewise.
-            (_, Message::RequestUpdate(_))
-            | (ReqKind::SubscribeNamespace, Message::Namespace(_) | Message::NamespaceDone(_)) => {
-                return Ok(())
+            (ReqKind::SubscribeNamespace, Message::Namespace(n)) => {
+                self.events.push_back(SessionEvent::NamespaceAdded {
+                    request_id: rid,
+                    suffix: n.suffix,
+                });
+                return Ok(());
             }
+            (ReqKind::SubscribeNamespace, Message::NamespaceDone(n)) => {
+                self.events.push_back(SessionEvent::NamespaceRemoved {
+                    request_id: rid,
+                    suffix: n.suffix,
+                });
+                return Ok(());
+            }
+            // REQUEST_UPDATE is accepted and ignored for now.
+            (_, Message::RequestUpdate(_)) => return Ok(()),
             (_, m) => return Err(format!("unexpected {} on a request stream", m.name())),
         };
         let ends = matches!(
@@ -1373,11 +1402,32 @@ impl Session {
         })
     }
 
-    /// Cancels a subscription: sends UNSUBSCRIBE and ends the stream.
+    /// Cancels a subscription (draft-18 has no UNSUBSCRIBE message: the
+    /// request stream is reset). Same as [`Session::cancel_request`].
     pub fn unsubscribe(&mut self, ep: &mut Endpoint, request_id: u64) -> Result<(), SessionError> {
-        self.reply(ep, request_id, Message::Unsubscribe, true)?;
+        self.cancel_request(ep, request_id)
+    }
+
+    /// Cancels any request, ours or the peer's (draft-18 §3.3.2): resets
+    /// both directions of its stream with CANCELLED and forgets it, with no
+    /// event. This unsubscribes, withdraws a PUBLISH_NAMESPACE, ends a
+    /// SUBSCRIBE_NAMESPACE, or revokes a namespace we accepted.
+    pub fn cancel_request(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+    ) -> Result<(), SessionError> {
+        let id = self.request_stream(request_id)?;
+        self.requests.remove(&id);
+        self.by_request.remove(&request_id);
+        self.out.remove(&id);
+        // Either direction may already be over; that is not an error.
+        let _ = self.transport.reset(ep, id, reset_code::CANCELLED);
+        let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
+        self.transport.forget(id);
         self.pending_done.retain(|p| p.request_id != request_id);
         self.forget_alias(request_id);
+        self.release_held();
         Ok(())
     }
 
@@ -1452,13 +1502,48 @@ impl Session {
         })
     }
 
-    /// Withdraws a namespace announced with [`Session::publish_namespace`].
+    /// Withdraws a namespace announced with [`Session::publish_namespace`]
+    /// by cancelling its request (draft-18 has no PUBLISH_NAMESPACE_DONE
+    /// message). Same as [`Session::cancel_request`].
     pub fn publish_namespace_done(
         &mut self,
         ep: &mut Endpoint,
         request_id: u64,
     ) -> Result<(), SessionError> {
-        self.reply(ep, request_id, Message::PublishNamespaceDone, true)
+        self.cancel_request(ep, request_id)
+    }
+
+    /// Tells a namespace subscriber (an accepted
+    /// [`SessionEvent::NamespaceSubscribeRequested`]) that `suffix`, the
+    /// part after its prefix, is published (NAMESPACE).
+    pub fn send_namespace(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        suffix: TrackNamespace,
+    ) -> Result<(), SessionError> {
+        self.reply(
+            ep,
+            request_id,
+            Message::Namespace(Namespace { suffix }),
+            false,
+        )
+    }
+
+    /// Tells a namespace subscriber that `suffix` is gone (NAMESPACE_DONE).
+    /// Send it only after a NAMESPACE for the same suffix.
+    pub fn send_namespace_done(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        suffix: TrackNamespace,
+    ) -> Result<(), SessionError> {
+        self.reply(
+            ep,
+            request_id,
+            Message::NamespaceDone(NamespaceDone { suffix }),
+            false,
+        )
     }
 
     /// Offers a track to the peer without waiting for a SUBSCRIBE. Objects

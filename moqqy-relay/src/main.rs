@@ -117,7 +117,13 @@ fn main() {
     let mut relay = Relay::new();
     let stop_at = a.seconds.map(|s| Instant::now() + Duration::from_secs(s));
     while stop_at.is_none_or(|t| Instant::now() < t) {
-        let polled = match server.poll(Duration::from_millis(100)) {
+        let wait = relay
+            .poll_timeout()
+            .map_or(Duration::from_millis(100), |t| {
+                t.saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100))
+            });
+        let polled = match server.poll(wait) {
             Ok(p) => p,
             Err(e) => fail(&format!("socket: {e}")),
         };
@@ -138,6 +144,7 @@ fn main() {
                 }
             }
         }
+        relay.handle_timeout(&mut server, Instant::now());
         while let Some(e) = relay.poll_event() {
             if !a.quiet {
                 log(&e);

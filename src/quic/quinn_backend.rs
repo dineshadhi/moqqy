@@ -119,6 +119,10 @@ impl QuinnEndpoint {
             .map_err(cfg_err)?
             .with_root_certificates(roots)
             .with_no_client_auth();
+        if config.skip_verify {
+            tls.dangerous()
+                .set_certificate_verifier(Arc::new(SkipVerify(provider())));
+        }
         tls.alpn_protocols = config.alpn.clone();
         let quic = qp::crypto::rustls::QuicClientConfig::try_from(tls).map_err(cfg_err)?;
         let mut cc = qp::ClientConfig::new(Arc::new(quic));
@@ -497,5 +501,56 @@ fn finish(s: &mut qp::SendStream<'_>) -> Result<(), Error> {
         Ok(()) => Ok(()),
         Err(qp::FinishError::Stopped(c)) => Err(Error::Stopped(c.into_inner())),
         Err(qp::FinishError::ClosedStream) => Err(Error::UnknownStream),
+    }
+}
+
+/// Accepts any certificate, but still checks the handshake signatures so the
+/// handshake itself completes as TLS 1.3 requires. For
+/// [`ClientConfig::skip_verify`].
+#[derive(Debug)]
+struct SkipVerify(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for SkipVerify {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls_pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls_pki_types::CertificateDer<'_>],
+        _server_name: &rustls_pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
