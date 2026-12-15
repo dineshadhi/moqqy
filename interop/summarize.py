@@ -3,8 +3,11 @@
 
 usage: summarize.py RESULTS_DIR [RESULTS_DIR ...]
 
-Each run in a directory's summary.json becomes one row: client, relay,
-endpoint, result and the failing test cases with the first line of why.
+It opens with one line per direction: how many runs passed every case,
+and how many test cases passed in all. The runner's own "Passed:" count is
+the first of these, so one failing case fails a whole run there. Then each
+run in a directory's summary.json becomes one row: client, relay, endpoint,
+result and the failing test cases with the first line of why.
 """
 import json
 import re
@@ -40,6 +43,50 @@ def parse(log: Path):
     return passed, total, [tuple(f) for f in failed]
 
 
+def direction(run):
+    """Which way a run goes, from moqqy's side."""
+    ours_client = run["client"].startswith("moqqy")
+    ours_relay = run["relay"].startswith("moqqy")
+    if ours_client and ours_relay:
+        return "moqqy against itself"
+    if ours_client:
+        return "moqqy's client against other relays"
+    return "Other clients against moqqy-relay"
+
+
+def headline(rows):
+    """One line per direction with run and case counts."""
+    order = [
+        "moqqy against itself",
+        "moqqy's client against other relays",
+        "Other clients against moqqy-relay",
+    ]
+    counts = {}
+    for run, _mode, passed, total, _failed in rows:
+        c = counts.setdefault(direction(run), [0, 0, 0, 0, 0])
+        if run["status"] == "skip":
+            c[2] += 1
+            continue
+        c[1] += 1
+        if run["status"] == "pass":
+            c[0] += 1
+        c[3] += passed
+        c[4] += total
+    for name in order:
+        if name not in counts:
+            continue
+        full, ran, skipped, passed, total = counts[name]
+        line = f"- **{name}:** {full} of {ran} runs passed every case"
+        if skipped:
+            line += f" ({skipped} skipped)"
+        line += f"; {passed} of {total} test cases passed."
+        print(line)
+    print()
+    print("A run is one client against one relay endpoint. It counts as passed")
+    print("only when every one of its cases passes.")
+    print()
+
+
 def main():
     rows = []
     for d in map(Path, sys.argv[1:]):
@@ -51,6 +98,7 @@ def main():
             log = d / f"{run['client']}_to_{run['relay']}_{mode}.log"
             passed, total, failed = parse(log)
             rows.append((run, mode, passed, total, failed))
+    headline(rows)
     print("| Client | Relay | Endpoint | Result | Failing tests |")
     print("|---|---|---|---|---|")
     for run, mode, passed, total, failed in rows:
