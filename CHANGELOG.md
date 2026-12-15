@@ -9,6 +9,9 @@ break the API).
 
 ### Added
 
+- `Publisher::forward` passes on an object received from a session as it
+  came: a datagram as a datagram, a marker as a marker, and with its
+  publisher priority. The relay uses it.
 - `Publisher::write_datagram_at`, and `ReceivedObject::end_of_group` for
   datagrams marked as the last of their group. A `ReceivedObject` literal
   needs the new field.
@@ -62,6 +65,9 @@ break the API).
 
 ### Fixed
 
+- The relay sent every object at priority 128, whatever its publisher gave
+  it. It now keeps each object's publisher priority, and for objects that
+  name none, the track's default priority from SUBSCRIBE_OK.
 - The relay kept only the group before the one in progress open for late
   objects, so when a peer's later groups overtook the end of an earlier one
   (each group has streams of its own), that group's last objects and its

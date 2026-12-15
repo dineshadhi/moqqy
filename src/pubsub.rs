@@ -21,7 +21,7 @@ use crate::coding::{param, Kvps, Location, TrackNamespace};
 use crate::data::{Datagram, DatagramContent, ObjectStatus, SubgroupHeader};
 use crate::message::{publish_done, request_error, ParamsExt, SubscriptionFilter};
 use crate::quic::{ConnectionHandle, Endpoint, StreamId};
-use crate::session::{Session, SessionError, SessionEvent};
+use crate::session::{ReceivedObject, Session, SessionError, SessionEvent};
 use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -113,6 +113,23 @@ struct Cached {
     datagram: bool,
     /// A datagram that ends its group.
     end_of_group: bool,
+    /// The publisher priority it came with; the track's when `None`.
+    priority: Option<u8>,
+}
+
+impl Cached {
+    fn object(id: u64, subgroup: u64, properties: Kvps, payload: Bytes) -> Cached {
+        Cached {
+            id,
+            subgroup,
+            properties,
+            payload,
+            status: None,
+            datagram: false,
+            end_of_group: false,
+            priority: None,
+        }
+    }
 }
 
 /// How far one subgroup of an open group has got.
@@ -169,8 +186,8 @@ struct Sub {
 /// progress is kept, for subscribers that join partway through it.
 ///
 /// [`Publisher::write`] makes the objects itself, in order. A relay that
-/// passes on what it receives uses [`Publisher::write_object_at`] and
-/// [`Publisher::write_status_at`] instead: objects of different subgroups
+/// passes on what it receives uses [`Publisher::forward`] (or
+/// [`Publisher::write_object_at`] and its kin) instead: objects of different subgroups
 /// may interleave, and the [`LATE_GROUPS`] groups before the one in progress
 /// stay open for objects that arrive after a later group has started.
 #[derive(Debug)]
@@ -417,6 +434,7 @@ impl Publisher {
                 status: None,
                 datagram: false,
                 end_of_group: false,
+                priority: None,
             },
         );
         Ok(at)
@@ -453,22 +471,8 @@ impl Publisher {
         properties: Kvps,
         payload: impl Into<Bytes>,
     ) -> Result<(), PublishError> {
-        self.advance(sessions, track, at, subgroup)?;
-        self.emit(
-            sessions,
-            track,
-            at.group,
-            Cached {
-                id: at.object,
-                subgroup,
-                properties,
-                payload: payload.into(),
-                status: None,
-                datagram: false,
-                end_of_group: false,
-            },
-        );
-        Ok(())
+        let c = Cached::object(at.object, subgroup, properties, payload.into());
+        self.place(sessions, track, at.group, c)
     }
 
     /// Writes an end-of-group or end-of-track marker at a location and
@@ -485,29 +489,9 @@ impl Publisher {
         subgroup: u64,
         status: ObjectStatus,
     ) -> Result<(), PublishError> {
-        if status == ObjectStatus::Normal {
-            return self.write_object_at(sessions, track, at, subgroup, Kvps::new(), Bytes::new());
-        }
-        self.advance(sessions, track, at, subgroup)?;
-        let t = self.tracks.get_mut(track).expect("checked by advance");
-        if let Some(p) = t.progress.get_mut(&(at.group, subgroup)) {
-            p.ended = true;
-        }
-        self.emit(
-            sessions,
-            track,
-            at.group,
-            Cached {
-                id: at.object,
-                subgroup,
-                properties: Kvps::new(),
-                payload: Bytes::new(),
-                status: Some(status),
-                datagram: false,
-                end_of_group: false,
-            },
-        );
-        Ok(())
+        let mut c = Cached::object(at.object, subgroup, Kvps::new(), Bytes::new());
+        c.status = Some(status).filter(|s| *s != ObjectStatus::Normal);
+        self.place(sessions, track, at.group, c)
     }
 
     /// Writes an object as a datagram, as a relay does with one it
@@ -525,32 +509,77 @@ impl Publisher {
         properties: Kvps,
         content: DatagramContent,
     ) -> Result<(), PublishError> {
-        self.advance_group(sessions, track, at.group)?;
-        let t = self
-            .tracks
-            .get_mut(track)
-            .expect("checked by advance_group");
-        if t.group == Some(at.group) {
-            t.next_object = t.next_object.max(at.object + 1);
-        }
-        let (payload, status) = match content {
-            DatagramContent::Payload(p) => (p, None),
-            DatagramContent::Status(s) => (Bytes::new(), Some(s)),
+        let mut c = match content {
+            DatagramContent::Payload(p) => Cached::object(at.object, 0, properties, p),
+            DatagramContent::Status(s) => {
+                let mut c = Cached::object(at.object, 0, properties, Bytes::new());
+                c.status = Some(s);
+                c
+            }
         };
-        self.emit(
-            sessions,
-            track,
-            at.group,
-            Cached {
-                id: at.object,
-                subgroup: 0,
-                properties,
-                payload,
-                status,
-                datagram: true,
-                end_of_group,
-            },
+        c.datagram = true;
+        c.end_of_group = end_of_group;
+        self.place(sessions, track, at.group, c)
+    }
+
+    /// Passes on an object received from a [`Session`], as a relay does:
+    /// a datagram as a datagram, a marker as a marker, and with the
+    /// publisher priority it came with (the track's when it came with
+    /// none). The rules for its location are those of
+    /// [`Publisher::write_object_at`].
+    pub fn forward(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        o: &ReceivedObject,
+    ) -> Result<(), PublishError> {
+        let subgroup = if o.datagram {
+            0
+        } else {
+            o.subgroup_id.unwrap_or(0)
+        };
+        let mut c = Cached::object(
+            o.object_id,
+            subgroup,
+            o.properties.clone(),
+            o.payload.clone(),
         );
+        c.status = o.status.filter(|s| *s != ObjectStatus::Normal);
+        c.datagram = o.datagram;
+        c.end_of_group = o.datagram && o.end_of_group;
+        c.priority = o.publisher_priority;
+        self.place(sessions, track, o.group_id, c)
+    }
+
+    /// Checks where an object of `group` may go, records it and sends it.
+    fn place(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        group: u64,
+        c: Cached,
+    ) -> Result<(), PublishError> {
+        let at = Location::new(group, c.id);
+        if c.datagram {
+            // Datagrams may come in any order within their group.
+            self.advance_group(sessions, track, group)?;
+            let t = self
+                .tracks
+                .get_mut(track)
+                .expect("checked by advance_group");
+            if t.group == Some(group) {
+                t.next_object = t.next_object.max(c.id + 1);
+            }
+        } else {
+            self.advance(sessions, track, at, c.subgroup)?;
+            if c.status.is_some() {
+                let t = self.tracks.get_mut(track).expect("checked by advance");
+                if let Some(p) = t.progress.get_mut(&(group, c.subgroup)) {
+                    p.ended = true;
+                }
+            }
+        }
+        self.emit(sessions, track, group, c);
         Ok(())
     }
 
@@ -754,6 +783,8 @@ fn clamp(l: Location, current: Option<u64>) -> (u64, u64) {
 /// subgroup if needed. A marker goes only to a stream already open, and
 /// closes it.
 fn send(s: &mut Session, ep: &mut Endpoint, sub: &mut Sub, priority: u8, group: u64, o: &Cached) {
+    // An object keeps the priority it came with.
+    let priority = o.priority.unwrap_or(priority);
     let key = (group, o.subgroup);
     if sub.skip.contains(&key) || sub.end_group.is_some_and(|e| group > e) {
         return;
