@@ -1,6 +1,7 @@
 # moqqy.com
 
-The project site and a live video and audio demo, served by a Cloudflare Worker with
+The project site, a live video and audio demo and Meet (video calls at
+`/meet`), served by a Cloudflare Worker with
 static assets. The site runs as plain JavaScript without a build step. Only the optional TypeScript example needs a compiler.
 
 | Path | What it is |
@@ -8,11 +9,14 @@ static assets. The site runs as plain JavaScript without a build step. Only the 
 | `public/` | The site: the home page, `/demo/`, the 404 page, shared styles (`styles.css` and `studio.css`) and small page scripts (`site.js`), plus the browser client |
 | `public/js/moqqy/` | The browser MoQ client (draft-18 over WebTransport) and the WebCodecs video and audio publishers and players |
 | `worker/index.js` | The Worker: security headers, `www` redirect, `/api/relay` |
+| `worker/meet.js` | Meet's side of the Worker: the `/api/meet` routes and the `MeetRoom` Durable Object, one per meeting |
+| `public/meet/` | The Meet app: home, pre-join preview, the call, chat |
 | `wrangler.jsonc` | Worker config, including the `moqqy.com` custom domains |
 | `serve.js` | Runs the same Worker locally under Node, with `public/` as the assets |
 | `test/` | Unit tests (`node --test`), including wire vectors shared with the Rust crate |
 | `e2e/browser.mjs` | Headless Chrome or Firefox publishes a fake camera and microphone through a live relay the way a visitor does, and a second tab, in either browser, must show the pictures and play the sound |
 | `e2e/chrome.mjs`, `e2e/firefox.mjs` | Drive Chrome over the DevTools protocol and Firefox over WebDriver BiDi, with no packages |
+| `e2e/meet.mjs` | Two people in one meeting in headless Chrome, through the real Durable Object under `wrangler dev`: create, join, chat, camera and microphone, leave; with a relay token, video and audio over MoQ both ways |
 | `e2e/screenshots.mjs` | Full-page screenshots of every page at desktop and phone sizes, dark and light; CI keeps them as the `site-screenshots` artifact |
 
 ## The browser client
@@ -83,7 +87,12 @@ node serve.js            # http://localhost:8787
 node --test              # unit tests
 MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node e2e/browser.mjs chrome firefox  # publisher, watcher
 node e2e/screenshots.mjs # PNGs in ./screenshots
+node e2e/meet.mjs        # Meet, two tabs (needs wrangler; add MOQQY_RELAY_PUB_SUB_TOKEN for media)
+npx wrangler dev         # the Worker with Meet's Durable Object, http://localhost:8787
 ```
+
+`serve.js` has no Durable Objects, so Meet only works under `wrangler dev`
+(or deployed).
 
 `localhost` counts as a secure origin, so camera capture and WebTransport work
 without a certificate.
@@ -173,3 +182,64 @@ TURNSTILE_SITE_KEY=1x00000000000000000000AA \
 TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA \
 MOQQY_RELAY_PUB_SUB_TOKEN=… MOQQY_RELAY_SUB_TOKEN=… node serve.js
 ```
+
+## Meet
+
+Video calls at `moqqy.com/meet`. Anyone can join a meeting with its link or
+code; only creating one needs a Turnstile check. A meeting code is nine
+lowercase letters in threes, like `kfr-tmb-wad`, without `i`, `l` or `o`.
+Links with capitals or without dashes go to the right meeting.
+
+### How it is built
+
+Signalling is a Durable Object; media is Media over QUIC through the relay.
+
+- **One `MeetRoom` Durable Object per meeting**, named by its code
+  (SQLite-backed, WebSocket Hibernation API, so a quiet call costs nothing).
+  It knows who is in the call, their name, camera, microphone and raised
+  hand, which tracks each person publishes, and the chat. It sends changes to
+  everyone over one WebSocket per person and hands each the relay URL.
+- **Namespaces and tracks**, the way MoQ conferencing drafts lay them out
+  ([MOCHA meetings](https://datatracker.ietf.org/doc/draft-jennings-moq-mocha-meetings/),
+  [hang](https://datatracker.ietf.org/doc/draft-lcurley-moq-hang/)): the
+  meeting is a namespace, each person has their own namespace inside it,
+  and their media are tracks in that:
+
+  | | |
+  | --- | --- |
+  | Meeting namespace | `moqqy/meet/<code>` |
+  | One person's namespace | `moqqy/meet/<code>/<person>` |
+  | Their tracks | `audio` (Opus), `video` (camera), `screen` (screen share) |
+
+  Each person opens one MoQ session, announces their own namespace once and
+  publishes the tracks that are on. Everyone subscribes to the others'
+  tracks. The room is the catalog: it lists each person's live tracks.
+- **Turning a camera off ends the `video` track**, so the camera light goes
+  off; turning it on publishes `video` again. Each run's group ids start at
+  the clock time in milliseconds (as MOCHA does), so a new run's groups are
+  always above an old one's in any relay cache, and the room gives the run's
+  number so subscribers know to subscribe again. A muted microphone keeps
+  its track and sends silence.
+- **Chat** lives in the room's SQLite: the last 500 lines, the last 200 sent
+  to someone joining. "Joined" and "left" are chat lines too; "left" waits
+  15 seconds so a reload is not a leave and a join. The chat is cleared a day
+  after the call empties, and a meeting nobody uses for 30 days is deleted.
+
+### What it needs
+
+- `MEET_ROOM`, the Durable Object binding, and its migration (`meet-v1`) are
+  in `wrangler.jsonc`; the deploy creates them. On the free plan Durable
+  Objects must be SQLite-backed, which these are.
+- `MOQQY_RELAY_PUB_SUB_TOKEN` (the demo's publish token) for media. Set
+  `MOQQY_MEET_RELAY_TOKEN` as well to give Meet its own token, which you can
+  then replace without touching the demo. Without either, calls have chat
+  only.
+- `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` to create meetings. The
+  check must carry the action `create-meeting`, so a token made for the
+  demo cannot create meetings. Joining needs no check.
+
+What this leaves open: anyone in any meeting gets a publish and subscribe
+relay URL, so the token can be copied out and used elsewhere until you
+replace it. Meetings have no size or time limit. Relay traffic and Durable
+Object use are billed to the account. Replacing `MOQQY_MEET_RELAY_TOKEN`
+cuts off copied tokens without touching the demo.

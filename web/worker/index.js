@@ -4,7 +4,14 @@
 //   GET  /api/relay    the relay, a watch URL and whether open publishing is on
 //   POST /api/publish  a publish URL and a stream name, after a Turnstile check
 //
+// Meet (moqqy.com/meet, video calls) is in ./meet.js; its Durable Object
+// class is exported from here so Cloudflare can find it.
+//
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
+
+import { CREATE_ACTION, meetFetch } from "./meet.js";
+
+export { MeetRoom } from "./meet.js";
 
 const DEFAULT_RELAY = "https://draft-18.cloudflare.mediaoverquic.com";
 const TURNSTILE = "https://challenges.cloudflare.com";
@@ -120,7 +127,7 @@ async function allowed(env, key, now = Date.now()) {
   return entry.count <= FALLBACK_LIMIT;
 }
 
-async function verifyTurnstile(env, token, ip) {
+async function verifyTurnstile(env, token, ip, action = "publish") {
   const form = new FormData();
   form.append("secret", String(env.TURNSTILE_SECRET_KEY).trim());
   form.append("response", token);
@@ -129,7 +136,7 @@ async function verifyTurnstile(env, token, ip) {
     const r = await fetch(SITEVERIFY, { method: "POST", body: form });
     const outcome = await r.json();
     // Cloudflare's test keys report no action, so only a different one fails.
-    return outcome.success === true && (!outcome.action || outcome.action === "publish");
+    return outcome.success === true && (!outcome.action || outcome.action === action);
   } catch {
     return false;
   }
@@ -161,6 +168,27 @@ async function publish(request, env) {
   });
 }
 
+/**
+ * The relay URL Meet hands to everyone in a call, for publishing and
+ * subscribing. MOQQY_MEET_RELAY_TOKEN, if set, keeps Meet on its own token,
+ * so it can be revoked without touching the demo.
+ */
+export function meetRelayUrl(env) {
+  const token = relayToken(env.MOQQY_MEET_RELAY_TOKEN) || relayToken(env.MOQQY_RELAY_PUB_SUB_TOKEN);
+  return token ? `${relayBase(env)}/${encodeURIComponent(token)}` : null;
+}
+
+function meetTools(env) {
+  return {
+    json,
+    page: (response) => withHeaders(response),
+    relayUrl: () => meetRelayUrl(env),
+    // Creating a meeting needs the Turnstile keys; joining one never does.
+    createCheck: () => (env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY ? String(env.TURNSTILE_SITE_KEY).trim() : null),
+    verify: (token, ip) => verifyTurnstile(env, token, ip, CREATE_ACTION),
+  };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -173,6 +201,8 @@ export default {
       return json(relayInfo(env));
     }
     if (url.pathname === "/api/publish") return publish(request, env);
+    const meet = await meetFetch(request, env, url, meetTools(env));
+    if (meet) return meet;
     if (url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
     const response = await env.ASSETS.fetch(request);
     const extra = url.pathname.startsWith("/js/") ? { "Cache-Control": "public, max-age=300" } : {};

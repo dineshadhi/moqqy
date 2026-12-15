@@ -264,3 +264,36 @@ test("unsubscribing cancels the request stream and sends no message", async () =
   assert.deepEqual(written, [], "draft-18 has no UNSUBSCRIBE");
   publisher.close();
 });
+
+test("an ended track's name can be published again, as a new run", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const first = publisher.publishTrack("meet/abc/p1", "video");
+  assert.throws(() => publisher.publishTrack("meet/abc/p1", "video"), /already published/);
+  const sub1 = await subscriber.subscribe("meet/abc/p1", "video");
+  await first.end();
+  await withTimeout(sub1.done);
+
+  // Turned on again: the same name, groups starting above the old run's.
+  const second = publisher.publishTrack("meet/abc/p1", "video");
+  second.nextGroup = 1_734_000_000_000;
+  const sub2 = await subscriber.subscribe("meet/abc/p1", "video");
+  const group = second.appendGroup();
+  group.write(utf8("again"));
+  group.close();
+  const got = await withTimeout(sub2[Symbol.asyncIterator]().next());
+  assert.equal(got.value.group, 1_734_000_000_000);
+  assert.equal(fromUtf8(got.value.payload), "again");
+  publisher.close();
+});
+
+test("ending an old run does not unpublish the new one", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const first = publisher.publishTrack(["m", "p"], "audio");
+  const ending = first.end();
+  const second = publisher.publishTrack(["m", "p"], "audio");
+  await ending;
+  const sub = await subscriber.subscribe(["m", "p"], "audio");
+  assert.equal(second.subscriberCount, 1);
+  await sub.unsubscribe?.();
+  publisher.close();
+});
