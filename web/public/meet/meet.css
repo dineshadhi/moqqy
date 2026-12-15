@@ -12,7 +12,7 @@
 }
 
 .meet svg use { pointer-events: none; }
-.meet :is(.ctl, .round, .icon-button, .code-pill, .tile-pin, .tile-hand, .toast, .person-state, .invite, .tile-label) svg {
+.meet :is(.ctl, .round, .icon-button, .code-pill, .tile-pin, .tile-full, .self-view-toggle, .tile-hand, .toast, .person-state, .invite, .tile-label, .stage-empty) svg {
   fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none;
 }
 
@@ -170,11 +170,12 @@ body.in-call .meet-main { min-height: 0; }
 
 .stage { position: relative; flex: 1; min-height: 0; display: flex; padding: 0.5rem 1rem; gap: 10px; }
 .grid {
-  --tile-w: 320px; --tile-ratio: 1.7778;
+  --tile-w: 320px; --tile-h: 180px;
   flex: 1; min-width: 0; min-height: 0;
   display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 10px;
 }
-.grid > .tile { width: var(--tile-w); aspect-ratio: var(--tile-ratio); }
+.grid > .tile { width: var(--tile-w); height: var(--tile-h); }
+.grid > .tile.screen { background: #05070b; }
 
 /* A shared screen or a pinned tile takes the stage; the rest line up beside it. */
 .stage.presenting .spot { flex: 1; min-width: 0; display: grid; }
@@ -183,7 +184,43 @@ body.in-call .meet-main { min-height: 0; }
   flex: 0 0 clamp(150px, 18vw, 240px); flex-direction: column; flex-wrap: nowrap; justify-content: flex-start; align-content: stretch;
   overflow-y: auto; scrollbar-width: thin;
 }
-.stage.presenting .grid > .tile { width: 100%; flex: none; aspect-ratio: 16 / 9; }
+.stage.presenting .grid > .tile { width: 100%; height: auto; flex: none; aspect-ratio: 16 / 9; }
+/* Keep the end of the strip clear of your own video in the corner. */
+.stage.presenting .grid { padding-bottom: calc(var(--corner-h, 0px) + 10px); }
+
+/* Nobody else here yet. */
+.stage-empty {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 0.9rem;
+  color: var(--text-2); text-align: center; pointer-events: none;
+}
+.stage-empty[hidden] { display: none; }
+.stage-empty p { margin: 0; font-size: 1.05rem; }
+.stage-empty .button { pointer-events: auto; }
+
+/* Your own camera (and shared screen), small in the bottom right corner. */
+.self-view {
+  --corner-tile: clamp(150px, 17vw, 250px);
+  position: absolute; right: 1rem; bottom: 0.5rem; z-index: 5;
+  display: flex; flex-direction: column; gap: 8px; width: var(--corner-tile);
+}
+.self-view > .tile {
+  width: 100%; aspect-ratio: 16 / 9; border-radius: 12px;
+  box-shadow: 0 14px 36px -12px rgb(0 0 0 / 0.85); border-color: rgb(255 255 255 / 0.14);
+}
+.self-view > .tile .avatar { --size: clamp(32px, 30%, 56px); }
+.self-view > .tile .tile-label { left: 6px; bottom: 6px; font-size: 0.75rem; }
+.self-view-toggle {
+  position: absolute; top: 6px; right: 6px; z-index: 6; display: grid; place-items: center;
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; cursor: pointer;
+  color: #fff; background: rgb(8 10 16 / 0.6); backdrop-filter: blur(6px);
+  opacity: 0; transition: opacity 0.15s ease;
+}
+.self-view-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.self-view:hover .self-view-toggle, .self-view-toggle:focus-visible, .self-view.tucked .self-view-toggle { opacity: 1; }
+/* Tucked away: just your name, so it covers nothing. */
+.self-view.tucked { width: auto; }
+.self-view.tucked > .tile { display: none; }
+.self-view.tucked .self-view-toggle { position: static; width: 40px; height: 40px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line-strong); }
 
 /* ------------------------------------------------------------------ */
 /* Tiles                                                               */
@@ -225,6 +262,19 @@ body.in-call .meet-main { min-height: 0; }
 .tile-hand svg { width: 19px; height: 19px; }
 .tile.hand .tile-hand { display: grid; }
 .tile.hand { box-shadow: 0 0 0 2px var(--amber); }
+.tile-actions { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; gap: 6px; }
+.tile-actions .tile-pin, .tile-actions .tile-full { position: static; }
+.tile-full {
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 10px; cursor: pointer;
+  color: #fff; background: rgb(8 10 16 / 0.55); backdrop-filter: blur(6px); opacity: 0; transition: opacity 0.15s ease;
+}
+.tile-full svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tile:hover .tile-full, .tile-full:focus-visible, .tile-full.on { opacity: 1; }
+/* One person needs no maximise: they already fill the view. */
+.stage:not(.presenting) .grid[data-count="1"] .tile-pin { display: none; }
+.tile:fullscreen, .tile:-webkit-full-screen { border-radius: 0; border: 0; width: 100%; height: 100%; }
+.tile:fullscreen :is(video, canvas) { object-fit: contain; }
+.tile:-webkit-full-screen :is(video, canvas) { object-fit: contain; }
 .tile-pin {
   position: absolute; right: 8px; top: 8px; z-index: 2; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; cursor: pointer;
   color: #fff; background: rgb(6 9 15 / 0.55); border: 0; opacity: 0; transition: opacity 0.15s ease, background 0.15s ease;
@@ -416,6 +466,7 @@ button.toast { cursor: pointer; }
   .stage.presenting { flex-direction: column; }
   .stage.presenting .grid { flex: 0 0 auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; }
   .stage.presenting .grid > .tile { width: 132px; }
+  .stage.presenting .grid { padding-bottom: 0; padding-right: calc(var(--corner-w, 0px) + 8px); }
 }
 
 @media (max-width: 640px) {
@@ -430,6 +481,10 @@ button.toast { cursor: pointer; }
   .ctl .badge, .ctl .count { top: 3px; right: 3px; }
   #ctl-settings { display: none; }
   .tile { border-radius: 12px; }
+  .self-view { --corner-tile: 92px; right: 0.5rem; bottom: 0.4rem; gap: 6px; }
+  .self-view > .tile { aspect-ratio: 3 / 4; border-radius: 10px; }
+  .self-view > .tile.screen { aspect-ratio: 16 / 9; }
+  .self-view > .tile .tile-label { display: none; }
   .toasts { bottom: calc(80px + env(safe-area-inset-bottom)); }
   .ready-card { left: 0.75rem; right: 0.75rem; width: auto; bottom: calc(80px + env(safe-area-inset-bottom)); }
   .join-box { min-width: 100%; }
@@ -439,4 +494,10 @@ button.toast { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .meet *, .meet *::before, .meet *::after { animation: none !important; transition: none !important; }
   .meet-main > section { opacity: 1; transform: none; }
+}
+
+/* Touch screens have no hover, so the tile buttons always show there. */
+@media (hover: none) {
+  .tile-pin, .tile-full { opacity: 0.85; }
+  .self-view-toggle { opacity: 0.85; }
 }

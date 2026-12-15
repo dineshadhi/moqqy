@@ -15,6 +15,10 @@ break the API).
   and chat. Each meeting is a Durable Object for signalling; media goes over
   MoQ as each person's `audio`, `video` and `screen` tracks under
   `moqqy/meet/<code>/<person>`.
+- Meet's call view shows your own video small in the bottom right corner
+  and only the other people in the main view, as large as the window
+  allows for their number. Each person's video can be maximised in the
+  call or taken full screen where the browser allows it.
 - The browser client's publishers and players take a track name, and the
   publishers a first group id; an ended track's name can be published again.
 
