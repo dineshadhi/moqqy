@@ -4,7 +4,7 @@
 mod common;
 
 use common::{backend_pairs, pki};
-use moqqy::coding::{Kvps, Location, TrackNamespace};
+use moqqy::coding::{param, Kvps, Location, TrackNamespace};
 use moqqy::data::{ObjectStatus, SubgroupHeader};
 use moqqy::io::{Client, ClientOptions, Server, ServerOptions};
 use moqqy::message::{request_error, SubscriptionFilter};
@@ -33,6 +33,7 @@ fn run_relay(mut server: Server, stop: mpsc::Receiver<()>, log: mpsc::Sender<Rel
                 }
             }
         }
+        relay.handle_timeout(&mut server, Instant::now());
         while let Some(e) = relay.poll_event() {
             log.send(e).unwrap();
         }
@@ -516,5 +517,183 @@ fn relay_forwards_late_objects_subgroups_and_end_of_group() {
         c.close(0, "bye").unwrap();
         p.close(0, "bye").unwrap();
         relay.stop();
+    }
+}
+
+/// Starts a relay on `sb`; returns its port, the CA and a stop handle.
+fn start_relay(sb: Backend) -> (u16, CertificateDer<'static>, impl FnOnce()) {
+    let pki = pki();
+    let ca = pki.ca.clone();
+    let mut options = ServerOptions::new(pki.chain, pki.key);
+    options.backend = Some(sb);
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), options).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let (log_tx, _log) = mpsc::channel();
+    let relay = std::thread::spawn(move || run_relay(server, stop_rx, log_tx));
+    let stop = move || {
+        stop_tx.send(()).unwrap();
+        relay.join().unwrap();
+        drop(_log);
+    };
+    (port, ca, stop)
+}
+
+/// Polls every client in turn until `want` picks an event from client
+/// `which`; a client that is sent a SUBSCRIBE accepts it.
+fn wait_for<T>(
+    clients: &mut [&mut Client],
+    which: usize,
+    mut want: impl FnMut(&SessionEvent) -> Option<T>,
+) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "timed out");
+        for (i, c) in clients.iter_mut().enumerate() {
+            let Some(e) = c.poll(Duration::from_millis(2)).unwrap() else {
+                continue;
+            };
+            if let SessionEvent::SubscribeRequested { request_id, .. } = &e {
+                let (s, ep) = c.session();
+                s.accept_subscribe(ep, *request_id, *request_id + 100, None, Kvps::new())
+                    .unwrap();
+            }
+            if i == which {
+                if let Some(t) = want(&e) {
+                    return t;
+                }
+            }
+        }
+    }
+}
+
+fn announce(clients: &mut [&mut Client], which: usize, ns: &str) -> u64 {
+    let (s, ep) = clients[which].session();
+    let rid = s
+        .publish_namespace(ep, TrackNamespace::from_path(ns), Kvps::new())
+        .unwrap();
+    wait_for(clients, which, |e| match e {
+        SessionEvent::RequestOk { request_id, .. } if *request_id == rid => Some(()),
+        _ => None,
+    });
+    rid
+}
+
+#[test]
+fn relay_tells_namespace_subscribers_what_is_published() {
+    for (cb, sb) in backend_pairs() {
+        for wt in [false, true] {
+            eprintln!("pair {cb:?}->{sb:?} webtransport {wt}");
+            let (port, ca, stop) = start_relay(sb);
+            let mut p1 = connect(cb, port, &ca, wt);
+            let mut p2 = connect(cb, port, &ca, wt);
+            let mut sub = connect(cb, port, &ca, wt);
+            let mut all = [&mut p1, &mut p2, &mut sub];
+            // Announced before the namespace subscription: listed at once.
+            let early = announce(&mut all, 0, "meet/early");
+            let (s, ep) = all[2].session();
+            let rid = s
+                .subscribe_namespace(ep, TrackNamespace::from_path("meet"), Kvps::new())
+                .unwrap();
+            let suffix = |n: &str| TrackNamespace::from_path(n);
+            wait_for(&mut all, 2, |e| match e {
+                SessionEvent::RequestOk { request_id, .. } if *request_id == rid => Some(()),
+                _ => None,
+            });
+            wait_for(&mut all, 2, |e| match e {
+                SessionEvent::NamespaceAdded {
+                    request_id,
+                    suffix: s,
+                } if *request_id == rid && *s == suffix("early") => Some(()),
+                _ => None,
+            });
+            // Announced by two publishers: gone only when both withdraw.
+            let a = announce(&mut all, 0, "meet/shared");
+            wait_for(&mut all, 2, |e| match e {
+                SessionEvent::NamespaceAdded { suffix: s, .. } if *s == suffix("shared") => {
+                    Some(())
+                }
+                _ => None,
+            });
+            let b = announce(&mut all, 1, "meet/shared");
+            {
+                let (s, ep) = all[0].session();
+                s.cancel_request(ep, a).unwrap();
+                s.cancel_request(ep, early).unwrap();
+            }
+            // The next change is "early" going; "shared" stays.
+            let gone = wait_for(&mut all, 2, |e| match e {
+                SessionEvent::NamespaceRemoved { suffix: s, .. } => Some(s.clone()),
+                SessionEvent::NamespaceAdded { .. } => panic!("unexpected {e:?}"),
+                _ => None,
+            });
+            assert_eq!(gone, suffix("early"));
+            {
+                let (s, ep) = all[1].session();
+                s.publish_namespace_done(ep, b).unwrap();
+            }
+            wait_for(&mut all, 2, |e| match e {
+                SessionEvent::NamespaceRemoved { suffix: s, .. } if *s == suffix("shared") => {
+                    Some(())
+                }
+                _ => None,
+            });
+            // A second, overlapping prefix on the same session is refused.
+            let (s, ep) = all[2].session();
+            let rid2 = s
+                .subscribe_namespace(ep, TrackNamespace::from_path("meet/x"), Kvps::new())
+                .unwrap();
+            let code = wait_for(&mut all, 2, |e| match e {
+                SessionEvent::RequestError {
+                    request_id, code, ..
+                } if *request_id == rid2 => Some(*code),
+                _ => None,
+            });
+            assert_eq!(code, request_error::PREFIX_OVERLAP);
+            stop();
+        }
+    }
+}
+
+#[test]
+fn relay_holds_a_subscribe_for_its_rendezvous_timeout() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let (port, ca, stop) = start_relay(sb);
+        let mut publ = connect(cb, port, &ca, false);
+        let mut sub = connect(cb, port, &ca, false);
+        let mut all = [&mut publ, &mut sub];
+        let subscribe = |all: &mut [&mut Client], ns: &str, wait_ms: Option<u64>| {
+            let mut params = Kvps::new();
+            if let Some(ms) = wait_ms {
+                params.set_int(param::RENDEZVOUS_TIMEOUT, ms);
+            }
+            let (s, ep) = all[1].session();
+            s.subscribe(ep, TrackNamespace::from_path(ns), "video", params)
+                .unwrap()
+        };
+        let answer = |all: &mut [&mut Client], rid: u64| {
+            wait_for(all, 1, |e| match e {
+                SessionEvent::SubscribeOk { request_id, .. } if *request_id == rid => Some(None),
+                SessionEvent::RequestError {
+                    request_id, code, ..
+                } if *request_id == rid => Some(Some(*code)),
+                _ => None,
+            })
+        };
+        // No wait asked: refused at once.
+        let rid = subscribe(&mut all, "nobody", None);
+        assert_eq!(answer(&mut all, rid), Some(request_error::DOES_NOT_EXIST));
+        // Nobody announces within the wait: TIMEOUT, after the wait.
+        let started = Instant::now();
+        let rid = subscribe(&mut all, "nobody", Some(300));
+        assert_eq!(answer(&mut all, rid), Some(request_error::TIMEOUT));
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        // A publisher announces during the wait: the subscription goes ahead.
+        let rid = subscribe(&mut all, "late/cam", Some(3000));
+        std::thread::sleep(Duration::from_millis(200));
+        announce(&mut all, 0, "late");
+        assert_eq!(answer(&mut all, rid), None);
+        stop();
     }
 }

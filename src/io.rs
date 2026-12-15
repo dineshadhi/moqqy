@@ -39,6 +39,9 @@ pub struct ClientOptions {
     pub backend: Option<Backend>,
     /// Trust these roots as well as the Web PKI (for a local relay).
     pub extra_roots: Vec<CertificateDer<'static>>,
+    /// Accept any server certificate (testing only; see
+    /// [`ClientConfig::skip_verify`]).
+    pub skip_verify: bool,
     /// Sent as MOQT_IMPLEMENTATION.
     pub implementation: Option<String>,
     /// Connect to this address instead of resolving the URL's host. The
@@ -120,6 +123,7 @@ impl Target {
         let alpn = if self.webtransport { H3_ALPN } else { ALPN };
         let mut config = ClientConfig::new(vec![alpn.to_vec()]);
         config.extra_roots = options.extra_roots;
+        config.skip_verify = options.skip_verify;
         config.transport.keep_alive = Some(Duration::from_secs(5));
         let backend = options.backend.unwrap_or_default();
         let mut ep = Endpoint::client(backend, local, config)?;

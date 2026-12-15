@@ -112,6 +112,7 @@ fn client_subscribes_over_udp() {
             let options = ClientOptions {
                 backend: Some(cb),
                 extra_roots: vec![pki.ca],
+                skip_verify: false,
                 implementation: None,
                 remote: None,
             };
@@ -229,6 +230,7 @@ fn server_takes_raw_quic_and_webtransport_on_one_port() {
         let client_options = || ClientOptions {
             backend: Some(cb),
             extra_roots: vec![pki.ca.clone()],
+            skip_verify: false,
             implementation: None,
             remote: None,
         };

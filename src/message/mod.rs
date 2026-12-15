@@ -35,7 +35,9 @@ pub mod msg_type {
     pub const PUBLISH_NAMESPACE: u64 = 0x06;
     pub const REQUEST_OK: u64 = 0x07;
     pub const NAMESPACE: u64 = 0x08;
+    /// Not in draft-18; still understood from older moqqy peers.
     pub const PUBLISH_NAMESPACE_DONE: u64 = 0x09;
+    /// Not in draft-18; still understood from older moqqy peers.
     pub const UNSUBSCRIBE: u64 = 0x0a;
     pub const PUBLISH_DONE: u64 = 0x0b;
     pub const TRACK_STATUS: u64 = 0x0d;
@@ -70,6 +72,18 @@ pub mod request_error {
     pub const INVALID_JOINING_REQUEST_ID: u64 = 0x32;
     pub const UNSUPPORTED_EXTENSION: u64 = 0x33;
     pub const REDIRECT: u64 = 0x34;
+}
+
+/// Stream reset and STOP_SENDING error codes (draft-18 §3.3.3). Requests
+/// are cancelled by resetting their stream with [`reset_code::CANCELLED`].
+pub mod reset_code {
+    pub const INTERNAL_ERROR: u64 = 0x0;
+    pub const CANCELLED: u64 = 0x1;
+    pub const DELIVERY_TIMEOUT: u64 = 0x2;
+    pub const SESSION_CLOSED: u64 = 0x3;
+    pub const GOING_AWAY: u64 = 0x4;
+    pub const TOO_FAR_BEHIND: u64 = 0x5;
+    pub const UNKNOWN_OBJECT_STATUS: u64 = 0x6;
 }
 
 /// PUBLISH_DONE status codes (draft-18 §13.1.3).
@@ -321,10 +335,13 @@ pub enum Message {
     RequestOk(RequestOk),
     RequestError(RequestError),
     PublishDone(PublishDone),
-    /// Ends a SUBSCRIBE from the subscriber's side.
+    /// Ends a SUBSCRIBE from the subscriber's side. Not in draft-18, which
+    /// cancels the request stream instead; moqqy 0.2 and older sent it, so
+    /// it is still understood but no longer sent.
     Unsubscribe,
     PublishNamespace(PublishNamespace),
-    /// Withdraws a PUBLISH_NAMESPACE.
+    /// Withdraws a PUBLISH_NAMESPACE. Not in draft-18 (see
+    /// [`Message::Unsubscribe`]); understood but no longer sent.
     PublishNamespaceDone,
     TrackStatus(TrackStatus),
     Publish(Publish),

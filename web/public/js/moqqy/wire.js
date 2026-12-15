@@ -450,6 +450,8 @@ export const MessageType = Object.freeze({
   PUBLISH_NAMESPACE: 0x06,
   REQUEST_OK: 0x07,
   NAMESPACE: 0x08,
+  // Not in draft-18 (requests are cancelled by resetting their stream);
+  // still parsed because moqqy 0.2 and older sent them.
   PUBLISH_NAMESPACE_DONE: 0x09,
   UNSUBSCRIBE: 0x0a,
   PUBLISH_DONE: 0x0b,

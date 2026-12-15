@@ -71,4 +71,4 @@ required-features = ["tokio"]
 # The relay program lives beside the library in its own crate, so the
 # library pulls in nothing it needs only to run a server.
 [workspace]
-members = [".", "moqqy-relay"]
+members = [".", "moqqy-relay", "moqqy-test-client"]

@@ -118,7 +118,7 @@ impl QuicheEndpoint {
             }
         }
         let mut c = base_config(ctx, &config.alpn, &config.transport)?;
-        c.verify_peer(true);
+        c.verify_peer(!config.skip_verify);
         Ok(Self::new(local, c, false))
     }
 
