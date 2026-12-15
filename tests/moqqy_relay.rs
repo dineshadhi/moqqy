@@ -525,6 +525,70 @@ fn relay_forwards_late_objects_subgroups_and_end_of_group() {
 }
 
 #[test]
+fn relay_subscribes_upstream_unfiltered_so_an_early_object_arrives() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let relay = Running::start(sb);
+
+        let mut p = connect(cb, relay.port, &relay.ca, false);
+        let (s, ep) = p.session();
+        s.publish_namespace(ep, TrackNamespace::from_path("early/cam"), Kvps::new())
+            .unwrap();
+        p.flush().unwrap();
+        relay.logged(|e| matches!(e, RelayEvent::Announced { .. }));
+
+        // A subscriber with no filter; the relay subscribes upstream.
+        let mut c = connect(cb, relay.port, &relay.ca, true);
+        let mut sc = Subscriber::new();
+        subscribe(&mut c, &mut sc, "early/cam");
+
+        // The publisher has already written (0,0) when it answers, so it
+        // reports that as the largest object, as moq-rs does. A Largest
+        // Object filter would start after it; no filter means everything.
+        let alias = 4;
+        let mut got = Vec::new();
+        let filters = std::cell::RefCell::new(Vec::new());
+        pump(
+            &mut p,
+            &mut c,
+            &mut got,
+            |p, e| {
+                if let SessionEvent::SubscribeRequested {
+                    request_id, params, ..
+                } = e
+                {
+                    filters
+                        .borrow_mut()
+                        .push(params.subscription_filter().unwrap());
+                    let (s, ep) = p.session();
+                    let g = s
+                        .open_subgroup(ep, &SubgroupHeader::new(alias, 0, 0, 0))
+                        .unwrap();
+                    s.write_object(ep, g, 0, &Kvps::new(), b"first").unwrap();
+                    s.accept_subscribe(
+                        ep,
+                        request_id,
+                        alias,
+                        Some(Location::new(0, 0)),
+                        Kvps::new(),
+                    )
+                    .unwrap();
+                    s.write_object(ep, g, 1, &Kvps::new(), b"second").unwrap();
+                    p.flush().unwrap();
+                }
+            },
+            |g| g.len() == 2,
+        );
+        assert_eq!(*filters.borrow(), [None]);
+        assert_eq!(got, ["0/0/0 first", "0/0/1 second"]);
+
+        c.close(0, "bye").unwrap();
+        p.close(0, "bye").unwrap();
+        relay.stop();
+    }
+}
+
+#[test]
 fn relay_forwards_objects_that_arrive_groups_late() {
     for (cb, sb) in backend_pairs() {
         eprintln!("pair {cb:?}->{sb:?}");

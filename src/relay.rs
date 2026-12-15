@@ -57,7 +57,7 @@ use crate::coding::param;
 use crate::coding::Location;
 use crate::coding::{property, Kvps, TrackNamespace};
 use crate::data::{FetchObject, FetchRecord};
-use crate::message::{request_error, FetchKind, GroupOrder, ParamsExt, SubscriptionFilter};
+use crate::message::{request_error, FetchKind, GroupOrder, ParamsExt};
 use crate::pubsub::{
     joining_range, JoinAt, Publisher, PublisherEvent, PushError, SessionId, SessionSet,
 };
@@ -819,8 +819,11 @@ impl Relay {
             );
             return;
         };
-        let mut params = Kvps::new();
-        params.set_subscription_filter(SubscriptionFilter::LargestObject);
+        // Unfiltered: the publisher sends what it has, including objects it
+        // wrote before answering. Each downstream filter is applied here. A
+        // Largest Object filter upstream would lose an object the publisher
+        // wrote just before its SUBSCRIBE_OK.
+        let params = Kvps::new();
         let upstream = sessions
             .session(publisher)
             .map(|(s, ep)| s.subscribe(ep, namespace.clone(), name.to_vec(), params));

@@ -110,7 +110,9 @@ jobs:
       - name: Other clients against moqqy-relay
         working-directory: runner
         env:
-          TEST_TIMEOUT: "90"
+          # The media clients run live media for about 100 s per endpoint;
+          # the runner's own default is 120 s.
+          TEST_TIMEOUT: "120"
         run: ./run-interop-tests.sh --relay moqqy --only-at-target || true
 
       - name: Report
