@@ -398,26 +398,26 @@ session.<span class="f">subscribe</span>(
           <div class="status-row"><b>moxygen</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>quic-zig</b><span class="state">18/18</span><span class="note">Raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>stitcher-moq</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>
-          <div class="status-row"><b>stitcher-moq-media</b><span class="state">6/6</span><span class="note">CMSF media, raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>stitcher-moq-media</b><span class="state">11/11</span><span class="note">CMSF media, raw QUIC and WebTransport</span></div>
           </div>
         </div>
         <div>
           <h3 class="board-title">moqqy's client against other relays</h3>
           <div class="status-board">
           <div class="status-row"><b>aiomoqt-relay</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
-          <div class="status-row"><b>moq-dev-rs</b><span class="state">9/9</span><span class="note">cdn.moq.dev, raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>moq-ng (Cloudflare)</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>moq-wasm</b><span class="state">9/9</span><span class="note">Raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>moqlivemock</b><span class="state">9/9</span><span class="note">Local container</span></div>
           <div class="status-row"><b>Oracle relay</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>quic-zig</b><span class="state">9/9</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-dev-rs</b><span class="state todo">7/9 to 9/9</span><span class="note">cdn.moq.dev: quinn passes all; the quiche build missed 2 subscribe answers in the latest run, cause not yet known</span></div>
           <div class="status-row"><b>moq-rs (Cloudflare)</b><span class="state todo">8/9</span><span class="note">Refuses a second publisher of the same namespace; the hosted relay also ends a raw QUIC session when a namespace is withdrawn</span></div>
           <div class="status-row"><b>moqx</b><span class="state todo">8/9</span><span class="note">Doesn't show new subscribers a namespace another publisher still holds</span></div>
           <div class="status-row"><b>moxygen</b><span class="state todo">8/9</span><span class="note">Doesn't show new subscribers a namespace another publisher still holds</span></div>
           <div class="status-row"><b>quiche-moq</b><span class="state todo">8/9</span><span class="note">Answers a rendezvous timeout with error 0x10, not TIMEOUT; the hosted relay was unreachable from CI</span></div>
           <div class="status-row"><b>stitcher-moq</b><span class="state todo">8/9</span><span class="note">Answers a rendezvous timeout with error 0x10, not TIMEOUT</span></div>
           <div class="status-row"><b>imquic</b><span class="state todo">6/9 to 8/9</span><span class="note">Refuses the runner's shared test namespace as already published</span></div>
-          <div class="status-row"><b>libquicr</b><span class="state todo">6/9</span><span class="note">Answers SUBSCRIBE_OK where the tests expect an error</span></div>
+          <div class="status-row"><b>libquicr</b><span class="state todo">6/9 to 7/9</span><span class="note">Answers SUBSCRIBE_OK where the tests expect an error</span></div>
           </div>
         </div>
       </div>

@@ -264,28 +264,28 @@ runs on each transport it supports.
 | moxygen | 7/7 | 7/7 |
 | quic-zig | 18/18 | 18/18 |
 | stitcher-moq | 7/7 | 7/7 |
-| stitcher-moq-media | 6/6 | 6/6 |
+| stitcher-moq-media | 11/11 | 11/11 |
 
 **`moqqy-test-client` against other relays.** Out of the runner's 9 cases.
-Each failure is the relay's own behaviour; the same case passes against
-`moqqy-relay` and against the relays with a full score.
+Apart from moq-dev-rs, each failure is the relay's own behaviour; the same
+case passes against `moqqy-relay` and against the relays with a full score.
 
 | Relay | Passed | What the relay does |
 |-------|--------|---------------------|
 | aiomoqt-relay | 9/9 | |
-| moq-dev-rs (cdn.moq.dev) | 9/9 | |
 | moq-ng (Cloudflare) | 9/9 | |
 | moq-wasm | 9/9 | |
 | moqlivemock | 9/9 | |
 | Oracle relay | 9/9 | |
 | quic-zig | 9/9 | |
-| moq-rs (Cloudflare, draft-18) | 8/9 | Refuses a second publisher of the same namespace; the hosted relay also ends a raw QUIC session when a namespace is withdrawn (7/9 there) |
+| moq-dev-rs (cdn.moq.dev) | 7/9 to 9/9 | The quinn build passes 9/9; the quiche build timed out waiting for 2 subscribe answers in the latest run, after 9/9 the run before. Not yet explained, and not yet known to be the relay's |
+| moq-rs (Cloudflare, draft-18) | 8/9 | Refuses a second publisher of the same namespace; the hosted relay also ends a raw QUIC session when a namespace is withdrawn (7/9 there with the quinn build) |
 | moqx | 8/9 | Doesn't announce a namespace that another publisher still holds to new subscribers |
 | moxygen | 8/9 | Same as moqx |
 | quiche-moq | 8/9 | Answers a rendezvous timeout with error 0x10 instead of TIMEOUT (0x2); the hosted relay wasn't reachable from CI |
 | stitcher-moq | 8/9 | Same rendezvous error code as quiche-moq |
 | imquic | 6/9 to 8/9 | Refuses the runner's shared `moq-test/interop` namespace as already published |
-| libquicr | 6/9 | Answers SUBSCRIBE_OK where the cases expect SUBSCRIBE_ERROR |
+| libquicr | 6/9 to 7/9 | Answers SUBSCRIBE_OK where the cases expect SUBSCRIBE_ERROR |
 
 ## Contributing
 
