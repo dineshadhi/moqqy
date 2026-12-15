@@ -363,10 +363,10 @@ session.<span class="f">subscribe</span>(
         <div class="status-row"><b>quinn and quiche backends</b><span class="state">Done</span><span class="note">All four client and server pairings tested</span></div>
         <div class="status-row"><b>Cloudflare relay interop</b><span class="state">Passing</span><span class="note">Live in CI on every change</span></div>
         <div class="status-row"><b>Server, publisher and subscriber</b><span class="state">Done</span><span class="note">Both transports on one port; late joiners start at the group in progress</span></div>
-        <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Done</span><span class="note">SUBSCRIBE and PUBLISH_NAMESPACE; no auth yet</span></div>
+        <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Done</span><span class="note">SUBSCRIBE, PUBLISH, namespaces, track discovery and FETCH; no auth yet</span></div>
         <div class="status-row"><b>Async drivers on tokio</b><span class="state">Done</span><span class="note">Behind the <code>tokio</code> feature</span></div>
         <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Done</span><span class="note">WebTransport and WebCodecs</span></div>
-        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state todo">Not yet</span><span class="note">Wire format done; the session answers NOT_SUPPORTED</span></div>
+        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Done</span><span class="note">Standalone and joining FETCH; a PUBLISH per track for SUBSCRIBE_TRACKS</span></div>
       </div>
     </div>
   </section>

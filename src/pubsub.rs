@@ -18,10 +18,14 @@
 //! [`One`] (a single session you drive yourself) implement.
 
 use crate::coding::{param, Kvps, Location, TrackNamespace};
-use crate::data::{Datagram, DatagramContent, ObjectStatus, SubgroupHeader};
-use crate::message::{publish_done, request_error, ParamsExt, SubscriptionFilter};
+use crate::data::{
+    Datagram, DatagramContent, FetchObject, FetchRecord, ObjectStatus, SubgroupHeader,
+};
+use crate::message::{
+    publish_done, request_error, FetchKind, GroupOrder, ParamsExt, SubscriptionFilter,
+};
 use crate::quic::{ConnectionHandle, Endpoint, StreamId};
-use crate::session::{ReceivedObject, Session, SessionError, SessionEvent};
+use crate::session::{fetch_order, ReceivedObject, Session, SessionError, SessionEvent};
 use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,6 +95,12 @@ pub enum PublisherEvent {
         code: u64,
         reason: String,
     },
+    /// A FETCH was answered from what the publisher keeps.
+    Fetched {
+        session: SessionId,
+        request_id: u64,
+        track: Vec<u8>,
+    },
     /// The namespace announcement was accepted.
     Announced { session: SessionId },
     /// The namespace announcement was refused.
@@ -156,6 +166,11 @@ struct Track {
     progress: BTreeMap<(u64, u64), Progress>,
     /// The objects of the group in progress, for late joiners.
     cache: Vec<Cached>,
+    /// The largest object written, or told of with
+    /// [`Publisher::set_largest`].
+    largest: Option<Location>,
+    /// The largest object of the groups before the group in progress.
+    before: Option<Location>,
 }
 
 #[derive(Debug)]
@@ -170,6 +185,9 @@ struct Sub {
     end_group: Option<u64>,
     /// FORWARD was 0: the subscription stands but no objects are sent.
     paused: bool,
+    /// The largest object when it began, as SUBSCRIBE_OK or PUBLISH said:
+    /// where a joining FETCH for it ends.
+    joining: Option<Location>,
     /// We sent PUBLISH and await PUBLISH_OK, which starts the objects. Holds
     /// the forward state the PUBLISH asked for.
     awaiting_ok: Option<bool>,
@@ -234,6 +252,8 @@ impl Publisher {
             next_object: 0,
             progress: BTreeMap::new(),
             cache: Vec::new(),
+            largest: None,
+            before: None,
         });
         t.priority = priority;
     }
@@ -248,6 +268,21 @@ impl Publisher {
     pub fn position(&self, track: &[u8]) -> Option<Location> {
         let t = self.tracks.get(track)?;
         Some(Location::new(t.group?, t.next_object))
+    }
+
+    /// The largest object of a track: the largest written, or told of
+    /// with [`Publisher::set_largest`].
+    pub fn largest(&self, track: &[u8]) -> Option<Location> {
+        self.tracks.get(track)?.largest
+    }
+
+    /// Tells the publisher of an object of a track it has not seen, as a
+    /// relay does with the LARGEST_OBJECT its upstream reports. Subscribers
+    /// are told the largest in SUBSCRIBE_OK, and a joining FETCH ends there.
+    pub fn set_largest(&mut self, track: &[u8], largest: Location) {
+        if let Some(t) = self.tracks.get_mut(track) {
+            t.largest = t.largest.max(Some(largest));
+        }
     }
 
     /// Announces the namespace on a session with PUBLISH_NAMESPACE, so a
@@ -291,6 +326,11 @@ impl Publisher {
             SessionEvent::PublishOk { request_id, params } => {
                 self.on_publish_ok(sessions, session, *request_id, params)
             }
+            SessionEvent::FetchRequested {
+                request_id,
+                kind,
+                params,
+            } => self.on_fetch(sessions, session, *request_id, kind, params),
             SessionEvent::RequestError { request_id, .. }
                 if self
                     .subs
@@ -339,6 +379,19 @@ impl Publisher {
             .any(|((s, _), sub)| *s == session && sub.track == track)
     }
 
+    /// The track of a subscription a session holds, and where a joining
+    /// FETCH for it ends: the largest object when it began. The location is
+    /// `None` when there was none, or the subscription forwards nothing
+    /// (FORWARD 0), so a joining FETCH gets INVALID_RANGE.
+    pub fn joining(
+        &self,
+        session: SessionId,
+        request_id: u64,
+    ) -> Option<(&[u8], Option<Location>)> {
+        let sub = self.subs.get(&(session, request_id))?;
+        Some((&sub.track, sub.joining.filter(|_| !sub.paused)))
+    }
+
     /// Offers a track to a session with PUBLISH, as a relay does for a
     /// SUBSCRIBE_TRACKS. Objects start once the peer answers PUBLISH_OK
     /// (pass it to [`Publisher::handle`], which then reports
@@ -358,9 +411,10 @@ impl Publisher {
             .session(session)
             .ok_or(PushError::Session(SessionError::Closed))?;
         let mut params = Kvps::new();
-        if let Some(g) = t.group.filter(|_| t.next_object > 0) {
-            params.set_largest_object(Location::new(g, t.next_object - 1));
+        if let Some(l) = t.largest {
+            params.set_largest_object(l);
         }
+        let joining = t.largest;
         if !forward {
             params.set_int(param::FORWARD, 0);
         }
@@ -377,6 +431,7 @@ impl Publisher {
                 start_object: 0,
                 end_group: None,
                 paused: true,
+                joining,
                 awaiting_ok: Some(forward),
                 open: BTreeMap::new(),
                 skip: BTreeSet::new(),
@@ -414,6 +469,137 @@ impl Publisher {
             session,
             request_id,
             track: sub.track.clone(),
+        })
+    }
+
+    /// Answers a FETCH from what the publisher keeps: the objects of the
+    /// group in progress. Earlier groups in the range are reported as of
+    /// unknown status (in ascending order; a descending response leaves
+    /// them out).
+    fn on_fetch(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        kind: &FetchKind,
+        params: &Kvps,
+    ) -> Option<PublisherEvent> {
+        // Whose fetch is it? A standalone one names the track; a joining
+        // one names a subscription of the same session.
+        let (name, range) = match kind {
+            FetchKind::Standalone {
+                namespace,
+                name,
+                start,
+                end,
+            } => {
+                if *namespace != self.namespace {
+                    return None;
+                }
+                (name.clone(), Some((*start, *end)))
+            }
+            FetchKind::RelativeJoining {
+                joining_request_id, ..
+            }
+            | FetchKind::AbsoluteJoining {
+                joining_request_id, ..
+            } => {
+                let sub = self.subs.get(&(session, *joining_request_id))?;
+                let range = (!sub.paused)
+                    .then_some(sub.joining)
+                    .flatten()
+                    .map(|l| joining_range(kind, l).expect("a joining fetch"));
+                (sub.track.clone(), range)
+            }
+        };
+        let (s, ep) = sessions.session(session)?;
+        let refuse = |s: &mut Session, ep: &mut Endpoint, code: u64, reason: &str| {
+            s.reject_request(ep, request_id, code, reason).ok();
+            PublisherEvent::Refused {
+                session,
+                request_id,
+                track: name.clone(),
+                code,
+                reason: reason.into(),
+            }
+        };
+        let Some(track) = self.tracks.get(&name) else {
+            return Some(refuse(
+                s,
+                ep,
+                request_error::DOES_NOT_EXIST,
+                "no such track",
+            ));
+        };
+        let (Some((start, end)), Some(largest)) = (range, track.largest) else {
+            return Some(refuse(
+                s,
+                ep,
+                request_error::INVALID_RANGE,
+                "nothing to fetch",
+            ));
+        };
+        // The last object asked for, and where the answer really ends.
+        let last = match end.object {
+            0 => Location::new(end.group, u64::MAX),
+            o => Location::new(end.group, o - 1),
+        };
+        if start > largest || last < start {
+            return Some(refuse(
+                s,
+                ep,
+                request_error::INVALID_RANGE,
+                "nothing in that range",
+            ));
+        }
+        let (last, end) = if last > largest {
+            (largest, Location::new(largest.group, largest.object + 1))
+        } else {
+            (last, end)
+        };
+        let order = fetch_order(params);
+        if s.open_fetch(ep, request_id, order).is_err() {
+            return Some(refuse(
+                s,
+                ep,
+                request_error::INTERNAL_ERROR,
+                "could not open a stream",
+            ));
+        }
+        s.accept_fetch(ep, request_id, false, end, Kvps::new()).ok();
+        let in_range = |l: Location| l >= start && l <= last;
+        // What came before the group in progress is no longer kept.
+        if let Some(before) = track.before.filter(|_| order == GroupOrder::Ascending) {
+            if start <= before {
+                let end = before.min(last);
+                s.write_fetch(ep, request_id, &FetchRecord::Unknown { end }, &[])
+                    .ok();
+            }
+        }
+        if let Some(g) = track.group {
+            let mut objects: Vec<&Cached> = track
+                .cache
+                .iter()
+                .filter(|o| o.status.is_none() && in_range(Location::new(g, o.id)))
+                .collect();
+            objects.sort_by_key(|o| o.id);
+            for o in objects {
+                let record = FetchRecord::Object(FetchObject {
+                    group_id: g,
+                    subgroup_id: (!o.datagram).then_some(o.subgroup),
+                    object_id: o.id,
+                    publisher_priority: o.priority.unwrap_or(track.priority),
+                    properties: o.properties.clone(),
+                    payload_len: o.payload.len() as u64,
+                });
+                s.write_fetch(ep, request_id, &record, &o.payload).ok();
+            }
+        }
+        s.finish_fetch(ep, request_id).ok();
+        Some(PublisherEvent::Fetched {
+            session,
+            request_id,
+            track: name,
         })
     }
 
@@ -472,6 +658,7 @@ impl Publisher {
             return reject(request_error::INVALID_RANGE, "range has passed");
         }
         let alias = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
+        let largest = largest.max(track.largest);
         if let Err(e) = s.accept_subscribe(ep, request_id, alias, largest, Kvps::new()) {
             return refused(
                 request_error::INTERNAL_ERROR,
@@ -485,6 +672,7 @@ impl Publisher {
             start_object,
             end_group,
             paused: params.get_int(param::FORWARD) == Some(0),
+            joining: largest,
             awaiting_ok: None,
             open: BTreeMap::new(),
             skip: BTreeSet::new(),
@@ -749,8 +937,12 @@ impl Publisher {
                 send(s, ep, sub, priority, group, &o);
             }
         }
+        let at = Some(Location::new(group, o.id));
+        t.largest = t.largest.max(at);
         if t.group == Some(group) {
             t.cache.push(o);
+        } else {
+            t.before = t.before.max(at);
         }
     }
 
@@ -815,6 +1007,7 @@ impl Publisher {
         t.group = Some(group);
         t.next_object = 0;
         t.cache.clear();
+        t.before = t.largest.filter(|l| l.group < group).max(t.before);
         t.progress.retain(|&(g, _), _| g >= oldest);
         let mut ended = Vec::new();
         for (&(session, rid), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
@@ -874,6 +1067,21 @@ impl Publisher {
             }
         }
     }
+}
+
+/// The range a joining FETCH asks for, given the Joining Location of the
+/// subscription it joins (the largest object its SUBSCRIBE_OK or PUBLISH
+/// gave), as (start, end) in the form of a standalone FETCH: the end is
+/// the last object plus one. `None` for a standalone FETCH.
+pub fn joining_range(kind: &FetchKind, joining: Location) -> Option<(Location, Location)> {
+    let start = match kind {
+        FetchKind::Standalone { .. } => return None,
+        FetchKind::RelativeJoining { joining_start, .. } => {
+            Location::new(joining.group.saturating_sub(*joining_start), 0)
+        }
+        FetchKind::AbsoluteJoining { joining_start, .. } => Location::new(*joining_start, 0),
+    };
+    Some((start, Location::new(joining.group, joining.object + 1)))
 }
 
 /// A start location, moved up to the group in progress if it is older: only

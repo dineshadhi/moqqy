@@ -5,9 +5,11 @@ mod common;
 
 use common::{backend_pairs, pki};
 use moqqy::coding::{param, Kvps, Location, TrackNamespace};
-use moqqy::data::{Datagram, DatagramContent, ObjectStatus, SubgroupHeader};
+use moqqy::data::{
+    Datagram, DatagramContent, FetchObject, FetchRecord, ObjectStatus, SubgroupHeader,
+};
 use moqqy::io::{Client, ClientOptions, Server, ServerOptions};
-use moqqy::message::{request_error, SubscriptionFilter};
+use moqqy::message::{request_error, FetchKind, GroupOrder, ParamsExt, SubscriptionFilter};
 use moqqy::pubsub::{Publisher, PublisherEvent, Subscriber, SubscriberEvent};
 use moqqy::quic::Backend;
 use moqqy::relay::{Relay, RelayEvent};
@@ -1197,5 +1199,303 @@ fn relay_answers_subscribe_tracks_with_a_publish_per_track() {
             }
             stop();
         }
+    }
+}
+
+/// Polls every client until `want` picks an event from client `which`,
+/// handing every event of client 0 (a publisher) to `serve` first.
+fn wait_serving<T>(
+    clients: &mut [&mut Client],
+    which: usize,
+    serve: &mut dyn FnMut(&mut Client, &SessionEvent),
+    mut want: impl FnMut(&SessionEvent) -> Option<T>,
+) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "timed out");
+        for (i, c) in clients.iter_mut().enumerate() {
+            let Some(e) = c.poll(Duration::from_millis(2)).unwrap() else {
+                continue;
+            };
+            if i == 0 {
+                serve(c, &e);
+            }
+            if i == which {
+                if let Some(t) = want(&e) {
+                    return t;
+                }
+            }
+        }
+    }
+}
+
+/// What a FETCH brought: its FETCH_OK end, records in order, and whether
+/// its stream ended with a FIN.
+#[derive(Debug, Default)]
+struct FetchResult {
+    end: Option<Location>,
+    records: Vec<String>,
+    complete: Option<bool>,
+}
+
+fn fetch_result(
+    clients: &mut [&mut Client],
+    which: usize,
+    serve: &mut dyn FnMut(&mut Client, &SessionEvent),
+    rid: u64,
+) -> FetchResult {
+    let mut r = FetchResult::default();
+    while r.end.is_none() || r.complete.is_none() {
+        wait_serving(clients, which, serve, |e| {
+            match e {
+                SessionEvent::FetchOk {
+                    request_id,
+                    end_location,
+                    ..
+                } if *request_id == rid => r.end = Some(*end_location),
+                SessionEvent::FetchObject(o) if o.request_id == rid => r.records.push(format!(
+                    "{}/{} {}",
+                    o.group_id,
+                    o.object_id,
+                    String::from_utf8_lossy(&o.payload)
+                )),
+                SessionEvent::FetchSkipped {
+                    request_id,
+                    end,
+                    unknown,
+                } if *request_id == rid => r.records.push(format!(
+                    "{} to {}/{}",
+                    if *unknown { "unknown" } else { "none" },
+                    end.group,
+                    end.object
+                )),
+                SessionEvent::FetchDone {
+                    request_id,
+                    complete,
+                } if *request_id == rid => r.complete = Some(*complete),
+                SessionEvent::RequestError { request_id, .. } if *request_id == rid => {
+                    panic!("fetch refused: {e:?}")
+                }
+                _ => return None,
+            }
+            Some(())
+        });
+    }
+    r
+}
+
+#[test]
+fn relay_passes_fetches_to_the_publisher_and_joins_a_quiet_track() {
+    for (cb, sb) in backend_pairs() {
+        for wt in [false, true] {
+            eprintln!("pair {cb:?}->{sb:?} wt={wt}");
+            let (port, ca, stop) = start_relay(sb);
+            let mut p = connect(cb, port, &ca, wt);
+            let mut sub = connect(cb, port, &ca, wt);
+            let ns = TrackNamespace::from_path("quiet/cast");
+
+            // The publisher pushes a catalog written once, before anyone
+            // came, and sends nothing more on the subscription: as moq-net
+            // does, a subscriber must FETCH it.
+            let mut params = Kvps::new();
+            params.set_largest_object(Location::new(0, 0));
+            let (s, ep) = p.session();
+            let pid = s
+                .publish(ep, ns.clone(), b"catalog".to_vec(), 9, params)
+                .unwrap();
+            let fetched = std::cell::RefCell::new(Vec::new());
+            let mut serve = |c: &mut Client, e: &SessionEvent| {
+                let SessionEvent::FetchRequested {
+                    request_id, kind, ..
+                } = e
+                else {
+                    return;
+                };
+                fetched.borrow_mut().push(kind.clone());
+                let (s, ep) = c.session();
+                if let FetchKind::Standalone { start, .. } = kind {
+                    if start.group > 0 {
+                        s.reject_request(ep, *request_id, request_error::INVALID_RANGE, "past it")
+                            .unwrap();
+                        return;
+                    }
+                }
+                // The object first, FETCH_OK after it.
+                s.open_fetch(ep, *request_id, GroupOrder::Ascending)
+                    .unwrap();
+                let record = FetchRecord::Object(FetchObject {
+                    group_id: 0,
+                    subgroup_id: Some(0),
+                    object_id: 0,
+                    publisher_priority: 3,
+                    properties: Kvps::new(),
+                    payload_len: 0,
+                });
+                s.write_fetch(ep, *request_id, &record, b"catalog").unwrap();
+                s.accept_fetch(ep, *request_id, false, Location::new(0, 1), Kvps::new())
+                    .unwrap();
+                s.finish_fetch(ep, *request_id).unwrap();
+            };
+            let mut clients = [&mut p, &mut sub];
+            wait_serving(&mut clients, 0, &mut serve, |e| match e {
+                SessionEvent::PublishOk { request_id, .. } if *request_id == pid => Some(()),
+                _ => None,
+            });
+
+            // The subscriber hears the largest object in SUBSCRIBE_OK.
+            let (s, ep) = clients[1].session();
+            let sid = s
+                .subscribe(ep, ns.clone(), b"catalog".to_vec(), Kvps::new())
+                .unwrap();
+            let largest = wait_serving(&mut clients, 1, &mut serve, |e| match e {
+                SessionEvent::SubscribeOk {
+                    request_id, params, ..
+                } if *request_id == sid => Some(params.largest_object().unwrap()),
+                _ => None,
+            });
+            assert_eq!(largest, Some(Location::new(0, 0)));
+
+            // A relative joining FETCH, as moq-net sends after SUBSCRIBE,
+            // reaches the publisher as the standalone range it stands for.
+            let (s, ep) = clients[1].session();
+            let joining = FetchKind::RelativeJoining {
+                joining_request_id: sid,
+                joining_start: 0,
+            };
+            let fid = s.fetch(ep, joining, Kvps::new()).unwrap();
+            let r = fetch_result(&mut clients, 1, &mut serve, fid);
+            assert_eq!(r.records, ["0/0 catalog"]);
+            assert_eq!(r.end, Some(Location::new(0, 1)));
+            assert_eq!(r.complete, Some(true));
+            assert_eq!(
+                fetched.borrow_mut().pop(),
+                Some(FetchKind::Standalone {
+                    namespace: ns.clone(),
+                    name: b"catalog".to_vec(),
+                    start: Location::new(0, 0),
+                    end: Location::new(0, 1),
+                })
+            );
+
+            // A standalone FETCH goes through as it is, and a refusal comes
+            // back to the subscriber.
+            let (s, ep) = clients[1].session();
+            let standalone = FetchKind::Standalone {
+                namespace: ns.clone(),
+                name: b"catalog".to_vec(),
+                start: Location::new(3, 0),
+                end: Location::new(4, 0),
+            };
+            let bad = s.fetch(ep, standalone, Kvps::new()).unwrap();
+            let code = wait_serving(&mut clients, 1, &mut serve, |e| match e {
+                SessionEvent::RequestError {
+                    request_id, code, ..
+                } if *request_id == bad => Some(*code),
+                _ => None,
+            });
+            assert_eq!(code, request_error::INVALID_RANGE);
+
+            // A joining FETCH for a subscription that does not exist.
+            let (s, ep) = clients[1].session();
+            let joining = FetchKind::AbsoluteJoining {
+                joining_request_id: 999,
+                joining_start: 0,
+            };
+            let nobody = s.fetch(ep, joining, Kvps::new()).unwrap();
+            let code = wait_serving(&mut clients, 1, &mut serve, |e| match e {
+                SessionEvent::RequestError {
+                    request_id, code, ..
+                } if *request_id == nobody => Some(*code),
+                _ => None,
+            });
+            assert_eq!(code, request_error::INVALID_JOINING_REQUEST_ID);
+            for c in [p, sub] {
+                c.close(0, "bye").unwrap();
+            }
+            stop();
+        }
+    }
+}
+
+#[test]
+fn publisher_answers_a_fetch_through_the_relay_from_the_group_it_keeps() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let (port, ca, stop) = start_relay(sb);
+        let mut p = Pub {
+            c: connect(cb, port, &ca, false),
+            p: Publisher::new(TrackNamespace::from_path("live/cam")),
+            events: Vec::new(),
+        };
+        p.p.add_track("video", 0);
+        let (s, ep) = p.c.session();
+        p.p.announce(s, ep).unwrap();
+        p.wait_events(1);
+        p.write(true, "a");
+        p.write(false, "b");
+        p.write(true, "c");
+
+        let mut c = connect(cb, port, &ca, true);
+        let mut sub = Subscriber::new();
+        let sid = subscribe(&mut c, &mut sub, "live/cam");
+        assert!(matches!(
+            next(&mut p, &mut c, &mut sub),
+            SubscriberEvent::Started { largest: Some(l), .. } if l == Location::new(1, 0)
+        ));
+        assert_eq!(texts(&mut p, &mut c, &mut sub, 1), ["1/0 c"]);
+
+        // One group back: group 0 is no longer kept, so the publisher says
+        // its status is unknown, then sends what it has.
+        let (s, ep) = c.session();
+        let joining = FetchKind::RelativeJoining {
+            joining_request_id: sid,
+            joining_start: 1,
+        };
+        let fid = s.fetch(ep, joining, Kvps::new()).unwrap();
+        let mut records = Vec::new();
+        let mut end = None;
+        let mut complete = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while end.is_none() || complete.is_none() {
+            assert!(Instant::now() < deadline, "fetch incomplete: {records:?}");
+            p.turn();
+            let Some(e) = c.poll(Duration::from_millis(2)).unwrap() else {
+                continue;
+            };
+            match e {
+                SessionEvent::FetchOk {
+                    request_id,
+                    end_location,
+                    ..
+                } if request_id == fid => end = Some(end_location),
+                SessionEvent::FetchObject(o) if o.request_id == fid => records.push(format!(
+                    "{}/{} {}",
+                    o.group_id,
+                    o.object_id,
+                    String::from_utf8_lossy(&o.payload)
+                )),
+                SessionEvent::FetchSkipped {
+                    request_id, end, ..
+                } if request_id == fid => {
+                    records.push(format!("unknown to {}/{}", end.group, end.object))
+                }
+                SessionEvent::FetchDone {
+                    request_id,
+                    complete: done,
+                } if request_id == fid => complete = Some(done),
+                SessionEvent::RequestError { .. } => panic!("refused: {e:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(records, ["unknown to 0/1", "1/0 c"]);
+        assert_eq!(end, Some(Location::new(1, 1)));
+        assert_eq!(complete, Some(true));
+        assert!(p
+            .events
+            .iter()
+            .any(|e| matches!(e, PublisherEvent::Fetched { .. })));
+        c.close(0, "bye").unwrap();
+        p.c.close(0, "bye").unwrap();
+        stop();
     }
 }

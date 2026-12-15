@@ -42,12 +42,26 @@
 //! subscribed to. Objects start when it answers PUBLISH_OK. A track that
 //! cannot get a stream gets PUBLISH_BLOCKED instead.
 //!
+//! FETCH is passed to the track's publisher as a standalone FETCH, and its
+//! answer and objects are passed back. A joining FETCH is turned into the
+//! standalone range it stands for, ending at the largest object the relay
+//! gave in the SUBSCRIBE_OK it joins; the relay tells subscribers the
+//! largest object its publisher reported, so a subscriber that joins a
+//! quiet track (such as a catalog written once) can fetch what came
+//! before. A joining FETCH that arrives while its SUBSCRIBE waits for the
+//! publisher waits with it.
+//!
 //! Not yet supported, and refused with NOT_SUPPORTED: TRACK_STATUS.
 
 use crate::coding::param;
+use crate::coding::Location;
 use crate::coding::{property, Kvps, TrackNamespace};
-use crate::message::{request_error, ParamsExt, SubscriptionFilter};
-use crate::pubsub::{JoinAt, Publisher, PublisherEvent, PushError, SessionId, SessionSet};
+use crate::data::{FetchObject, FetchRecord};
+use crate::message::{request_error, FetchKind, GroupOrder, ParamsExt, SubscriptionFilter};
+use crate::pubsub::{
+    joining_range, JoinAt, Publisher, PublisherEvent, PushError, SessionId, SessionSet,
+};
+use crate::session::fetch_order;
 use crate::session::SessionError;
 use crate::session::SessionEvent;
 use std::collections::{BTreeMap, VecDeque};
@@ -115,6 +129,20 @@ struct Upstream {
     /// The publisher pushed the track with PUBLISH: it stays while the
     /// publisher keeps it, even with no subscribers.
     pushed: bool,
+    /// Joining FETCHes for SUBSCRIBEs in `waiting`.
+    waiting_fetches: Vec<(SessionId, SessionEvent)>,
+}
+
+/// A FETCH passed upstream, seen from the upstream side.
+#[derive(Debug)]
+struct Fetching {
+    /// The subscriber's session and its FETCH request id.
+    down: (SessionId, u64),
+    order: GroupOrder,
+    /// FETCH_OK has been passed on.
+    answered: bool,
+    /// Every object has come; the answer is all that is left.
+    complete: bool,
 }
 
 /// Routes subscriptions from subscribers to publishers and fans objects out.
@@ -136,6 +164,10 @@ pub struct Relay {
     track_subs: BTreeMap<(SessionId, u64), (TrackNamespace, bool)>,
     /// SUBSCRIBEs waiting for a publisher to announce their namespace.
     rendezvous: Vec<Rendezvous>,
+    /// FETCHes passed upstream, by (publisher session, its request id).
+    fetches: BTreeMap<(SessionId, u64), Fetching>,
+    /// (subscriber session, FETCH request id) -> the upstream request.
+    fetch_down: BTreeMap<(SessionId, u64), (SessionId, u64)>,
     events: VecDeque<RelayEvent>,
 }
 
@@ -269,11 +301,64 @@ impl Relay {
             SessionEvent::SubscribeRequested {
                 namespace, name, ..
             } => self.on_subscribe(sessions, session, namespace, name, event),
+            SessionEvent::FetchRequested { .. } => self.on_fetch(sessions, session, event),
+            SessionEvent::FetchOk { request_id, .. }
+            | SessionEvent::FetchSkipped { request_id, .. }
+            | SessionEvent::FetchDone { request_id, .. }
+                if self.fetches.contains_key(&(session, *request_id)) =>
+            {
+                self.on_fetch_answer(sessions, session, *request_id, event)
+            }
+            SessionEvent::FetchObject(o) if self.fetches.contains_key(&(session, o.request_id)) => {
+                self.on_fetch_answer(sessions, session, o.request_id, event)
+            }
+            SessionEvent::RequestError {
+                request_id,
+                code,
+                reason,
+                ..
+            } if self.fetches.contains_key(&(session, *request_id)) => {
+                let f = self
+                    .fetches
+                    .remove(&(session, *request_id))
+                    .expect("checked");
+                self.fetch_down.remove(&f.down);
+                if let Some((s, ep)) = sessions.session(f.down.0) {
+                    s.reject_request(ep, f.down.1, *code, reason).ok();
+                }
+            }
+            SessionEvent::RequestClosed { request_id }
+                if self.fetches.contains_key(&(session, *request_id)) =>
+            {
+                // The publisher cancelled the FETCH.
+                let f = self
+                    .fetches
+                    .remove(&(session, *request_id))
+                    .expect("checked");
+                self.fetch_down.remove(&f.down);
+                if let Some((s, ep)) = sessions.session(f.down.0) {
+                    s.cancel_request(ep, f.down.1).ok();
+                }
+            }
+            SessionEvent::RequestClosed { request_id }
+                if self.fetch_down.contains_key(&(session, *request_id)) =>
+            {
+                // The subscriber cancelled the FETCH.
+                let up = self
+                    .fetch_down
+                    .remove(&(session, *request_id))
+                    .expect("checked");
+                self.fetches.remove(&up);
+                if let Some((s, ep)) = sessions.session(up.0) {
+                    s.cancel_request(ep, up.1).ok();
+                }
+            }
             SessionEvent::Unsubscribed { request_id } => {
                 return self.on_unsubscribe(sessions, session, *request_id, event)
             }
             SessionEvent::SubscribeOk {
                 request_id,
+                params,
                 track_properties,
                 ..
             } => {
@@ -283,7 +368,8 @@ impl Relay {
                     .get_int(property::DEFAULT_PUBLISHER_PRIORITY)
                     .and_then(|p| u8::try_from(p).ok())
                     .unwrap_or(128);
-                if !self.on_upstream_ok(sessions, session, *request_id, priority) {
+                let largest = params.largest_object().ok().flatten();
+                if !self.on_upstream_ok(sessions, session, *request_id, priority, largest) {
                     return false;
                 }
             }
@@ -333,6 +419,9 @@ impl Relay {
                     for (s, e) in up.waiting {
                         self.refuse(sessions, s, &e, *code, reason);
                     }
+                    for (s, e) in up.waiting_fetches {
+                        self.refuse_fetch(sessions, s, &e, reason);
+                    }
                 }
             }
             SessionEvent::PublishDone {
@@ -359,8 +448,20 @@ impl Relay {
                 request_id,
                 namespace,
                 name,
+                params,
                 ..
-            } => self.on_publish(sessions, session, *request_id, namespace, name),
+            } => {
+                self.on_publish(sessions, session, *request_id, namespace, name);
+                let ours = self
+                    .upstream
+                    .get(&(namespace.clone(), name.clone()))
+                    .is_some_and(|u| u.session == session && u.request_id == *request_id);
+                if let (true, Ok(Some(l))) = (ours, params.largest_object()) {
+                    if let Some(p) = self.downstream.get_mut(namespace) {
+                        p.set_largest(name, l);
+                    }
+                }
+            }
             SessionEvent::TrackStatusRequested { request_id, .. } => {
                 if let Some((s, ep)) = sessions.session(session) {
                     s.reject_request(
@@ -455,6 +556,7 @@ impl Relay {
                 live: true,
                 waiting: Vec::new(),
                 pushed: true,
+                waiting_fetches: Vec::new(),
             },
         );
         let p = self
@@ -733,6 +835,7 @@ impl Relay {
                         live: false,
                         waiting: vec![(session, event.clone())],
                         pushed: false,
+                        waiting_fetches: Vec::new(),
                     },
                 );
             }
@@ -807,12 +910,32 @@ impl Relay {
         });
     }
 
+    /// Refuses a joining FETCH whose SUBSCRIBE was refused.
+    fn refuse_fetch(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        event: &SessionEvent,
+        reason: &str,
+    ) {
+        if let SessionEvent::FetchRequested { request_id, .. } = event {
+            reject_on(
+                sessions,
+                session,
+                *request_id,
+                request_error::INVALID_JOINING_REQUEST_ID,
+                reason,
+            );
+        }
+    }
+
     fn on_upstream_ok(
         &mut self,
         sessions: &mut impl SessionSet,
         session: SessionId,
         request_id: u64,
         priority: u8,
+        largest: Option<Location>,
     ) -> bool {
         let Some(key) = self.by_request.get(&(session, request_id)).cloned() else {
             return false;
@@ -822,11 +945,15 @@ impl Relay {
         };
         up.live = true;
         let waiting = std::mem::take(&mut up.waiting);
+        let fetches = std::mem::take(&mut up.waiting_fetches);
         let p = self
             .downstream
             .entry(key.0.clone())
             .or_insert_with(|| Publisher::new(key.0.clone()).join_at(JoinAt::GroupStart));
         p.add_track(key.1.clone(), priority);
+        if let Some(l) = largest {
+            p.set_largest(&key.1, l);
+        }
         self.events.push_back(RelayEvent::TrackOpened {
             namespace: key.0.clone(),
             name: key.1.clone(),
@@ -835,9 +962,231 @@ impl Relay {
         for (s, e) in waiting {
             self.serve(sessions, s, &e);
         }
+        for (s, e) in fetches {
+            self.on_fetch(sessions, s, &e);
+        }
         self.offer_track(sessions, &key);
         self.drop_if_idle(sessions, &key);
         true
+    }
+
+    /// A FETCH from a subscriber: passed to the track's publisher as a
+    /// standalone FETCH.
+    fn on_fetch(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        event: &SessionEvent,
+    ) {
+        let SessionEvent::FetchRequested {
+            request_id,
+            kind,
+            params,
+        } = event
+        else {
+            return;
+        };
+        let reject = |sessions: &mut _, code: u64, reason: &str| {
+            reject_on(sessions, session, *request_id, code, reason)
+        };
+        let (key, start, end) = match kind {
+            FetchKind::Standalone {
+                namespace,
+                name,
+                start,
+                end,
+            } => ((namespace.clone(), name.clone()), *start, *end),
+            FetchKind::RelativeJoining {
+                joining_request_id, ..
+            }
+            | FetchKind::AbsoluteJoining {
+                joining_request_id, ..
+            } => {
+                let found = self.downstream.iter().find_map(|(ns, p)| {
+                    p.joining(session, *joining_request_id)
+                        .map(|(name, at)| ((ns.clone(), name.to_vec()), at))
+                });
+                match found {
+                    Some((key, Some(at))) => {
+                        let (start, end) = joining_range(kind, at).expect("a joining fetch");
+                        (key, start, end)
+                    }
+                    Some(_) => {
+                        return reject(
+                            sessions,
+                            request_error::INVALID_RANGE,
+                            "nothing published, or the subscription forwards nothing",
+                        )
+                    }
+                    None => {
+                        // Its SUBSCRIBE may be waiting for the publisher.
+                        let pending = self.upstream.values_mut().find(|u| {
+                            u.waiting.iter().any(|(s, e)| {
+                                *s == session
+                                    && matches!(e, SessionEvent::SubscribeRequested { request_id: r, .. }
+                                        if r == joining_request_id)
+                            })
+                        });
+                        if let Some(up) = pending {
+                            up.waiting_fetches.push((session, event.clone()));
+                            return;
+                        }
+                        return reject(
+                            sessions,
+                            request_error::INVALID_JOINING_REQUEST_ID,
+                            "no such subscription",
+                        );
+                    }
+                }
+            }
+        };
+        let publisher = match self.upstream.get(&key) {
+            Some(up) => Some(up.session),
+            None => self.route(&key.0),
+        };
+        let Some(publisher) = publisher else {
+            return reject(
+                sessions,
+                request_error::DOES_NOT_EXIST,
+                "no publisher for this namespace",
+            );
+        };
+        if publisher == session {
+            return reject(
+                sessions,
+                request_error::DOES_NOT_EXIST,
+                "the track is your own",
+            );
+        }
+        // The subscriber's ordering and priority go with it.
+        let mut up_params = Kvps::new();
+        for p in [param::GROUP_ORDER, param::SUBSCRIBER_PRIORITY] {
+            if let Some(v) = params.get_int(p) {
+                up_params.set_int(p, v);
+            }
+        }
+        let kind = FetchKind::Standalone {
+            namespace: key.0,
+            name: key.1,
+            start,
+            end,
+        };
+        let sent = sessions
+            .session(publisher)
+            .map(|(s, ep)| s.fetch(ep, kind, up_params));
+        match sent {
+            Some(Ok(rid)) => {
+                self.fetches.insert(
+                    (publisher, rid),
+                    Fetching {
+                        down: (session, *request_id),
+                        order: fetch_order(params),
+                        answered: false,
+                        complete: false,
+                    },
+                );
+                self.fetch_down
+                    .insert((session, *request_id), (publisher, rid));
+            }
+            _ => reject(
+                sessions,
+                request_error::INTERNAL_ERROR,
+                "could not reach the publisher",
+            ),
+        }
+    }
+
+    /// The publisher's answer to a FETCH the relay passed on, or its
+    /// objects: passed back to the subscriber.
+    fn on_fetch_answer(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        event: &SessionEvent,
+    ) {
+        let key = (session, request_id);
+        let Some(f) = self.fetches.get_mut(&key) else {
+            return;
+        };
+        let (down, rid) = f.down;
+        let Some((s, ep)) = sessions.session(down) else {
+            self.fetches.remove(&key);
+            self.fetch_down.remove(&(down, rid));
+            if let Some((s, ep)) = sessions.session(session) {
+                s.cancel_request(ep, request_id).ok();
+            }
+            return;
+        };
+        let mut over = false;
+        let mut failed = false;
+        match event {
+            SessionEvent::FetchOk {
+                end_of_track,
+                end_location,
+                track_properties,
+                ..
+            } => {
+                f.answered = true;
+                s.accept_fetch(
+                    ep,
+                    rid,
+                    *end_of_track,
+                    *end_location,
+                    track_properties.clone(),
+                )
+                .ok();
+                over = f.complete;
+            }
+            SessionEvent::FetchObject(o) => {
+                let record = FetchRecord::Object(FetchObject {
+                    group_id: o.group_id,
+                    subgroup_id: o.subgroup_id,
+                    object_id: o.object_id,
+                    publisher_priority: o.publisher_priority,
+                    properties: o.properties.clone(),
+                    payload_len: o.payload.len() as u64,
+                });
+                failed = s
+                    .open_fetch(ep, rid, f.order)
+                    .and_then(|_| s.write_fetch(ep, rid, &record, &o.payload))
+                    .is_err();
+            }
+            SessionEvent::FetchSkipped { end, unknown, .. } => {
+                let record = if *unknown {
+                    FetchRecord::Unknown { end: *end }
+                } else {
+                    FetchRecord::NotExist { end: *end }
+                };
+                failed = s
+                    .open_fetch(ep, rid, f.order)
+                    .and_then(|_| s.write_fetch(ep, rid, &record, &[]))
+                    .is_err();
+            }
+            SessionEvent::FetchDone { complete: true, .. } => {
+                f.complete = true;
+                over = f.answered;
+            }
+            SessionEvent::FetchDone {
+                complete: false, ..
+            } => failed = true,
+            _ => {}
+        }
+        if over {
+            s.finish_fetch(ep, rid).ok();
+        }
+        if failed {
+            s.cancel_request(ep, rid).ok();
+        }
+        if over || failed {
+            self.fetches.remove(&key);
+            self.fetch_down.remove(&(down, rid));
+            if failed {
+                if let Some((s, ep)) = sessions.session(session) {
+                    s.cancel_request(ep, request_id).ok();
+                }
+            }
+        }
     }
 
     /// A downstream UNSUBSCRIBE (or its request stream closing). Returns
@@ -896,12 +1245,28 @@ impl Relay {
     }
 
     fn on_closed(&mut self, sessions: &mut impl SessionSet, session: SessionId) {
+        // FETCHes it asked for, or was asked to answer.
+        let gone: Vec<(SessionId, u64)> = self
+            .fetches
+            .iter()
+            .filter(|(up, f)| up.0 == session || f.down.0 == session)
+            .map(|(up, _)| *up)
+            .collect();
+        for up in gone {
+            let f = self.fetches.remove(&up).expect("listed above");
+            self.fetch_down.remove(&f.down);
+            let (other, rid) = if up.0 == session { f.down } else { up };
+            if let Some((s, ep)) = sessions.session(other) {
+                s.cancel_request(ep, rid).ok();
+            }
+        }
         // As a subscriber.
         for p in self.downstream.values_mut() {
             p.forget_session(session);
         }
         for up in self.upstream.values_mut() {
             up.waiting.retain(|(s, _)| *s != session);
+            up.waiting_fetches.retain(|(s, _)| *s != session);
         }
         self.ns_subs.retain(|(s, _), _| *s != session);
         self.track_subs.retain(|(s, _), _| *s != session);
@@ -963,6 +1328,9 @@ impl Relay {
         for (s, e) in up.waiting {
             self.refuse(sessions, s, &e, request_error::DOES_NOT_EXIST, reason);
         }
+        for (s, e) in up.waiting_fetches {
+            self.refuse_fetch(sessions, s, &e, reason);
+        }
         if let Some(p) = self.downstream.get_mut(&key.0) {
             p.remove_track(sessions, &key.1);
             if p.is_empty() {
@@ -976,5 +1344,18 @@ impl Relay {
                 reason: reason.into(),
             });
         }
+    }
+}
+
+/// Refuses a request on a session, if it is still open.
+fn reject_on(
+    sessions: &mut impl SessionSet,
+    session: SessionId,
+    request_id: u64,
+    code: u64,
+    reason: &str,
+) {
+    if let Some((s, ep)) = sessions.session(session) {
+        s.reject_request(ep, request_id, code, reason).ok();
     }
 }

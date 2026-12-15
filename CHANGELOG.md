@@ -9,6 +9,25 @@ break the API).
 
 ### Added
 
+- FETCH, standalone and joining. `Session::fetch` sends one; its answer
+  comes as `SessionEvent::FetchOk`, `FetchObject`, `FetchSkipped` and
+  `FetchDone`. A FETCH from the peer comes as
+  `SessionEvent::FetchRequested`, answered with `Session::accept_fetch`,
+  `open_fetch`, `write_fetch` and `finish_fetch` (or `reject_request`).
+  Before, a FETCH from the peer was refused with NOT_SUPPORTED and the
+  objects of a FETCH response stream were dropped.
+- `pubsub::Publisher` answers FETCH from the group in progress, which it
+  keeps, and reports earlier groups in the range as of unknown status. It
+  tells subscribers its largest object in SUBSCRIBE_OK and PUBLISH;
+  `Publisher::largest`, `set_largest`, `joining` and `joining_range` go
+  with it, and `PublisherEvent::Fetched` reports an answered FETCH.
+- `relay::Relay` passes FETCH to the track's publisher and the answer
+  back. A joining FETCH becomes the standalone range it stands for, and
+  the relay passes on the largest object its publisher reports, so a
+  subscriber can fetch a catalog that was written once before anyone
+  subscribed. A joining FETCH that comes while its SUBSCRIBE waits for
+  the publisher waits with it.
+
 - SUBSCRIBE_TRACKS: `Session::subscribe_tracks` sends it,
   `SessionEvent::TracksSubscribeRequested` reports one from the peer, and
   `Session::publish_blocked` and `SessionEvent::PublishBlocked` carry
