@@ -125,6 +125,20 @@ jobs:
             python3 ../interop/summarize.py results/*
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Logs of the pairs that did not pass
+        if: always()
+        working-directory: runner
+        run: |
+          # The artifact holds every log; these are the ones worth reading.
+          for f in results/*/*.log; do
+            [ -f "$f" ] || continue
+            if grep -qE '^not ok|FAILED|TIMEOUT|Bail out' "$f"; then
+              echo "::group::${f#results/*/}"
+              tail -n 150 "$f"
+              echo "::endgroup::"
+            fi
+          done
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -55,6 +55,10 @@ break the API).
 
 ### Fixed
 
+- WebTransport ignores HTTP/3 frames of reserved or unknown type ahead of the
+  CONNECT request or its response, as RFC 9114 requires. moxygen and moqx
+  send them, and moqqy used to end the session (`unexpected frame`).
+
 - `Session::unsubscribe` and `Session::publish_namespace_done` (and the
   web client's `Subscription.unsubscribe` and `Announcement.done`) sent
   UNSUBSCRIBE and PUBLISH_NAMESPACE_DONE, which draft-18 removed; a strict

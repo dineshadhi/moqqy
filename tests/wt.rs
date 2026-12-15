@@ -417,3 +417,30 @@ fn server_without_webtransport_settings_is_refused() {
         assert!(!c.is_ready());
     }
 }
+
+#[test]
+fn reserved_frames_ahead_of_the_headers_are_ignored() {
+    // Browsers and some servers send a frame of a reserved type before the
+    // CONNECT request or its response (RFC 9114, section 7.2.8). Both
+    // sides must skip it, not end the session.
+    for (cb, sb) in backend_pairs() {
+        let mut w = Wt::new(cb, sb, "/moq", &["moqt-18"]);
+        w.c.send_reserved_frames(true);
+        w.run(|w| {
+            w.sev
+                .iter()
+                .any(|e| matches!(e, WtEvent::SessionRequested(_)))
+        });
+        let Wt { lo, s, .. } = &mut w;
+        let s = s.as_mut().unwrap();
+        s.send_reserved_frames(true);
+        s.accept(&mut lo.b, Some("moqt-18".into())).unwrap();
+        w.run(|w| has(&w.cev, |e| matches!(e, WtEvent::SessionReady { .. })));
+        assert!(w.c.is_ready(), "{cb:?}->{sb:?}: {:?}", w.cev);
+        assert!(
+            !has(&w.cev, |e| matches!(e, WtEvent::ConnectionClosed(_))),
+            "{cb:?}->{sb:?}: {:?}",
+            w.cev
+        );
+    }
+}
