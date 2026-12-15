@@ -9,6 +9,10 @@ break the API).
 
 ### Added
 
+- The moqqy.com home page has a Meet section, after the opening, that
+  says what Meet is, that its calls really run through the Cloudflare
+  relay, and links to moqqy.com/meet. Meet is also a row in Protocol
+  coverage.
 - Meet, video calls at moqqy.com/meet: start a meeting (Turnstile on
   create only), share the link or its nine-letter code, check your camera
   and microphone before joining, then talk, share your screen, raise a hand
