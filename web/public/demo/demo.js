@@ -511,26 +511,46 @@ $("watch-sound").onchange = async () => {
 // Full screen
 // ---------------------------------------------------------------------
 
-/** The button shows while a picture is up, and always while full screen. */
+const stage = $("stage");
+const fullButton = $("stage-full");
+
 function syncFullScreen() {
-  const full = !!document.fullscreenElement;
   const playing = !$("preview").hidden || !$("screen").hidden;
-  const button = $("stage-full");
-  button.hidden = !document.fullscreenEnabled || (!full && !playing);
+  if (!playing) stage.classList.remove("expanded");
+  const full = document.fullscreenElement === stage || stage.classList.contains("expanded");
+  fullButton.hidden = !full && !playing;
   const label = full ? "Exit full screen" : "Full screen";
-  button.setAttribute("aria-label", label);
-  button.title = label;
+  fullButton.setAttribute("aria-label", label);
+  fullButton.title = label;
 }
 
-function toggleFullScreen() {
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else if (document.fullscreenEnabled) $("stage").requestFullscreen().catch(() => {});
+async function toggleFullScreen() {
+  if (document.fullscreenElement === stage) {
+    await document.exitFullscreen();
+  } else if (stage.classList.contains("expanded")) {
+    stage.classList.remove("expanded");
+  } else {
+    // Some mobile browsers cannot fullscreen a container with a canvas.
+    if (document.fullscreenEnabled && stage.requestFullscreen) {
+      try {
+        await stage.requestFullscreen();
+        return;
+      } catch (error) {
+        console.warn("Using window-sized playback", error);
+      }
+    }
+    stage.classList.add("expanded");
+  }
+  syncFullScreen();
 }
 
-$("stage-full").onclick = toggleFullScreen;
-$("stage").ondblclick = (e) => {
-  if (e.target !== $("stage-full") && (!$("preview").hidden || !$("screen").hidden)) toggleFullScreen();
+fullButton.onclick = toggleFullScreen;
+stage.ondblclick = (event) => {
+  if (!fullButton.contains(event.target) && !fullButton.hidden) toggleFullScreen();
 };
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && stage.classList.contains("expanded")) toggleFullScreen();
+});
 document.addEventListener("fullscreenchange", syncFullScreen);
 new MutationObserver(syncFullScreen).observe($("preview"), { attributes: true, attributeFilter: ["hidden"] });
 new MutationObserver(syncFullScreen).observe($("screen"), { attributes: true, attributeFilter: ["hidden"] });
