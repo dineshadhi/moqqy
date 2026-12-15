@@ -31,8 +31,12 @@
 //! want the timeout call [`Relay::handle_timeout`]. Without the parameter
 //! such a SUBSCRIBE is refused at once with DOES_NOT_EXIST.
 //!
-//! Not yet supported, and refused with NOT_SUPPORTED: PUBLISH (a track
-//! pushed without a SUBSCRIBE) and TRACK_STATUS.
+//! A publisher can also push a track with PUBLISH. The relay accepts it,
+//! keeps it while the publisher does, whether or not anyone subscribes,
+//! and serves SUBSCRIBEs for it, including those held for a rendezvous. A
+//! second PUBLISH of a track that already has a publisher is refused.
+//!
+//! Not yet supported, and refused with NOT_SUPPORTED: TRACK_STATUS.
 
 use crate::coding::param;
 use crate::coding::{property, Kvps, TrackNamespace};
@@ -101,6 +105,9 @@ struct Upstream {
     live: bool,
     /// SUBSCRIBEs that arrived before the publisher answered.
     waiting: Vec<(SessionId, SessionEvent)>,
+    /// The publisher pushed the track with PUBLISH: it stays while the
+    /// publisher keeps it, even with no subscribers.
+    pushed: bool,
 }
 
 /// Routes subscriptions from subscribers to publishers and fans objects out.
@@ -292,8 +299,13 @@ impl Relay {
                 }
             }
             SessionEvent::Closed { .. } => self.on_closed(sessions, session),
-            SessionEvent::PublishRequested { request_id, .. }
-            | SessionEvent::TrackStatusRequested { request_id, .. } => {
+            SessionEvent::PublishRequested {
+                request_id,
+                namespace,
+                name,
+                ..
+            } => self.on_publish(sessions, session, *request_id, namespace, name),
+            SessionEvent::TrackStatusRequested { request_id, .. } => {
                 if let Some((s, ep)) = sessions.session(session) {
                     s.reject_request(
                         ep,
@@ -347,6 +359,75 @@ impl Relay {
             {
                 self.on_subscribe(sessions, r.session, &n.clone(), &name.clone(), &r.event);
             }
+        }
+    }
+
+    /// A publisher pushes a track with PUBLISH. The relay accepts it and
+    /// serves it to subscribers as it would a track it subscribed to,
+    /// including SUBSCRIBEs held for their RENDEZVOUS_TIMEOUT.
+    fn on_publish(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        namespace: &TrackNamespace,
+        name: &[u8],
+    ) {
+        let key = (namespace.clone(), name.to_vec());
+        let Some((s, ep)) = sessions.session(session) else {
+            return;
+        };
+        if self.upstream.contains_key(&key) {
+            s.reject_request(
+                ep,
+                request_id,
+                request_error::UNINTERESTED,
+                "another publisher already serves this track",
+            )
+            .ok();
+            return;
+        }
+        if s.accept_publish(ep, request_id, Kvps::new()).is_err() {
+            return;
+        }
+        self.by_request.insert((session, request_id), key.clone());
+        self.upstream.insert(
+            key.clone(),
+            Upstream {
+                session,
+                request_id,
+                live: true,
+                waiting: Vec::new(),
+                pushed: true,
+            },
+        );
+        let p = self
+            .downstream
+            .entry(namespace.clone())
+            .or_insert_with(|| Publisher::new(namespace.clone()).join_at(JoinAt::GroupStart));
+        if !p.has_track(name) {
+            p.add_track(name.to_vec(), 128);
+        }
+        self.events.push_back(RelayEvent::TrackOpened {
+            namespace: namespace.clone(),
+            name: name.to_vec(),
+            publisher: session,
+        });
+        // SUBSCRIBEs waiting for this track can now be served.
+        let (ready, held): (Vec<Rendezvous>, Vec<Rendezvous>) =
+            std::mem::take(&mut self.rendezvous)
+                .into_iter()
+                .partition(|r| match &r.event {
+                    SessionEvent::SubscribeRequested {
+                        namespace: n,
+                        name: t,
+                        ..
+                    } => *n == key.0 && *t == key.1,
+                    _ => false,
+                });
+        self.rendezvous = held;
+        for r in ready {
+            self.serve(sessions, r.session, &r.event);
         }
     }
 
@@ -508,6 +589,7 @@ impl Relay {
                         request_id: rid,
                         live: false,
                         waiting: vec![(session, event.clone())],
+                        pushed: false,
                     },
                 );
             }
@@ -701,7 +783,9 @@ impl Relay {
         let Some(up) = self.upstream.get(key) else {
             return;
         };
-        let wanted = if up.live {
+        let wanted = if up.pushed {
+            true
+        } else if up.live {
             self.downstream
                 .get(&key.0)
                 .is_some_and(|p| p.subscribers(&key.1) > 0)
