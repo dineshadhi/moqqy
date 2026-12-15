@@ -92,3 +92,33 @@ jobs:
           pactl load-module module-null-sink sink_name=silent
           pactl set-default-sink silent
       - run: node e2e/browser.mjs ${{ matrix.publisher }} ${{ matrix.watcher }}
+
+  meet:
+    # Moqqy Meet with media: two people in one meeting in headless Chrome,
+    # each publishing a fake camera and microphone as MoQ tracks under
+    # moqqy/meet/<code>/<person> through the relay, and each must decode the
+    # other's video and play their audio. Signalling runs on the real
+    # Durable Object under wrangler dev.
+    runs-on: ubuntu-latest
+    env:
+      MOQQY_RELAY_PUB_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_PUB_SUB_TOKEN }}
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Mask the relay secret
+        working-directory: .
+        run: |
+          if [ -n "$MOQQY_RELAY_PUB_SUB_TOKEN" ]; then echo "::add-mask::$MOQQY_RELAY_PUB_SUB_TOKEN"; fi
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: google-chrome --version
+      - run: node e2e/meet.mjs meet-screenshots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meet-call-screenshots
+          path: web/meet-screenshots/
+          retention-days: 14

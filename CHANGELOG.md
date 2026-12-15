@@ -9,6 +9,15 @@ break the API).
 
 ### Added
 
+- Meet, video calls at moqqy.com/meet: start a meeting (Turnstile on
+  create only), share the link or its nine-letter code, check your camera
+  and microphone before joining, then talk, share your screen, raise a hand
+  and chat. Each meeting is a Durable Object for signalling; media goes over
+  MoQ as each person's `audio`, `video` and `screen` tracks under
+  `moqqy/meet/<code>/<person>`.
+- The browser client's publishers and players take a track name, and the
+  publishers a first group id; an ended track's name can be published again.
+
 - FETCH, standalone and joining. `Session::fetch` sends one; its answer
   comes as `SessionEvent::FetchOk`, `FetchObject`, `FetchSkipped` and
   `FetchDone`. A FETCH from the peer comes as

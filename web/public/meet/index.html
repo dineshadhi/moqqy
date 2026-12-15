@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Meet · moqqy</title>
+  <meta name="description" content="Free video calls over Media over QUIC. Start a meeting, share the link, and talk and chat with anyone. No sign-up.">
+  <meta name="theme-color" content="#090d14">
+  <meta property="og:title" content="Moqqy Meet: video calls over Media over QUIC">
+  <meta property="og:description" content="Start a meeting, share the link, and talk and chat with anyone. No sign-up.">
+  <meta property="og:url" content="https://moqqy.com/meet/">
+  <link rel="canonical" href="https://moqqy.com/meet/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="modulepreload" href="/js/moqqy/index.js">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/meet/meet.css">
+  <script type="module" src="/site.js"></script>
+  <script type="module" src="/meet/meet.js"></script>
+</head>
+<body class="meet">
+<a class="skip" href="#main">Skip to content</a>
+
+<!-- Icons, used with <use href="#i-…">. -->
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M9 5.5A3 3 0 0 1 15 6v5M15 14a3 3 0 0 1-6-2V9M5.5 11a6.5 6.5 0 0 0 10.6 5M18.4 12.5c.1-.5.1-1 .1-1.5M12 17.5V21M3.5 3.5l17 17"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 6.5h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM16 10.5l5.5-3v9l-5.5-3"/></symbol>
+  <symbol id="i-cam-off" viewBox="0 0 24 24"><path d="M10 6.5h4a2 2 0 0 1 2 2v4M16 16a2 2 0 0 1-2 1.5H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2M16 10.5l5.5-3v9l-3-1.6M2.5 2.5l19 19"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><path d="M3 4.5h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1zM8 20.5h8M12 16.5v4M12 13V8M9.5 10.5 12 8l2.5 2.5"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 12.5V5.5a1.5 1.5 0 0 1 3 0V11M11 10.5V4a1.5 1.5 0 0 1 3 0v6.5M14 10.5V5.5a1.5 1.5 0 0 1 3 0V14c0 4-2.6 7-6.5 7-2.8 0-4.4-1.4-5.8-3.7l-2-3.4a1.4 1.4 0 0 1 2.4-1.4L8 15"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 4.5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4v-15a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><path d="M9 11a3.75 3.75 0 1 0 0-7.5A3.75 3.75 0 0 0 9 11zM2 20.5a7 7 0 0 1 14 0M16 3.7a3.75 3.75 0 0 1 0 7.1M22 20.5a7 7 0 0 0-4-6.3"/></symbol>
+  <symbol id="i-leave" viewBox="0 0 24 24"><path d="M2.6 14.6c5.2-4.8 13.6-4.8 18.8 0 .5.5.5 1.2 0 1.7l-1.8 1.8c-.4.4-1 .4-1.4.1l-2.4-1.7a1 1 0 0 1-.4-.9l.2-2.2a11 11 0 0 0-7.2 0l.2 2.2a1 1 0 0 1-.4.9l-2.4 1.7c-.4.3-1 .3-1.4-.1L2.6 16.3a1.2 1.2 0 0 1 0-1.7z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1M15 4.5v4M9 10v4M17 15.5v4"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20.5 4 14 20.5l-2.6-6.9z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M4 7.5h9a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM15 11l6-3v9l-6-3M8.5 10v5M6 12.5h5"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M4 4h6M4 4v6M20 4h-6M20 4v6M4 20h6M4 20v-6M20 20h-6M20 20v-6"/></symbol>
+</svg>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="moqqy home"><img src="/favicon.svg" alt="" width="28" height="28">moqqy</a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+      <svg class="open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      <svg class="close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/meet/" aria-current="page">Meet</a>
+      <a href="/demo/">Live demo</a>
+      <a href="/#design">Architecture</a>
+      <a href="/#start">Guide</a>
+      <span class="sep" aria-hidden="true"></span>
+      <a class="icon-link" href="https://github.com/dineshadhi/moqqy">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="meet-main">
+
+  <!-- Home: start a meeting or join one by its code -->
+  <section id="view-home" class="meet-home wrap" aria-labelledby="home-title">
+    <div class="home-copy">
+      <span class="chip">moqt-18 · WebTransport · WebCodecs</span>
+      <h1 id="home-title">Video calls over <span class="grad-text">Media over QUIC</span></h1>
+      <p class="lede">Start a meeting, share the link, and talk. No accounts and no app: every camera and microphone travels as MoQ tracks through a relay, straight from your browser.</p>
+      <div class="home-actions">
+        <button id="home-new" class="button primary big" type="button">
+          <svg aria-hidden="true"><use href="#i-plus"/></svg>New meeting
+        </button>
+        <form id="home-join" class="join-box" autocomplete="off">
+          <label class="visually-hidden" for="home-code">Meeting code or link</label>
+          <input id="home-code" name="code" placeholder="Enter a code, like kfr-tmb-wad" spellcheck="false" autocapitalize="off" enterkeyhint="go">
+          <button class="button" type="submit" id="home-join-go">Join</button>
+        </form>
+      </div>
+      <p id="home-status" class="meet-status" role="status"></p>
+    </div>
+    <div class="home-art" aria-hidden="true">
+      <div class="art-tile t1"><span>A</span></div>
+      <div class="art-tile t2"><span>M</span></div>
+      <div class="art-tile t3"><span>Q</span></div>
+      <div class="art-tile t4"><span>R</span></div>
+      <div class="art-bar"><i></i><i></i><i></i><i class="red"></i></div>
+    </div>
+  </section>
+
+  <!-- Before joining or creating: preview, devices and name -->
+  <section id="view-setup" class="meet-setup wrap" aria-labelledby="setup-title" hidden>
+    <div class="setup-stage">
+      <div class="preview" id="setup-preview">
+        <video id="setup-video" muted playsinline autoplay></video>
+        <div class="avatar xl" id="setup-avatar"><span></span></div>
+        <p class="preview-note" id="setup-camnote"></p>
+        <div class="preview-bar">
+          <button id="setup-mic" class="round" type="button" aria-pressed="true" aria-label="Turn off microphone"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+          <button id="setup-cam" class="round" type="button" aria-pressed="true" aria-label="Turn off camera"><svg aria-hidden="true"><use href="#i-cam"/></svg></button>
+        </div>
+        <div class="level" aria-hidden="true"><i id="setup-level"></i></div>
+      </div>
+    </div>
+    <div class="setup-side">
+      <p class="eyebrow-sm" id="setup-eyebrow">Meeting</p>
+      <h1 id="setup-title">Ready to join?</h1>
+      <p class="setup-who" id="setup-who"></p>
+      <form id="setup-form" class="fields" autocomplete="off">
+        <label class="field"><span>Your name</span>
+          <input id="setup-name" maxlength="60" autocomplete="nickname" placeholder="How others will see you" required>
+        </label>
+        <label class="field"><span>Camera</span><select id="setup-camera"></select></label>
+        <label class="field"><span>Microphone</span><select id="setup-micsel"></select></label>
+        <button id="setup-go" class="button primary big" type="submit">Join now</button>
+      </form>
+      <div id="setup-check" class="bot-check"></div>
+      <p id="setup-status" class="meet-status" role="status"></p>
+      <p id="setup-note" class="setup-note"></p>
+    </div>
+  </section>
+
+  <!-- The call -->
+  <section id="view-call" class="call" aria-label="Meeting" hidden>
+    <div class="call-main">
+      <div class="call-top">
+        <button id="call-code" class="code-pill" type="button" title="Copy the meeting link">
+          <svg aria-hidden="true"><use href="#i-link"/></svg><span></span>
+        </button>
+        <p id="call-banner" class="call-banner" role="status" hidden></p>
+        <span class="call-clock" id="call-clock"></span>
+      </div>
+      <div id="stage" class="stage">
+        <div id="spot" class="spot" hidden></div>
+        <div id="grid" class="grid"></div>
+      </div>
+      <div class="controls" role="toolbar" aria-label="Call controls">
+        <div class="controls-group">
+          <button id="ctl-mic" class="ctl" type="button" aria-pressed="true" title="Microphone (Ctrl+D)"><svg aria-hidden="true"><use href="#i-mic"/></svg><span>Mute</span></button>
+          <button id="ctl-cam" class="ctl" type="button" aria-pressed="true" title="Camera (Ctrl+E)"><svg aria-hidden="true"><use href="#i-cam"/></svg><span>Stop video</span></button>
+          <button id="ctl-screen" class="ctl" type="button" aria-pressed="false" title="Share your screen"><svg aria-hidden="true"><use href="#i-screen"/></svg><span>Share</span></button>
+          <button id="ctl-hand" class="ctl" type="button" aria-pressed="false" title="Raise your hand"><svg aria-hidden="true"><use href="#i-hand"/></svg><span>Raise</span></button>
+          <button id="ctl-settings" class="ctl" type="button" title="Camera and microphone"><svg aria-hidden="true"><use href="#i-gear"/></svg><span>Devices</span></button>
+        </div>
+        <div class="controls-group">
+          <button id="ctl-chat" class="ctl" type="button" aria-pressed="false" title="Chat"><svg aria-hidden="true"><use href="#i-chat"/></svg><span>Chat</span><b class="badge" id="chat-badge" hidden></b></button>
+          <button id="ctl-people" class="ctl" type="button" aria-pressed="false" title="People"><svg aria-hidden="true"><use href="#i-people"/></svg><span>People</span><b class="count" id="people-count">1</b></button>
+          <button id="ctl-leave" class="ctl leave" type="button" title="Leave the meeting"><svg aria-hidden="true"><use href="#i-leave"/></svg><span>Leave</span></button>
+        </div>
+      </div>
+    </div>
+
+    <aside id="panel" class="panel" aria-label="Chat and people" hidden>
+      <div class="panel-head">
+        <div class="segmented" role="tablist" aria-label="Panel">
+          <button type="button" role="tab" id="tab-chat" aria-selected="true" aria-controls="panel-chat">Chat</button>
+          <button type="button" role="tab" id="tab-people" aria-selected="false" aria-controls="panel-people" tabindex="-1">People</button>
+        </div>
+        <button id="panel-close" class="icon-button" type="button" aria-label="Close panel"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="panel-chat" class="panel-body chat" role="tabpanel" aria-labelledby="tab-chat">
+        <ol id="chat-list" class="chat-list" aria-live="polite"></ol>
+        <p class="chat-empty" id="chat-empty">Messages are seen by everyone in the call, and by people who join within a day. They are cleared a day after the call empties.</p>
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <label class="visually-hidden" for="chat-input">Message</label>
+          <textarea id="chat-input" rows="1" maxlength="2000" placeholder="Send a message" enterkeyhint="send"></textarea>
+          <button class="icon-button send" type="submit" aria-label="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+        </form>
+      </div>
+      <div id="panel-people" class="panel-body" role="tabpanel" aria-labelledby="tab-people" hidden>
+        <button id="people-copy" class="button small invite" type="button"><svg aria-hidden="true"><use href="#i-link"/></svg>Copy invite link</button>
+        <ul id="people-list" class="people-list"></ul>
+      </div>
+    </aside>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+
+    <dialog id="devices" class="devices" aria-labelledby="devices-title">
+      <form method="dialog" class="fields">
+        <h2 id="devices-title">Camera and microphone</h2>
+        <label class="field"><span>Camera</span><select id="dev-camera"></select></label>
+        <label class="field"><span>Microphone</span><select id="dev-mic"></select></label>
+        <div class="dialog-actions"><button class="button primary" value="close">Done</button></div>
+      </form>
+    </dialog>
+
+    <div id="ready" class="ready-card" role="dialog" aria-labelledby="ready-title" hidden>
+      <button id="ready-close" class="icon-button" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      <h2 id="ready-title">Your meeting is ready</h2>
+      <p>Share this link with anyone you want in the call. They join straight away, no sign-up.</p>
+      <div class="ready-link"><span id="ready-link"></span><button id="ready-copy" class="button small primary" type="button">Copy</button></div>
+    </div>
+  </section>
+
+  <!-- Left, not found or could not connect -->
+  <section id="view-end" class="meet-end wrap" aria-labelledby="end-title" hidden>
+    <h1 id="end-title">You left the meeting</h1>
+    <p id="end-text"></p>
+    <div class="end-actions">
+      <button id="end-rejoin" class="button primary" type="button">Rejoin</button>
+      <a class="button" href="/meet/">Back to Meet</a>
+    </div>
+  </section>
+</main>
+</body>
+</html>

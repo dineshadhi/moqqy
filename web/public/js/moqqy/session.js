@@ -656,6 +656,9 @@ export class TrackPublisher {
    * streams already open for it, as the spec asks.
    */
   async end(status = PublishDoneCode.TRACK_ENDED, reason = "track ended") {
+    // The name is free again at once, so the track can be published anew.
+    const key = trackKey(this.namespace, this.name);
+    if (this.session.tracks.get(key) === this) this.session.tracks.delete(key);
     await Promise.all(
       [...this.subscribers].map(async (s) => {
         this.subscribers.delete(s);

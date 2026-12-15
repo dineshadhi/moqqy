@@ -3,3 +3,5 @@ Cargo.lock.bak
 /web/screenshots/
 
 /web/public/examples/clock.js
+/web/meet-screenshots/
+.wrangler/

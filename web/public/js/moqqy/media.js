@@ -221,9 +221,17 @@ function frameSource(track, fps, onFrame, onError) {
  * namespace. Call start() after session.publishNamespace().
  */
 export class VideoPublisher {
-  constructor(session, namespace, { maxWidth = 1280, maxHeight = 720, fps = 30, bitrate = 1_500_000, keyframeInterval = 2000 } = {}) {
+  constructor(
+    session,
+    namespace,
+    { maxWidth = 1280, maxHeight = 720, fps = 30, bitrate = 1_500_000, keyframeInterval = 2000, track = VIDEO_TRACK, firstGroup = 0 } = {},
+  ) {
     this.session = session;
-    this.track = session.publishTrack(namespace, VIDEO_TRACK);
+    this.track = session.publishTrack(namespace, track);
+    // A track published again under the same name can start its groups
+    // above the old ones (a wall-clock number, say), so no relay cache
+    // mixes the two runs up.
+    this.track.nextGroup = firstGroup;
     this.options = { maxWidth, maxHeight, fps, bitrate, keyframeInterval };
     this.group = null;
     this.lastKey = 0;
@@ -357,8 +365,8 @@ export class VideoPlayer {
    * Resolves with the Subscription once the relay accepts it; its `done`
    * promise resolves when the broadcast ends.
    */
-  async play(session, namespace) {
-    this.subscription = await session.subscribe(namespace, VIDEO_TRACK, { filter: { type: "next-group" } });
+  async play(session, namespace, track = VIDEO_TRACK) {
+    this.subscription = await session.subscribe(namespace, track, { filter: { type: "next-group" } });
     this.subscription.onobject = (o) => this.onObject(o);
     return this.subscription;
   }

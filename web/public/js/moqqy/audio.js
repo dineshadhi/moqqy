@@ -190,8 +190,9 @@ async function sampleSource(track, onSamples, onError) {
  * Mute with the media track's `enabled`: the track keeps running, silent.
  */
 export class AudioPublisher {
-  constructor(session, namespace, { bitrate = 64_000 } = {}) {
-    this.track = session.publishTrack(namespace, AUDIO_TRACK);
+  constructor(session, namespace, { bitrate = 64_000, track = AUDIO_TRACK, firstGroup = 0 } = {}) {
+    this.track = session.publishTrack(namespace, track);
+    this.track.nextGroup = firstGroup;
     this.track.priority = AUDIO_PRIORITY;
     this.bitrate = bitrate;
     this.group = null;
@@ -338,9 +339,9 @@ export class AudioPlayer {
   }
 
   /** Subscribes to the broadcast's audio track. Rejects if it has none. */
-  async play(session, namespace) {
+  async play(session, namespace, track = AUDIO_TRACK) {
     this.ctx.resume().catch(() => {});
-    this.subscription = await session.subscribe(namespace, AUDIO_TRACK, { filter: { type: "next-group" }, priority: AUDIO_PRIORITY });
+    this.subscription = await session.subscribe(namespace, track, { filter: { type: "next-group" }, priority: AUDIO_PRIORITY });
     this.subscription.onobject = (o) => this.onObject(o);
     return this.subscription;
   }
