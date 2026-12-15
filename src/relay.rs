@@ -35,8 +35,7 @@
 //! pushed without a SUBSCRIBE) and TRACK_STATUS.
 
 use crate::coding::param;
-use crate::coding::{Kvps, Location, TrackNamespace};
-use crate::data::{DatagramContent, ObjectStatus};
+use crate::coding::{property, Kvps, TrackNamespace};
 use crate::message::{request_error, ParamsExt, SubscriptionFilter};
 use crate::pubsub::{JoinAt, Publisher, PublisherEvent, SessionId, SessionSet};
 use crate::session::SessionEvent;
@@ -228,8 +227,18 @@ impl Relay {
             SessionEvent::Unsubscribed { request_id } => {
                 return self.on_unsubscribe(sessions, session, *request_id, event)
             }
-            SessionEvent::SubscribeOk { request_id, .. } => {
-                if !self.on_upstream_ok(sessions, session, *request_id) {
+            SessionEvent::SubscribeOk {
+                request_id,
+                track_properties,
+                ..
+            } => {
+                // Objects that name no priority of their own get the
+                // track's, as the publisher gave it.
+                let priority = track_properties
+                    .get_int(property::DEFAULT_PUBLISHER_PRIORITY)
+                    .and_then(|p| u8::try_from(p).ok())
+                    .unwrap_or(128);
+                if !self.on_upstream_ok(sessions, session, *request_id, priority) {
                     return false;
                 }
             }
@@ -242,41 +251,9 @@ impl Relay {
                     return false;
                 };
                 if let Some(p) = self.downstream.get_mut(&key.0) {
-                    let at = Location::new(o.group_id, o.object_id);
-                    // Objects that came as datagrams go out as datagrams.
-                    let subgroup = o.subgroup_id.unwrap_or(0);
-                    // Objects from before the previous group, or that go
-                    // backwards within their subgroup, are dropped.
-                    if o.datagram {
-                        let content = match o.status {
-                            Some(s) => DatagramContent::Status(s),
-                            None => DatagramContent::Payload(o.payload.clone()),
-                        };
-                        p.write_datagram_at(
-                            sessions,
-                            &key.1,
-                            at,
-                            o.end_of_group,
-                            o.properties.clone(),
-                            content,
-                        )
-                        .ok();
-                    } else {
-                        match o.status {
-                            None | Some(ObjectStatus::Normal) => p.write_object_at(
-                                sessions,
-                                &key.1,
-                                at,
-                                subgroup,
-                                o.properties.clone(),
-                                o.payload.clone(),
-                            ),
-                            Some(status) => {
-                                p.write_status_at(sessions, &key.1, at, subgroup, status)
-                            }
-                        }
-                        .ok();
-                    }
+                    // Objects from too far back, or that go backwards
+                    // within their subgroup, are dropped.
+                    p.forward(sessions, &key.1, o).ok();
                 }
                 // A new group ends the subscriptions whose range is over;
                 // if that was the last one, stop pulling the track.
@@ -610,6 +587,7 @@ impl Relay {
         sessions: &mut impl SessionSet,
         session: SessionId,
         request_id: u64,
+        priority: u8,
     ) -> bool {
         let Some(key) = self.by_request.get(&(session, request_id)).cloned() else {
             return false;
@@ -623,7 +601,7 @@ impl Relay {
             .downstream
             .entry(key.0.clone())
             .or_insert_with(|| Publisher::new(key.0.clone()).join_at(JoinAt::GroupStart));
-        p.add_track(key.1.clone(), 128);
+        p.add_track(key.1.clone(), priority);
         self.events.push_back(RelayEvent::TrackOpened {
             namespace: key.0.clone(),
             name: key.1.clone(),

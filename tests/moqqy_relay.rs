@@ -606,6 +606,83 @@ fn relay_forwards_objects_that_arrive_groups_late() {
     }
 }
 
+#[test]
+fn relay_keeps_each_objects_publisher_priority() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let relay = Running::start(sb);
+        let mut p = connect(cb, relay.port, &relay.ca, false);
+        let (s, ep) = p.session();
+        s.publish_namespace(ep, TrackNamespace::from_path("live/prio"), Kvps::new())
+            .unwrap();
+        p.flush().unwrap();
+        relay.logged(|e| matches!(e, RelayEvent::Announced { .. }));
+
+        let mut c = connect(cb, relay.port, &relay.ca, true);
+        let mut sc = Subscriber::new();
+        subscribe(&mut c, &mut sc, "live/prio");
+        let alias = 3;
+        let mut got = Vec::new();
+        let accepted = std::cell::Cell::new(false);
+        pump(
+            &mut p,
+            &mut c,
+            &mut got,
+            |p, e| {
+                if let SessionEvent::SubscribeRequested { request_id, .. } = e {
+                    let (s, ep) = p.session();
+                    s.accept_subscribe(ep, request_id, alias, None, Kvps::new())
+                        .unwrap();
+                    p.flush().unwrap();
+                    accepted.set(true);
+                }
+            },
+            |_| accepted.get(),
+        );
+        relay.logged(|e| matches!(e, RelayEvent::Subscribed { .. }));
+
+        let (s, ep) = p.session();
+        let g0 = s
+            .open_subgroup(ep, &SubgroupHeader::new(alias, 0, 0, 200))
+            .unwrap();
+        s.write_object(ep, g0, 0, &Kvps::new(), b"a").unwrap();
+        let g1 = s
+            .open_subgroup(ep, &SubgroupHeader::new(alias, 1, 0, 9))
+            .unwrap();
+        s.write_object(ep, g1, 0, &Kvps::new(), b"b").unwrap();
+        s.send_datagram(
+            ep,
+            &Datagram {
+                track_alias: alias,
+                group_id: 1,
+                object_id: 1,
+                publisher_priority: Some(7),
+                properties: Kvps::new(),
+                end_of_group: false,
+                content: DatagramContent::Payload(b"c".as_slice().into()),
+            },
+        )
+        .unwrap();
+        p.flush().unwrap();
+
+        let mut prios = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while prios.len() < 3 {
+            assert!(Instant::now() < deadline, "subscriber got only {prios:?}");
+            p.poll(Duration::from_millis(1)).unwrap();
+            if let Some(SessionEvent::Object(o)) = c.poll(Duration::from_millis(1)).unwrap() {
+                prios.push((o.group_id, o.object_id, o.publisher_priority));
+            }
+        }
+        prios.sort();
+        assert_eq!(prios, [(0, 0, Some(200)), (1, 0, Some(9)), (1, 1, Some(7))]);
+
+        c.close(0, "bye").unwrap();
+        p.close(0, "bye").unwrap();
+        relay.stop();
+    }
+}
+
 /// Starts a relay on `sb`; returns its port, the CA and a stop handle.
 fn start_relay(sb: Backend) -> (u16, CertificateDer<'static>, impl FnOnce()) {
     let pki = pki();
