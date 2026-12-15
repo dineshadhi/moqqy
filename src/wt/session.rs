@@ -121,6 +121,8 @@ pub struct WtConnection {
     /// Peer streams that named the session before it was ready.
     held: Vec<(StreamId, u64)>,
     events: VecDeque<WtEvent>,
+    /// Send a reserved frame ahead of the request or response headers.
+    grease: bool,
 }
 
 const CHUNK: usize = 1024;
@@ -139,6 +141,25 @@ impl WtConnection {
         WtConnection::new(conn, Side::Server)
     }
 
+    /// Sends a frame of a reserved type (RFC 9114, section 7.2.8) ahead of
+    /// the CONNECT request or its response, as browsers and some servers
+    /// do. Off by default; tests use it to check that peers' reserved
+    /// frames are ignored.
+    #[doc(hidden)]
+    pub fn send_reserved_frames(&mut self, on: bool) {
+        self.grease = on;
+    }
+
+    fn greased(&self, headers: Vec<u8>) -> Vec<u8> {
+        if !self.grease {
+            return headers;
+        }
+        let mut out = Vec::with_capacity(headers.len() + 16);
+        h3::write_frame(&mut out, 0x1f * 7 + 0x21, b"reserved");
+        out.extend_from_slice(&headers);
+        out
+    }
+
     fn new(conn: ConnectionHandle, side: Side) -> WtConnection {
         WtConnection {
             conn,
@@ -155,6 +176,7 @@ impl WtConnection {
             streams: HashSet::new(),
             held: Vec::new(),
             events: VecDeque::new(),
+            grease: false,
         }
     }
 
@@ -325,7 +347,7 @@ impl WtConnection {
         };
         let id = self.open_raw(ep, Dir::Bi)?;
         self.session = Some(id);
-        let bytes = req.encode()?;
+        let bytes = self.greased(req.encode()?);
         self.queue(ep, id, bytes, false);
         self.state = State::Requesting;
         Ok(())
@@ -379,6 +401,14 @@ impl WtConnection {
                             whole.drain(..used);
                             self.incoming.remove(&id);
                             return self.on_request(ep, id, req, whole);
+                        }
+                    }
+                    // Frames of unknown type, reserved ones included, are
+                    // ignored ahead of the request (RFC 9114, section 9).
+                    t if t != frame::DATA && t != frame::HEADERS => {
+                        if let Some(used) = h3::split_frame(buf)?.map(|f| f.2) {
+                            buf.drain(..used);
+                            continue;
                         }
                     }
                     _ => {
@@ -581,6 +611,7 @@ impl WtConnection {
             protocol: protocol.clone(),
         }
         .encode()?;
+        let bytes = self.greased(bytes);
         self.queue(ep, id, bytes, false);
         self.ready(ep, protocol);
         // Capsules may have arrived with the request.
@@ -599,6 +630,7 @@ impl WtConnection {
             protocol: None,
         }
         .encode()?;
+        let bytes = self.greased(bytes);
         self.queue(ep, id, bytes, true);
         let _ = ep.stop(self.conn, id, error::REQUEST_CANCELLED);
         self.session = None;
@@ -636,8 +668,15 @@ impl WtConnection {
         if self.side == Side::Client && self.state == State::Requesting {
             // Wait for the final response; skip interim (1xx) ones.
             while let Some((ty, payload, used)) = h3::split_frame(&self.connect_buf)? {
-                if ty != frame::HEADERS {
-                    return Err(H3Error::UnexpectedFrame(ty));
+                match ty {
+                    frame::HEADERS => {}
+                    frame::DATA => return Err(H3Error::UnexpectedFrame(ty)),
+                    // Frames of unknown type, reserved ones included, are
+                    // ignored (RFC 9114, section 9).
+                    _ => {
+                        self.connect_buf.drain(..used);
+                        continue;
+                    }
                 }
                 let resp = ConnectResponse::decode(payload)?;
                 self.connect_buf.drain(..used);
