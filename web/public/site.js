@@ -50,7 +50,21 @@ for (const button of document.querySelectorAll(".copy")) {
       text = clone.textContent;
     }
     try {
-      await navigator.clipboard.writeText(text.trim());
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(text.trim());
+      } else {
+        // Private HTTP previews lack the secure-context Clipboard API.
+        const field = document.createElement("textarea");
+        field.value = text.trim();
+        button.after(field);
+        field.select();
+        try {
+          if (!document.execCommand("copy")) return;
+        } finally {
+          field.remove();
+          button.focus();
+        }
+      }
     } catch {
       return;
     }
@@ -63,7 +77,8 @@ for (const button of document.querySelectorAll(".copy")) {
 // Tabs: any [data-tabs] container with role="tab" buttons that name their
 // panels in aria-controls. Arrow keys move between tabs.
 for (const group of document.querySelectorAll("[data-tabs]")) {
-  const tabs = [...group.querySelectorAll('[role="tab"]')];
+  const tabs = [...group.querySelectorAll('[role="tab"]')]
+    .filter((tab) => tab.closest("[data-tabs]") === group);
   const select = (tab) => {
     for (const t of tabs) {
       const on = t === tab;

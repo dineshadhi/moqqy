@@ -3,11 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Moqqy · Live video over QUIC</title>
+  <title>Moqqy · Media over QUIC for Rust</title>
   <meta name="description" content="moqqy is a sans-io Rust implementation of IETF Media over QUIC Transport (draft-18). One API on quinn or quiche, over raw QUIC and WebTransport, with a browser client.">
-  <meta name="theme-color" content="#07080d" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
-  <meta property="og:title" content="Moqqy · Live video over QUIC">
+  <meta name="theme-color" content="#090d14">
+  <meta property="og:title" content="Moqqy · Media over QUIC for Rust">
   <meta property="og:description" content="Sans-io MoQ Transport (draft-18) on quinn or quiche, over raw QUIC and WebTransport. Tested live on Cloudflare's relay.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://moqqy.com/">
@@ -15,211 +14,176 @@
   <link rel="canonical" href="https://moqqy.com/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/studio.css">
+
   <script type="module" src="/site.js"></script>
+  <script type="module" src="/broadcast.js"></script>
 </head>
-<body>
+<body class="landing">
 <a class="skip" href="#main">Skip to content</a>
+
 
 <header class="site-header">
   <div class="wrap">
-    <a class="brand" href="/" aria-label="moqqy home"><img src="/favicon.svg" alt="" width="28" height="28">moqqy</a>
+    <a class="brand" href="#main" aria-label="moqqy home"><img src="/favicon.svg" alt="" width="28" height="28">moqqy</a>
     <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
       <svg class="open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       <svg class="close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
     <nav class="nav" id="nav" aria-label="Main">
-      <a href="#features">Features</a>
-      <a href="#start">Get started</a>
-      <a href="#design">Design</a>
-      <a href="#status">Status</a>
-      <a href="#interop">Interop</a>
-      <a href="https://docs.rs/moqqy">Docs</a>
+      <a href="#demo">Live demo</a>
+      <a href="#design">Architecture</a>
+      <a href="#start">Guide</a>
+      <a href="#api">API docs</a>
       <span class="sep" aria-hidden="true"></span>
       <a class="icon-link" href="https://github.com/dineshadhi/moqqy">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
         GitHub
       </a>
-      <a class="button primary small" href="/demo/">Live demo</a>
+
     </nav>
   </div>
 </header>
 
 <main id="main">
-  <section class="hero">
-    <div class="wrap hero-inner">
-      <a class="pill" href="https://crates.io/crates/moqqy">
-        <span class="tag">v0.2.0</span>
-        <span>Now on crates.io</span>
-        <span class="arrow" aria-hidden="true">→</span>
-      </a>
-      <h1 id="hero-title">Moqqy</h1>
-      <p class="lead">
-        Live video and sound from one camera to many screens, with very little
-        delay. Go live from your browser in a click, share the link, and anyone
-        can watch. Under the hood it is an open Rust library you can build on.
-      </p>
-      <div class="actions">
-        <a class="button primary" href="/demo/">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.5v13l11-6.5z"/></svg>
-          Try the live demo
+  <section class="overview">
+    <div class="pitch">
+      <h1>Moqqy</h1>
+      <p class="descriptor">Next-generation real-time media</p>
+      <p>Moqqy implements Media over QUIC in Rust. Stream live audio, video, and data to native applications and browsers with a sans-I/O core built on quinn or quiche.</p>
+      <div class="commands">
+        <a class="demo-action" href="#demo">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 3.5a1 1 0 0 1 1.5-.87l11 6.5a1 1 0 0 1 0 1.74l-11 6.5A1 1 0 0 1 4 16.5z"/></svg>
+          Live demo
         </a>
-        <div class="install">
-          <span><span class="prompt">$</span> cargo add moqqy</span>
-          <button class="copy" type="button" data-copy="cargo add moqqy" aria-label="Copy the install command">
-            <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
-            <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-          </button>
-        </div>
+        <a class="guide-action" href="#start">Quick start</a>
       </div>
-
-      <figure class="hero-visual" aria-label="A publisher sends media to a MoQ relay, which fans it out to Rust subscribers over raw QUIC or WebTransport, on quinn or quiche, and to browsers over WebTransport">
-        <div class="bar" aria-hidden="true">
-          <span class="dots"><i></i><i></i><i></i></span>
-          <span class="title">moqt-18 · one track, many viewers</span>
-          <span class="live">live</span>
-        </div>
-        <svg class="flow flow-wide" viewBox="0 0 980 300" aria-hidden="true">
-          <path class="wire" d="M240 150 H385"/>
-          <path class="wire" d="M595 150 C655 150 655 60 715 60"/>
-          <path class="wire" d="M595 150 H715"/>
-          <path class="wire" d="M595 150 C655 150 655 240 715 240"/>
-          <path class="pkt violet" pathLength="250" d="M240 150 H385"/>
-          <path class="pkt cyan d2" pathLength="250" d="M240 150 H385"/>
-          <path class="pkt violet d1" pathLength="250" d="M595 150 C655 150 655 60 715 60"/>
-          <path class="pkt pink d3" pathLength="250" d="M595 150 C655 150 655 60 715 60"/>
-          <path class="pkt cyan d1" pathLength="250" d="M595 150 H715"/>
-          <path class="pkt violet d3" pathLength="250" d="M595 150 H715"/>
-          <path class="pkt pink d1" pathLength="250" d="M595 150 C655 150 655 240 715 240"/>
-          <path class="pkt cyan d3" pathLength="250" d="M595 150 C655 150 655 240 715 240"/>
-
-          <rect class="node" x="30" y="105" width="210" height="90" rx="16"/>
-          <g class="ico" transform="translate(52 138)"><path d="M3 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM15 11l6-3v8l-6-3"/></g>
-          <text class="label" x="90" y="147">Publisher</text>
-          <text class="meta" x="90" y="169">camera · VP8</text>
-
-          <rect class="ring" x="385" y="100" width="210" height="100" rx="18"/>
-          <rect class="node relay" x="385" y="100" width="210" height="100" rx="18"/>
-          <g class="ico relay" transform="translate(407 138)"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></g>
-          <text class="label" x="445" y="147">MoQ relay</text>
-          <text class="meta" x="445" y="169">draft-18 · fan-out</text>
-
-          <rect class="node" x="715" y="24" width="255" height="72" rx="16"/>
-          <g class="ico" transform="translate(735 48)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label" x="773" y="57">Rust · raw QUIC</text>
-          <text class="meta" x="773" y="77">quinn or quiche</text>
-
-          <rect class="node" x="715" y="114" width="255" height="72" rx="16"/>
-          <g class="ico" transform="translate(735 138)"><path d="M3 5h18v14H3zM3 9h18"/></g>
-          <text class="label" x="773" y="147">Browser</text>
-          <text class="meta" x="773" y="167">WebTransport</text>
-
-          <rect class="node" x="715" y="204" width="255" height="72" rx="16"/>
-          <g class="ico" transform="translate(735 228)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label" x="773" y="237">Rust · WebTransport</text>
-          <text class="meta" x="773" y="257">quinn or quiche</text>
-        </svg>
-        <svg class="flow flow-narrow" viewBox="0 0 360 400" aria-hidden="true">
-          <path class="wire" d="M180 86 V150"/>
-          <path class="wire" d="M180 226 C180 266 60 262 60 300"/>
-          <path class="wire" d="M180 226 V300"/>
-          <path class="wire" d="M180 226 C180 266 300 262 300 300"/>
-          <path class="pkt violet" pathLength="250" d="M180 86 V150"/>
-          <path class="pkt cyan d2" pathLength="250" d="M180 86 V150"/>
-          <path class="pkt violet d1" pathLength="250" d="M180 226 C180 266 60 262 60 300"/>
-          <path class="pkt cyan d1" pathLength="250" d="M180 226 V300"/>
-          <path class="pkt pink d1" pathLength="250" d="M180 226 C180 266 300 262 300 300"/>
-
-          <rect class="node" x="80" y="16" width="200" height="70" rx="16"/>
-          <g class="ico" transform="translate(100 39)"><path d="M3 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM15 11l6-3v8l-6-3"/></g>
-          <text class="label" x="136" y="48">Publisher</text>
-          <text class="meta" x="136" y="68">camera · VP8</text>
-
-          <rect class="ring" x="70" y="150" width="220" height="76" rx="18"/>
-          <rect class="node relay" x="70" y="150" width="220" height="76" rx="18"/>
-          <g class="ico relay" transform="translate(92 176)"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></g>
-          <text class="label" x="128" y="184">MoQ relay</text>
-          <text class="meta" x="128" y="204">draft-18 · fan-out</text>
-
-          <rect class="node" x="8" y="300" width="104" height="88" rx="16"/>
-          <g class="ico" transform="translate(48 316)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label mid" x="60" y="362">Rust</text>
-          <text class="meta mid" x="60" y="380">raw QUIC</text>
-
-          <rect class="node" x="128" y="300" width="104" height="88" rx="16"/>
-          <g class="ico" transform="translate(168 316)"><path d="M3 5h18v14H3zM3 9h18"/></g>
-          <text class="label mid" x="180" y="362">Browser</text>
-          <text class="meta mid" x="180" y="380">WebTransport</text>
-
-          <rect class="node" x="248" y="300" width="104" height="88" rx="16"/>
-          <g class="ico" transform="translate(288 316)"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5"/></g>
-          <text class="label mid" x="300" y="362">Rust</text>
-          <text class="meta mid" x="300" y="380">WebTransport</text>
-        </svg>
-        <div class="facts">
-          <div><b>draft-18</b><span>IETF MoQ Transport</span></div>
-          <div><b>2 QUIC stacks</b><span>quinn and quiche</span></div>
-          <div><b>Relay tests in CI</b><span>on Cloudflare's relay</span></div>
-          <div><b>No unsafe</b><span>#![forbid(unsafe_code)]</span></div>
-        </div>
-      </figure>
-    </div>
-  </section>
-
-  <section class="section" id="features">
-    <div class="wrap">
-      <div class="section-head center" data-reveal>
-        <span class="eyebrow">Features</span>
-        <h2>What moqqy implements</h2>
-        <p>
-          Media over QUIC Transport (MoQT) is an IETF draft protocol for live
-          media. Publishers send tracks of objects to relays, and relays forward
-          them to subscribers. Each subgroup travels on its own QUIC stream, so
-          loss on one stream does not hold up the others.
-        </p>
-      </div>
-
-      <div class="features">
-        <article class="feature wide" data-reveal>
-          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M4 12h16M4 17h7"/><path d="M17 4l3 3-3 3"/></svg></div>
-          <h3>Sans-io</h3>
-          <p>The MoQT session, the WebTransport layer and both QUIC backends are state machines: bytes and the current time go in; packets, timers and events come out. They run under any event loop, and each layer is tested without sockets.</p>
-        </article>
-        <article class="feature wide" data-reveal>
-          <div class="icon cyan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v6M12 9l-6 5M12 9l6 5"/><circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/></svg></div>
-          <h3>One API, two QUIC stacks</h3>
-          <p>quinn (rustls with aws-lc-rs) or quiche (BoringSSL), chosen with a Cargo feature. With both built, the backend is chosen per connection. Code written against the API runs on either.</p>
-        </article>
-        <article class="feature" data-reveal>
-          <div class="icon pink"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
-          <h3>WebTransport and raw QUIC</h3>
-          <p><code>https://</code> runs over HTTP/3 WebTransport and <code>moqt://</code> over raw QUIC with ALPN <code>moqt-18</code>. Both carry the same session.</p>
-        </article>
-        <article class="feature" data-reveal>
-          <div class="icon green"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
-          <h3>Tested against Cloudflare's relay</h3>
-          <p>CI publishes and subscribes through Cloudflare's draft-18 relay on every pairing of the two backends, over both transports.</p>
-        </article>
-        <article class="feature" data-reveal>
-          <div class="icon amber"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l2 2-2 2M13 18h3"/></svg></div>
-          <h3>Browser client</h3>
-          <p>A JavaScript port of the session, with no dependencies, runs over the browser's WebTransport. The demo encodes and decodes video and Opus audio with WebCodecs. Shared test vectors check its encoding against the crate's, byte for byte.</p>
-        </article>
+      <div class="release-meta" aria-label="Release and protocol">
+        <a href="https://crates.io/crates/moqqy">crates.io <b>v0.2.0</b></a>
+        <a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">MoQT <b>draft 18</b></a>
       </div>
     </div>
+    <figure class="blueprint" aria-label="MoQT runs over WebTransport on HTTP/3 or directly over raw QUIC with ALPN moqt-18.">
+      <svg viewBox="0 0 600 448" class="assembly" aria-hidden="true">
+        <defs>
+          <pattern id="mesh" width="24" height="12" patternUnits="userSpaceOnUse">
+            <path d="M0 6 12 0 24 6 12 12Z" stroke="currentColor" stroke-opacity=".19" stroke-width=".7" fill="none"/>
+          </pattern>
+          <linearGradient id="top" x2=".8" y2="1">
+            <stop stop-color="#638dff"/><stop offset="1" stop-color="#153ce1"/>
+          </linearGradient>
+          <linearGradient id="clear" x2="0" y2="1">
+            <stop stop-color="#254588" stop-opacity=".75"/><stop offset="1" stop-color="#102650" stop-opacity=".95"/>
+          </linearGradient>
+          <g id="plate" stroke="currentColor" stroke-linejoin="round">
+            <path d="M-180 0V14L0 104V90Z" fill="#183779"/>
+            <path d="M180 0V14L0 104V90Z" fill="#102455"/>
+            <path d="M-180 0 0-90 180 0 0 90Z" fill="url(#clear)"/>
+            <path d="M-180 0 0-90 180 0 0 90Z" fill="url(#mesh)"/>
+            <path d="M-160 0 0-80 160 0 0 80Z" fill="none" stroke-width=".7"/>
+          </g>
+          <g id="bus" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M-136 0H-88L-56-16H-18L40 13H99M-99 21H-61L-35 8H-7L36 30H79M-63-37H-7L25-21H65L94-6H128"/>
+            <circle cx="-136" r="3"/><circle cx="99" cy="13" r="3"/><circle cx="-99" cy="21" r="3"/><circle cx="79" cy="30" r="3"/><circle cx="-63" cy="-37" r="3"/><circle cx="128" cy="-6" r="3"/>
+          </g>
+          <path id="pins" d="M-146 0v211M146 0v211M-78 36v211M78 36v211"/>
+        </defs>
+        <g transform="translate(223 112)">
+          <g class="transport-base" transform="translate(0 211)">
+            <use href="#plate"/><use href="#bus"/>
+            <path d="M-180 19 0 109 180 19M-180 24 0 114 180 24" stroke="currentColor" fill="none"/>
+          </g>
+          <use class="connections" href="#pins" stroke="currentColor" stroke-dasharray="4 5"/>
+          <g class="adapter" transform="translate(0 106)">
+            <use href="#plate"/><use href="#bus"/>
+          </g>
+          <use class="connections packets" href="#pins" stroke="#b7e6ff" stroke-width="4" stroke-dasharray="10 63"/>
+          <g class="session">
+            <use href="#plate"/>
+            <path d="M-180 0V14L0 104V90Z" fill="#1c47c5"/>
+            <path d="M180 0V14L0 104V90Z" fill="#112e89"/>
+            <path d="M-180 0 0-90 180 0 0 90Z" fill="url(#top)"/>
+            <path d="M-169 0 0-84 169 0 0 84Z" stroke="#adc9ff" fill="none"/>
+            <g transform="matrix(1 .5 -1 .5 0 0)" fill="white">
+              <path d="M-42 29 -21-29H-3L-24 29ZM-15 29 6-29H24L3 29ZM12 29 33-29H51L30 29Z"/>
+            </g>
+          </g>
+        </g>
+        <g class="session">
+          <g class="callouts"><path d="M368 96H408L435 69H586"/><circle cx="368" cy="96" r="4"/></g>
+          <text x="436" y="59">MoQT session</text>
+          <text x="436" y="91" class="sub">draft-18</text>
+        </g>
+        <g class="web-only">
+          <g class="callouts"><path d="M368 202H408L435 175H586"/><circle cx="368" cy="202" r="4"/></g>
+          <text x="436" y="165">WebTransport</text>
+          <text x="436" y="197" class="sub">HTTP/3</text>
+        </g>
+        <g class="transport-base">
+          <g class="callouts"><path d="M368 307H408L435 280H586"/><circle cx="368" cy="307" r="4"/></g>
+          <text x="436" y="270" class="web-only">QUIC</text>
+          <text x="436" y="270" class="raw-only">Raw QUIC</text>
+          <text x="436" y="302" class="sub">quinn / quiche</text>
+        </g>
+      </svg>
+      <figcaption aria-hidden="true">
+        <span class="web-only">https:// · WebTransport over HTTP/3</span>
+        <span class="raw-only">moqt:// · Raw QUIC · ALPN moqt-18</span>
+      </figcaption>
+    </figure>
   </section>
-
-  <section class="section tint" id="start">
-    <div class="wrap split">
+  <section id="demo" class="section studio">
+    <div class="section-head">
+      <span class="eyebrow">WebTransport / WebCodecs</span>
+      <h2>Live demo</h2>
+      <p>Publish camera or screen video with optional Opus audio. Open the generated link in a second browser to subscribe through the relay.</p>
+    </div>
+    <div id="broadcast"><a href="/demo/">Open the broadcast controls</a></div>
+  </section>
+  <section class="section" id="design">
+    <span class="eyebrow">Architecture</span>
+    <div class="architecture">
       <div>
-        <div class="section-head" data-reveal>
-          <span class="eyebrow">Get started</span>
-          <h2>Getting started</h2>
-          <p>quinn is the default backend. quiche builds BoringSSL, so it needs cmake and clang.</p>
+        <h2>Session</h2>
+        <p>moqqy manages track subscriptions and delivers media to your application. You can use the built-in blocking or Tokio driver, or run the session in your own event loop.</p>
+      </div>
+      <div>
+        <h2>Transport</h2>
+        <p>Rust applications can connect over raw QUIC or WebTransport using either quinn or quiche. Browsers use WebTransport over HTTP/3.</p>
+      </div>
+    </div>
+  </section>
+  <section class="section tint" id="start" data-tabs>
+    <div class="sample-head">
+      <div>
+        <span class="eyebrow">Guide</span>
+        <h2>Clock subscriber</h2>
+      </div>
+      <div class="sample-tabs" role="tablist" aria-label="Example language"><button type="button" role="tab" id="tab-rust-example" aria-controls="rust-example" aria-selected="true" tabindex="0">Rust</button><button type="button" role="tab" id="tab-ts-example" aria-controls="ts-example" aria-selected="false" tabindex="-1">TypeScript</button></div>
+    </div>
+    <p class="sample-intro">The publisher sends a UTC timestamp every second. Both examples subscribe to the <code>now</code> track in the <code>moqqy/clock</code> namespace and print the incoming timestamps.</p>
+<div class="sample-grid" role="tabpanel" tabindex="0" id="rust-example" aria-labelledby="tab-rust-example"><div class="instructions">
+        <h3>Start the publisher</h3>
+        <p>From the repository root, set <code>RELAY</code> to a draft 18 relay URL with publish access. Keep the publisher running in its own terminal.</p>
+        <div class="code">
+          <div class="code-bar"><span class="file sh">terminal</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code>cargo run --example client -- pub <span class="s">"$RELAY"</span></code></pre>
         </div>
-        <ol class="steps">
-          <li data-reveal>
-            <h3>Add the crate</h3>
-            <p>Pick a QUIC backend with Cargo features.</p>
+        <h3>Run the Rust subscriber</h3>
+        <p>In a second terminal, set <code>RELAY</code> to a URL with subscribe access. Run the repository client to print incoming timestamps.</p>
+        <div class="code">
+          <div class="code-bar"><span class="file sh">terminal</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code>cargo run --example client -- sub <span class="s">"$RELAY"</span></code></pre>
+        </div>
+        <p>For a standalone project, run <code>cargo add moqqy</code>, save the example as <code>src/main.rs</code>, and run <code>cargo run</code>.</p>
+        <details><summary>QUIC backend configuration</summary>
+          <p>quinn is the default. Building quiche requires CMake and Clang. Enable both to choose a backend per connection.</p>
             <div class="code" data-tabs>
               <div class="code-bar">
                 <div class="tabs" role="tablist" aria-label="Backend">
@@ -241,147 +205,225 @@ moqqy = { version = <span class="s">"0.2"</span>, default-features = <span class
 <span class="c"># both stacks; pick one per connection</span>
 moqqy = { version = <span class="s">"0.2"</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
             </div>
-          </li>
-          <li data-reveal>
-            <h3>Run the client example</h3>
-            <p>One side publishes the time each second through a relay, the other prints it.</p>
-            <div class="code">
-              <div class="code-bar">
-                <span class="file sh">terminal</span>
-                <button class="copy" type="button" aria-label="Copy">
+        </details>
+      </div>
+      <div class="code">
+          <div class="code-bar"><span class="file">src/main.rs</span><button class="copy" type="button" aria-label="Copy">
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-                </button>
-              </div>
-<pre><code><span class="p">$ </span><span class="k">export</span> RELAY=https://draft-18.cloudflare.mediaoverquic.com/<span class="t">&lt;token&gt;</span>
-<span class="p">$ </span>cargo run --example client -- pub <span class="f">$RELAY</span>
-<span class="p">$ </span>cargo run --example client -- sub <span class="f">$RELAY</span>  <span class="c"># in a second terminal</span></code></pre>
-            </div>
-          </li>
-          <li data-reveal>
-            <h3>Watch it in a browser</h3>
-            <p>The <a href="/demo/">live demo</a> publishes your camera and microphone through the same relay with the browser client.</p>
-          </li>
-        </ol>
-      </div>
-
-      <div class="code tall" data-reveal>
-        <div class="code-bar">
-          <span class="file">subscribe.rs</span>
-          <button class="copy" type="button" aria-label="Copy">
-            <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
-            <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-          </button>
-        </div>
+                </button></div>
 <pre><code><span class="k">use</span> moqqy::coding::{<span class="t">Kvps</span>, <span class="t">TrackNamespace</span>};
 <span class="k">use</span> moqqy::io::{<span class="t">Client</span>, <span class="t">ClientOptions</span>};
+<span class="k">use</span> moqqy::message::{<span class="t">ParamsExt</span>, <span class="t">SubscriptionFilter</span>};
 <span class="k">use</span> moqqy::session::<span class="t">SessionEvent</span>;
-<span class="k">use</span> std::time::<span class="t">Duration</span>;
+<span class="k">use</span> std::{env, error::<span class="t">Error</span>, time::<span class="t">Duration</span>};
 
-<span class="c">// https:// runs over WebTransport, moqt:// over raw QUIC.</span>
-<span class="k">let mut</span> client = <span class="t">Client</span>::<span class="f">connect</span>(
-    <span class="s">"https://draft-18.cloudflare.mediaoverquic.com/&lt;token&gt;"</span>,
-    <span class="t">ClientOptions</span>::<span class="f">default</span>(),
-    <span class="t">Duration</span>::<span class="f">from_secs</span>(<span class="n">10</span>),
-)?;
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">Result</span>&lt;(), <span class="t">Box</span>&lt;dyn <span class="t">Error</span>&gt;&gt; {
+    <span class="k">let</span> url = env::<span class="f">var</span>(<span class="s">"RELAY"</span>)?;
+    <span class="k">let</span> timeout = <span class="t">Duration</span>::<span class="f">from_secs</span>(10);
+    <span class="k">let</span> <span class="k">mut</span> client = <span class="t">Client</span>::<span class="f">connect</span>(
+        &amp;url, <span class="t">ClientOptions</span>::<span class="f">default</span>(), timeout,
+    )?;
 
-<span class="k">let</span> (session, ep) = client.<span class="f">session</span>();
-session.<span class="f">subscribe</span>(
-    ep,
-    <span class="t">TrackNamespace</span>::<span class="f">from_path</span>(<span class="s">"moqqy/clock"</span>),
-    <span class="s">"now"</span>,
-    <span class="t">Kvps</span>::<span class="f">new</span>(),
-)?;
+    <span class="k">let</span> (session, ep) = client.<span class="f">session</span>();
+    <span class="k">let</span> ns = <span class="t">TrackNamespace</span>::<span class="f">from_path</span>(<span class="s">"moqqy/clock"</span>);
+    <span class="k">let</span> <span class="k">mut</span> params = <span class="t">Kvps</span>::<span class="f">new</span>();
+    params.<span class="f">set_subscription_filter</span>(
+        <span class="t">SubscriptionFilter</span>::<span class="t">LargestObject</span>,
+    );
+    session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, params)?;
 
-<span class="k">while let</span> <span class="t">Some</span>(event) = client.<span class="f">poll</span>(<span class="t">Duration</span>::<span class="f">from_secs</span>(<span class="n">5</span>))? {
-    <span class="k">if let</span> <span class="t">SessionEvent</span>::<span class="t">Object</span>(o) = event {
-        <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="t">String</span>::<span class="f">from_utf8_lossy</span>(&amp;o.payload));
+    <span class="k">loop</span> {
+        <span class="k">match</span> client.<span class="f">poll</span>(timeout)? {
+            <span class="t">Some</span>(<span class="t">SessionEvent</span>::<span class="t">Object</span>(o)) =&gt; {
+                <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="t">String</span>::<span class="f">from_utf8_lossy</span>(&amp;o.payload));
+            }
+            <span class="t">Some</span>(<span class="t">SessionEvent</span>::<span class="t">RequestError</span> { reason, .. })
+            | <span class="t">Some</span>(<span class="t">SessionEvent</span>::<span class="t">Closed</span> { reason }) =&gt; {
+                <span class="k">return</span> <span class="t">Err</span>(reason.<span class="f">into</span>());
+            }
+            <span class="t">Some</span>(<span class="t">SessionEvent</span>::<span class="t">PublishDone</span> { .. })
+            | <span class="t">Some</span>(<span class="t">SessionEvent</span>::<span class="t">RequestClosed</span> { .. }) =&gt; break,
+            _ =&gt; continue,
+        }
     }
+    <span class="t">Ok</span>(())
 }</code></pre>
+        </div></div><div class="sample-grid" role="tabpanel" tabindex="0" id="ts-example" aria-labelledby="tab-ts-example" hidden><div class="instructions">
+        <h3>Start the publisher</h3>
+        <p>From the repository root, set <code>RELAY</code> to a draft 18 relay URL with publish access. Keep the publisher running in its own terminal.</p>
+        <div class="code">
+          <div class="code-bar"><span class="file sh">terminal</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code>cargo run --example client -- pub <span class="s">"$RELAY"</span></code></pre>
+        </div>
+        <h3>Compile the browser subscriber</h3>
+        <p>Compile the example from the repository root. TypeScript reads <code>session.d.ts</code> alongside the JavaScript client. The browser loads the compiled module directly.</p>
+        <div class="code">
+          <div class="code-bar"><span class="file sh">terminal</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code>tsc web/public/examples/clock.ts --strict --target <span class="t">ES2022</span> --module <span class="t">ES2022</span>
+node web/serve.js</code></pre>
+        </div>
+        <h3>Read the stream</h3>
+        <p>Open <code>http://localhost:8787</code> in a WebTransport-enabled browser. In the console, pass an HTTPS relay URL with subscribe access.</p>
+        <div class="code">
+          <div class="code-bar"><span class="file ts">browser console</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code><span class="k">const</span> { readClock } = <span class="k">await</span> <span class="f">import</span>(<span class="s">"/examples/clock.js"</span>);
+<span class="k">await</span> <span class="f">readClock</span>(<span class="s">"https://relay.example/token"</span>);</code></pre>
+        </div>
       </div>
-    </div>
+      <div class="code">
+          <div class="code-bar"><span class="file ts">web/public/examples/clock.ts</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code>import { <span class="t">MoqSession</span> } from <span class="s">"../js/moqqy/session.js"</span>;
+
+<span class="k">export</span> <span class="k">async</span> <span class="k">function</span> <span class="f">readClock</span>(url: <span class="k">string</span>): <span class="t">Promise</span>&lt;<span class="k">void</span>&gt; {
+  <span class="k">const</span> session = <span class="k">await</span> <span class="t">MoqSession</span>.<span class="f">connect</span>(url);
+  <span class="k">const</span> decoder = <span class="k">new</span> <span class="t">TextDecoder</span>();
+
+  <span class="k">try</span> {
+    <span class="k">const</span> track = <span class="k">await</span> session.<span class="f">subscribe</span>(<span class="s">"moqqy/clock"</span>, <span class="s">"now"</span>, {
+      filter: { type: <span class="s">"largest-object"</span> },
+    });
+
+    <span class="k">for</span> <span class="k">await</span> (<span class="k">const</span> { payload } <span class="k">of</span> track) {
+      console.<span class="f">log</span>(decoder.<span class="f">decode</span>(payload));
+    }
+  } <span class="k">finally</span> {
+    session.<span class="f">close</span>();
+  }
+}</code></pre>
+        </div></div>
   </section>
 
-  <section class="section" id="design">
-    <div class="wrap split">
-      <div class="prose" data-reveal>
-        <span class="eyebrow">Design</span>
-        <h2>Layers</h2>
-        <p>
-          Each layer passes bytes and events to the next. None of them opens a
-          socket or reads the clock: the caller passes the time in. Drive the whole stack from your own
-          event loop, from a test, from the blocking client and server in
-          <code>moqqy::io</code>, or from the async ones in
-          <code>moqqy::tokio</code>.
-        </p>
-        <p>
-          The browser library mirrors the <code>coding</code>,
-          <code>message</code>, <code>data</code> and <code>session</code>
-          layers on top of the browser's own WebTransport.
-        </p>
-        <ul class="checks">
-          <li>Each request on its own bidirectional stream, as draft-18 asks</li>
-          <li>Subgroup streams and datagrams, with object properties and status</li>
-          <li>Partial writes and QUIC flow control handled in the session</li>
-        </ul>
+  <section class="section" id="api">
+    <div data-tabs>
+      <div class="sample-head">
+        <div>
+          <span class="eyebrow">API docs</span>
+          <h2>Rust and TypeScript</h2>
+        </div>
+        <div class="sample-tabs" role="tablist" aria-label="API operation"><button type="button" role="tab" id="tab-connect" aria-controls="connect" aria-selected="true" tabindex="0">Connect</button><button type="button" role="tab" id="tab-subscribe" aria-controls="subscribe" aria-selected="false" tabindex="-1">Subscribe</button><button type="button" role="tab" id="tab-receive" aria-controls="receive" aria-selected="false" tabindex="-1">Receive</button></div>
       </div>
-      <div class="stack" data-reveal aria-label="The layers of moqqy, from top to bottom">
-        <div class="layer-split">
-          <div class="layer"><b>io</b><span>Blocking client and server</span></div>
-          <div class="layer"><b>tokio</b><span>Async client and server</span></div>
-        </div>
-        <div class="layer-split">
-          <div class="layer"><b>pubsub</b><span>Publisher and subscriber</span></div>
-          <div class="layer"><b>relay</b><span>Fan-out relay</span></div>
-        </div>
-        <div class="layer core"><b>session</b><span>MoQT: SETUP, requests, subscriptions, objects</span></div>
-        <div class="layer-split three">
-          <div class="layer"><b>message</b><span>Control messages</span></div>
-          <div class="layer"><b>data</b><span>Objects and streams</span></div>
-          <div class="layer"><b>coding</b><span>Varints, names, parameters</span></div>
-        </div>
-        <div class="layer"><b>wt</b><span>WebTransport over HTTP/3, for https:// URLs</span></div>
-        <div class="layer"><b>quic</b><span>One sans-io Endpoint API, raw QUIC for moqt://</span></div>
-        <div class="layer-split">
-          <div class="layer"><b>quinn-proto</b><span>rustls + aws-lc-rs</span></div>
-          <div class="layer"><b>quiche</b><span>BoringSSL</span></div>
-        </div>
-      </div>
+      <p class="sample-intro">Compare the core calls from the clock example. Rust delivers objects through session events. TypeScript exposes each subscription as an async iterator.</p>
+      <div class="sample-grid" role="tabpanel" tabindex="0" id="connect" aria-labelledby="tab-connect"><div class="code">
+          <div class="code-bar"><span class="file">Rust</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code><span class="k">let</span> timeout = <span class="t">Duration</span>::<span class="f">from_secs</span>(10);
+<span class="k">let</span> <span class="k">mut</span> client = <span class="t">Client</span>::<span class="f">connect</span>(
+    &amp;url, <span class="t">ClientOptions</span>::<span class="f">default</span>(), timeout,
+)?;</code></pre>
+        </div><div class="code">
+          <div class="code-bar"><span class="file ts">TypeScript</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code><span class="k">const</span> session = <span class="k">await</span> <span class="t">MoqSession</span>.<span class="f">connect</span>(url);</code></pre>
+        </div></div>
+      <div class="sample-grid" role="tabpanel" tabindex="0" id="subscribe" aria-labelledby="tab-subscribe" hidden><div class="code">
+          <div class="code-bar"><span class="file">Rust</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code><span class="k">let</span> (session, ep) = client.<span class="f">session</span>();
+<span class="k">let mut</span> params = <span class="t">Kvps</span>::<span class="f">new</span>();
+params.<span class="f">set_subscription_filter</span>(
+    <span class="t">SubscriptionFilter</span>::<span class="t">LargestObject</span>,
+);
+<span class="k">let</span> ns = <span class="t">TrackNamespace</span>::<span class="f">from_path</span>(<span class="s">"moqqy/clock"</span>);
+session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, params)?;</code></pre>
+        </div><div class="code">
+          <div class="code-bar"><span class="file ts">TypeScript</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code><span class="k">const</span> track = <span class="k">await</span> session.<span class="f">subscribe</span>(
+  <span class="s">"moqqy/clock"</span>, <span class="s">"now"</span>,
+  { filter: { type: <span class="s">"largest-object"</span> } },
+);</code></pre>
+        </div></div>
+      <div class="sample-grid" role="tabpanel" tabindex="0" id="receive" aria-labelledby="tab-receive" hidden><div class="code">
+          <div class="code-bar"><span class="file">Rust</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code><span class="k">if</span> <span class="k">let</span> <span class="t">Some</span>(<span class="t">SessionEvent</span>::<span class="t">Object</span>(o)) =
+    client.<span class="f">poll</span>(timeout)?
+{
+    <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="t">String</span>::<span class="f">from_utf8_lossy</span>(&amp;o.payload));
+}</code></pre>
+        </div><div class="code">
+          <div class="code-bar"><span class="file ts">TypeScript</span><button class="copy" type="button" aria-label="Copy">
+                  <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button></div>
+<pre><code><span class="k">const</span> decoder = <span class="k">new</span> <span class="t">TextDecoder</span>();
+<span class="k">for</span> <span class="k">await</span> (<span class="k">const</span> { payload } <span class="k">of</span> track) {
+  console.<span class="f">log</span>(decoder.<span class="f">decode</span>(payload));
+}</code></pre>
+        </div></div>
     </div>
+    <div class="reference-links">
+      <a href="https://docs.rs/moqqy">Rust API reference</a>
+      <a href="/js/moqqy/session.d.ts" download>Download TypeScript declarations</a>
+      <a href="/examples/clock.ts" download>Download clock.ts</a>
+    </div>
+    <details class="module-list">
+      <summary>Rust module index</summary>
+    <div class="modules">
+      <a href="https://docs.rs/moqqy/latest/moqqy/io/"><code>moqqy::io</code><span>Blocking clients and servers over UDP</span></a>
+      <a href="https://docs.rs/moqqy/latest/moqqy/tokio/"><code>moqqy::tokio</code><span>Asynchronous clients and servers with the tokio feature</span></a>
+      <a href="https://docs.rs/moqqy/latest/moqqy/pubsub/"><code>moqqy::pubsub</code><span>Track publication, subscription filters, and object delivery</span></a>
+      <a href="https://docs.rs/moqqy/latest/moqqy/session/"><code>moqqy::session</code><span>MoQT session state, request handling, and events</span></a>
+      <a href="https://docs.rs/moqqy/latest/moqqy/relay/"><code>moqqy::relay</code><span>Namespace discovery and subscription forwarding</span></a>
+      <a href="https://docs.rs/moqqy/latest/moqqy/quic/"><code>moqqy::quic</code><span>Transport endpoints backed by quinn or quiche</span></a>
+    </div>
+    </details>
   </section>
-
   <section class="section tint" id="status">
     <div class="wrap">
-      <div class="section-head" data-reveal>
+      <div class="section-head">
         <span class="eyebrow">Status</span>
-        <h2>Status</h2>
-        <p>moqqy follows draft-ietf-moq-transport-18, the version Cloudflare's relay speaks. The API will change as the draft changes.</p>
+        <h2>Protocol coverage</h2>
+        <p>Version 0.2.0 implements <a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">MoQT draft 18</a> for compatibility with Cloudflare’s draft 18 relay. Later revisions of the <a href="https://datatracker.ietf.org/doc/draft-ietf-moq-transport/">IETF specification</a> may introduce incompatible wire formats.</p>
       </div>
-      <div class="status-board" data-reveal>
-        <div class="status-row"><b>SETUP, GOAWAY and session close</b><span class="state">Done</span><span class="note">Raw QUIC and WebTransport</span></div>
-        <div class="status-row"><b>PUBLISH_NAMESPACE, SUBSCRIBE, PUBLISH, TRACK_STATUS</b><span class="state">Done</span><span class="note">Each request on its own stream</span></div>
-        <div class="status-row"><b>Subgroup streams and datagrams</b><span class="state">Done</span><span class="note">Objects with properties and status</span></div>
-        <div class="status-row"><b>quinn and quiche backends</b><span class="state">Done</span><span class="note">All four client and server pairings tested</span></div>
-        <div class="status-row"><b>Interop with other implementations</b><span class="state">Passing</span><span class="note">Cloudflare's relay on every change, and the MoQ interop runner; <a href="#interop">results</a></span></div>
-        <div class="status-row"><b>Server, publisher and subscriber</b><span class="state">Done</span><span class="note">Both transports on one port; late joiners start at the group in progress</span></div>
-        <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Done</span><span class="note">SUBSCRIBE, PUBLISH, namespaces, track discovery and FETCH; no auth yet</span></div>
-        <div class="status-row"><b>Async drivers on tokio</b><span class="state">Done</span><span class="note">Behind the <code>tokio</code> feature</span></div>
-        <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Done</span><span class="note">WebTransport and WebCodecs</span></div>
-        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Done</span><span class="note">Standalone and joining FETCH; a PUBLISH per track for SUBSCRIBE_TRACKS</span></div>
+      <div class="status-board">
+        <div class="status-row"><b>SETUP, GOAWAY and session close</b><span class="state">Supported</span><span class="note">Raw QUIC and WebTransport</span></div>
+        <div class="status-row"><b>PUBLISH_NAMESPACE, SUBSCRIBE, PUBLISH, TRACK_STATUS</b><span class="state">Supported</span><span class="note">Each request on its own stream</span></div>
+        <div class="status-row"><b>Subgroup streams and datagrams</b><span class="state">Supported</span><span class="note">Objects with properties and status</span></div>
+        <div class="status-row"><b>quinn and quiche backends</b><span class="state">Supported</span><span class="note">All four client and server pairings tested</span></div>
+        <div class="status-row"><b>Interop with other implementations</b><span class="state">Tested</span><span class="note">Cloudflare relay and <a href="#interop">interoperability matrix</a></span></div>
+        <div class="status-row"><b>Server, publisher and subscriber</b><span class="state">Supported</span><span class="note">Both transports on one port; late joiners start at the group in progress</span></div>
+        <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Supported</span><span class="note">SUBSCRIBE, PUBLISH, namespaces, track discovery and FETCH. The standalone relay does not implement authentication.</span></div>
+        <div class="status-row"><b>Async drivers on tokio</b><span class="state">Supported</span><span class="note">Behind the <code>tokio</code> feature</span></div>
+        <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Supported</span><span class="note">WebTransport and WebCodecs</span></div>
+        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Supported</span><span class="note">Standalone and joining FETCH; a PUBLISH per track for SUBSCRIBE_TRACKS</span></div>
       </div>
     </div>
   </section>
 
   <section class="section" id="interop">
     <div class="wrap">
-      <div class="section-head" data-reveal>
+      <div class="section-head">
         <span class="eyebrow">Interop</span>
-        <h2>Works with the other MoQ implementations</h2>
-        <p>Every pull request that changes the code, and a weekly run, puts moqqy through the <a href="https://github.com/englishm/moq-interop-runner">MoQ interop runner</a> at draft-18, in both directions, over raw QUIC and WebTransport. These are the results of the run on December 15, 2026. Where a test fails, the note says what the other side did; moqqy against itself passes everything.</p>
+        <h2>Interoperability results</h2>
+        <p>The <a href="https://github.com/englishm/moq-interop-runner">MoQ interoperability runner</a> tests draft 18 over raw QUIC and WebTransport. The results below show passed cases over total cases for the December 15, 2026 run. Ranges reflect differences between backends.</p>
       </div>
-      <div class="interop-grid" data-reveal>
+      <div class="interop-grid">
         <div>
-          <h3 class="board-title">Other clients through moqqy-relay</h3>
+          <h3 class="board-title">External clients with moqqy-relay</h3>
           <div class="status-board">
           <div class="status-row"><b>aiomoqt</b><span class="state">37/37</span><span class="note">Raw QUIC and WebTransport, FETCH included</span></div>
           <div class="status-row"><b>imquic</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>
@@ -402,7 +444,7 @@ session.<span class="f">subscribe</span>(
           </div>
         </div>
         <div>
-          <h3 class="board-title">moqqy's client against other relays</h3>
+          <h3 class="board-title">moqqy client with external relays</h3>
           <div class="status-board">
           <div class="status-row"><b>aiomoqt-relay</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>moq-ng (Cloudflare)</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
@@ -410,12 +452,12 @@ session.<span class="f">subscribe</span>(
           <div class="status-row"><b>moqlivemock</b><span class="state">9/9</span><span class="note">Local container</span></div>
           <div class="status-row"><b>Oracle relay</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
           <div class="status-row"><b>quic-zig</b><span class="state">9/9</span><span class="note">Raw QUIC and WebTransport</span></div>
-          <div class="status-row"><b>moq-dev-rs</b><span class="state todo">7/9 to 9/9</span><span class="note">cdn.moq.dev: quinn passes all; the quiche build missed 2 subscribe answers in the latest run, cause not yet known</span></div>
+          <div class="status-row"><b>moq-dev-rs</b><span class="state todo">7/9 to 9/9</span><span class="note">cdn.moq.dev: quinn passes all; the quiche build missed 2 subscribe answers in the latest run, cause undetermined</span></div>
           <div class="status-row"><b>moq-rs (Cloudflare)</b><span class="state todo">8/9</span><span class="note">Refuses a second publisher of the same namespace; the hosted relay also ends a raw QUIC session when a namespace is withdrawn</span></div>
-          <div class="status-row"><b>moqx</b><span class="state todo">8/9</span><span class="note">Doesn't show new subscribers a namespace another publisher still holds</span></div>
-          <div class="status-row"><b>moxygen</b><span class="state todo">8/9</span><span class="note">Doesn't show new subscribers a namespace another publisher still holds</span></div>
-          <div class="status-row"><b>quiche-moq</b><span class="state todo">8/9</span><span class="note">Answers a rendezvous timeout with error 0x10, not TIMEOUT; the hosted relay was unreachable from CI</span></div>
-          <div class="status-row"><b>stitcher-moq</b><span class="state todo">8/9</span><span class="note">Answers a rendezvous timeout with error 0x10, not TIMEOUT</span></div>
+          <div class="status-row"><b>moqx</b><span class="state todo">8/9</span><span class="note">Omits an active namespace from discovery for new subscribers</span></div>
+          <div class="status-row"><b>moxygen</b><span class="state todo">8/9</span><span class="note">Omits an active namespace from discovery for new subscribers</span></div>
+          <div class="status-row"><b>quiche-moq</b><span class="state todo">8/9</span><span class="note">Returns error 0x10 for a rendezvous timeout instead of TIMEOUT; the hosted relay was unreachable from CI</span></div>
+          <div class="status-row"><b>stitcher-moq</b><span class="state todo">8/9</span><span class="note">Returns error 0x10 for a rendezvous timeout instead of TIMEOUT</span></div>
           <div class="status-row"><b>imquic</b><span class="state todo">6/9 to 8/9</span><span class="note">Refuses the runner's shared test namespace as already published</span></div>
           <div class="status-row"><b>libquicr</b><span class="state todo">6/9 to 7/9</span><span class="note">Answers SUBSCRIBE_OK where the tests expect an error</span></div>
           </div>
@@ -423,61 +465,6 @@ session.<span class="f">subscribe</span>(
       </div>
     </div>
   </section>
-
-  <section class="section compact">
-    <div class="wrap">
-      <div class="cta-band" data-reveal>
-        <div>
-          <h2>Live demo</h2>
-          <p>Publish a camera or screen with sound from the browser through Cloudflare's relay, and watch it from another browser.</p>
-        </div>
-        <div class="actions">
-          <a class="button primary" href="/demo/">Open the live demo</a>
-          <a class="button" href="https://github.com/dineshadhi/moqqy">Read the code</a>
-        </div>
-      </div>
-    </div>
-  </section>
 </main>
-
-<footer class="site-footer">
-  <div class="wrap">
-    <div class="cols">
-      <div>
-        <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">moqqy</a>
-        <p>Media over QUIC Transport for Rust and the browser.</p>
-      </div>
-      <div>
-        <h4>Project</h4>
-        <ul>
-          <li><a href="https://github.com/dineshadhi/moqqy">GitHub</a></li>
-          <li><a href="https://crates.io/crates/moqqy">crates.io</a></li>
-          <li><a href="https://docs.rs/moqqy">API docs</a></li>
-          <li><a href="https://github.com/dineshadhi/moqqy/blob/main/CHANGELOG.md">Changelog</a></li>
-        </ul>
-      </div>
-      <div>
-        <h4>Learn</h4>
-        <ul>
-          <li><a href="/demo/">Live demo</a></li>
-          <li><a href="#start">Get started</a></li>
-          <li><a href="https://github.com/dineshadhi/moqqy/blob/main/docs/design.md">Design notes</a></li>
-        </ul>
-      </div>
-      <div>
-        <h4>Protocol</h4>
-        <ul>
-          <li><a href="https://datatracker.ietf.org/doc/draft-ietf-moq-transport/">MoQ Transport draft</a></li>
-          <li><a href="https://datatracker.ietf.org/wg/moq/about/">IETF MoQ working group</a></li>
-          <li><a href="https://developers.cloudflare.com/moq/">Cloudflare MoQ</a></li>
-        </ul>
-      </div>
-    </div>
-    <div class="legal">
-      <span>Licensed under MIT or Apache-2.0.</span>
-      <span>Not affiliated with the IETF or Cloudflare.</span>
-    </div>
-  </div>
-</footer>
-</body>
-</html>
+<footer><a class="brand" href="/"><img src="/favicon.svg" alt="">moqqy</a><span>MIT or Apache-2.0</span><a href="https://crates.io/crates/moqqy">Crates.io</a><a href="https://github.com/dineshadhi/moqqy">GitHub</a><a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">IETF draft 18</a></footer>
+</body></html>
