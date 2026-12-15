@@ -6,7 +6,9 @@
 //! longest prefix of the track's namespace, however many subscribers it has
 //! downstream, and fans the objects out with a [`Publisher`], keeping each
 //! object's group and subgroup and passing on end-of-group and end-of-track
-//! markers. Objects of the previous group that arrive after the next group
+//! markers. Objects that arrive as datagrams go out as datagrams. A
+//! subscriber that asks for FORWARD 0 is accepted but sent no objects.
+//! Objects of the previous group that arrive after the next group
 //! has started are still forwarded. Subscribers
 //! that join a track already flowing start at the group in progress, which
 //! the relay keeps. When a track's last subscriber leaves, the relay
@@ -38,7 +40,7 @@
 
 use crate::coding::param;
 use crate::coding::{Kvps, Location, TrackNamespace};
-use crate::data::ObjectStatus;
+use crate::data::{DatagramContent, ObjectStatus};
 use crate::message::{request_error, ParamsExt, SubscriptionFilter};
 use crate::pubsub::{JoinAt, Publisher, PublisherEvent, SessionId, SessionSet};
 use crate::session::SessionEvent;
@@ -248,22 +250,40 @@ impl Relay {
                 };
                 if let Some(p) = self.downstream.get_mut(&key.0) {
                     let at = Location::new(o.group_id, o.object_id);
-                    // Datagrams have no subgroup; they go out on subgroup 0.
+                    // Objects that came as datagrams go out as datagrams.
                     let subgroup = o.subgroup_id.unwrap_or(0);
                     // Objects from before the previous group, or that go
                     // backwards within their subgroup, are dropped.
-                    match o.status {
-                        None | Some(ObjectStatus::Normal) => p.write_object_at(
+                    if o.datagram {
+                        let content = match o.status {
+                            Some(s) => DatagramContent::Status(s),
+                            None => DatagramContent::Payload(o.payload.clone()),
+                        };
+                        p.write_datagram_at(
                             sessions,
                             &key.1,
                             at,
-                            subgroup,
+                            o.end_of_group,
                             o.properties.clone(),
-                            o.payload.clone(),
-                        ),
-                        Some(status) => p.write_status_at(sessions, &key.1, at, subgroup, status),
+                            content,
+                        )
+                        .ok();
+                    } else {
+                        match o.status {
+                            None | Some(ObjectStatus::Normal) => p.write_object_at(
+                                sessions,
+                                &key.1,
+                                at,
+                                subgroup,
+                                o.properties.clone(),
+                                o.payload.clone(),
+                            ),
+                            Some(status) => {
+                                p.write_status_at(sessions, &key.1, at, subgroup, status)
+                            }
+                        }
+                        .ok();
                     }
-                    .ok();
                 }
                 // A new group ends the subscriptions whose range is over;
                 // if that was the last one, stop pulling the track.

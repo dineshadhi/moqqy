@@ -5,7 +5,7 @@ mod common;
 
 use common::{backend_pairs, pki};
 use moqqy::coding::{param, Kvps, Location, TrackNamespace};
-use moqqy::data::{ObjectStatus, SubgroupHeader};
+use moqqy::data::{Datagram, DatagramContent, ObjectStatus, SubgroupHeader};
 use moqqy::io::{Client, ClientOptions, Server, ServerOptions};
 use moqqy::message::{request_error, SubscriptionFilter};
 use moqqy::pubsub::{Publisher, PublisherEvent, Subscriber, SubscriberEvent};
@@ -424,11 +424,13 @@ fn pump(
                 Some(st) => format!("{st:?}"),
                 None => String::from_utf8_lossy(&o.payload).into_owned(),
             };
+            // Datagrams show as subgroup "d", and "!" ends their group.
             got.push(format!(
-                "{}/{}/{} {what}",
+                "{}/{}/{} {what}{}",
                 o.group_id,
-                o.subgroup_id.unwrap(),
-                o.object_id
+                o.subgroup_id.map_or("d".to_string(), |s| s.to_string()),
+                o.object_id,
+                if o.end_of_group { "!" } else { "" }
             ));
         }
     }
@@ -787,5 +789,114 @@ fn relay_serves_a_track_pushed_with_publish() {
             }
             stop();
         }
+    }
+}
+
+#[test]
+fn relay_forwards_datagrams_as_datagrams_and_holds_back_forward_zero() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let relay = Running::start(sb);
+        let mut p = connect(cb, relay.port, &relay.ca, false);
+        let (s, ep) = p.session();
+        s.publish_namespace(ep, TrackNamespace::from_path("live/dg"), Kvps::new())
+            .unwrap();
+        p.flush().unwrap();
+        relay.logged(|e| matches!(e, RelayEvent::Announced { .. }));
+
+        // A subscriber that takes objects, and one with FORWARD 0.
+        let mut c = connect(cb, relay.port, &relay.ca, true);
+        let (s, ep) = c.session();
+        s.subscribe(
+            ep,
+            TrackNamespace::from_path("live/dg"),
+            b"video".to_vec(),
+            Kvps::new(),
+        )
+        .unwrap();
+        c.flush().unwrap();
+        let alias = 4;
+        let mut got = Vec::new();
+        let accepted = std::cell::Cell::new(false);
+        pump(
+            &mut p,
+            &mut c,
+            &mut got,
+            |p, e| {
+                if let SessionEvent::SubscribeRequested { request_id, .. } = e {
+                    let (s, ep) = p.session();
+                    s.accept_subscribe(ep, request_id, alias, None, Kvps::new())
+                        .unwrap();
+                    p.flush().unwrap();
+                    accepted.set(true);
+                }
+            },
+            |_| accepted.get(),
+        );
+        relay.logged(|e| matches!(e, RelayEvent::Subscribed { .. }));
+
+        let mut z = connect(cb, relay.port, &relay.ca, false);
+        let mut params = Kvps::new();
+        params.set_int(param::FORWARD, 0);
+        let (s, ep) = z.session();
+        s.subscribe(
+            ep,
+            TrackNamespace::from_path("live/dg"),
+            b"video".to_vec(),
+            params,
+        )
+        .unwrap();
+        z.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "no SUBSCRIBE_OK for FORWARD 0");
+            p.poll(Duration::from_millis(1)).unwrap();
+            if let Some(SessionEvent::SubscribeOk { .. }) =
+                z.poll(Duration::from_millis(1)).unwrap()
+            {
+                break;
+            }
+        }
+
+        let (s, ep) = p.session();
+        let dg = |object_id, end_of_group, payload: &'static [u8]| Datagram {
+            track_alias: alias,
+            group_id: 0,
+            object_id,
+            publisher_priority: None,
+            properties: Kvps::new(),
+            end_of_group,
+            content: DatagramContent::Payload(payload.into()),
+        };
+        s.send_datagram(ep, &dg(0, false, b"a")).unwrap();
+        s.send_datagram(ep, &dg(1, true, b"b")).unwrap();
+        p.flush().unwrap();
+        let ignore = |_: &mut Client, _: SessionEvent| {};
+        pump(&mut p, &mut c, &mut got, ignore, |g| g.len() == 2);
+        // Then a group on a stream, after the datagrams' group.
+        let (s, ep) = p.session();
+        let g1 = s
+            .open_subgroup(ep, &SubgroupHeader::new(alias, 1, 0, 0))
+            .unwrap();
+        s.write_object(ep, g1, 0, &Kvps::new(), b"c").unwrap();
+        p.flush().unwrap();
+        pump(&mut p, &mut c, &mut got, ignore, |g| g.len() == 3);
+        got.sort();
+        assert_eq!(got, ["0/d/0 a", "0/d/1 b!", "1/0/0 c"]);
+
+        // The FORWARD 0 subscriber got none of it.
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            p.poll(Duration::from_millis(1)).unwrap();
+            c.poll(Duration::from_millis(1)).unwrap();
+            if let Some(SessionEvent::Object(o)) = z.poll(Duration::from_millis(1)).unwrap() {
+                panic!("FORWARD 0 subscriber got {o:?}");
+            }
+        }
+
+        z.close(0, "bye").unwrap();
+        c.close(0, "bye").unwrap();
+        p.close(0, "bye").unwrap();
+        relay.stop();
     }
 }
