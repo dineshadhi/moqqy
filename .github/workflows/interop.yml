@@ -132,9 +132,9 @@ jobs:
           # The artifact holds every log; these are the ones worth reading.
           for f in results/*/*.log; do
             [ -f "$f" ] || continue
-            if grep -qE '^not ok|FAILED|TIMEOUT|Bail out' "$f"; then
+            if grep -qiE 'not ok|fail|timeout|bail out' "$f"; then
               echo "::group::${f#results/*/}"
-              tail -n 150 "$f"
+              tail -n 300 "$f"
               echo "::endgroup::"
             fi
           done
