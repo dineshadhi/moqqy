@@ -48,6 +48,12 @@ impl SessionSet for One<'_> {
     }
 }
 
+/// How many groups before the one in progress a relay keeps open, so
+/// objects that arrive late still go out. A peer sends each group on
+/// streams of its own, and a later group's stream can overtake the end of
+/// an earlier one.
+pub const LATE_GROUPS: u64 = 4;
+
 /// Where a new subscriber starts when it asks for the largest object or
 /// gives no filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,9 +129,10 @@ struct Track {
     priority: u8,
     /// The group in progress, if any object has been written.
     group: Option<u64>,
-    /// The group before it, kept open for objects that arrive late. Only
-    /// the `write_*_at` methods keep one, as a relay needs.
-    prev: Option<u64>,
+    /// The oldest group still open for objects that arrive late. Only the
+    /// `write_*_at` methods keep earlier groups open, as a relay needs;
+    /// otherwise it is the group in progress.
+    oldest: Option<u64>,
     /// Where [`Publisher::write`] puts its next object in `group`.
     next_object: u64,
     /// Each subgroup of the open groups, by (group, subgroup).
@@ -164,8 +171,8 @@ struct Sub {
 /// [`Publisher::write`] makes the objects itself, in order. A relay that
 /// passes on what it receives uses [`Publisher::write_object_at`] and
 /// [`Publisher::write_status_at`] instead: objects of different subgroups
-/// may interleave, and the group before the one in progress stays open for
-/// objects that arrive after the next group has started.
+/// may interleave, and the [`LATE_GROUPS`] groups before the one in progress
+/// stay open for objects that arrive after a later group has started.
 #[derive(Debug)]
 pub struct Publisher {
     namespace: TrackNamespace,
@@ -203,7 +210,7 @@ impl Publisher {
         let t = self.tracks.entry(name.into()).or_insert(Track {
             priority,
             group: None,
-            prev: None,
+            oldest: None,
             next_object: 0,
             progress: BTreeMap::new(),
             cache: Vec::new(),
@@ -431,9 +438,10 @@ impl Publisher {
     /// Writes an object at a location and subgroup the caller chooses, as a
     /// relay does with what it receives.
     ///
-    /// A later group starts that group, and the group that was in progress
-    /// stays open for objects that arrive late; anything older is refused
-    /// with [`PublishError::GroupNotAfter`]. Within a subgroup the object
+    /// A later group starts that group, and the [`LATE_GROUPS`] groups
+    /// before it stay open for objects that arrive late, as they do when a
+    /// peer sends its groups on streams of their own; anything older is
+    /// refused with [`PublishError::GroupNotAfter`]. Within a subgroup the object
     /// id must go up ([`PublishError::ObjectNotAfter`]); ids may skip, and
     /// subgroups may interleave.
     pub fn write_object_at(
@@ -547,7 +555,7 @@ impl Publisher {
     }
 
     /// Starts `group` if it is later than the group in progress; refuses
-    /// one older than the group before it.
+    /// one older than the groups still open.
     fn advance_group(
         &mut self,
         sessions: &mut impl SessionSet,
@@ -557,7 +565,7 @@ impl Publisher {
         let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
         match t.group {
             Some(g) if group == g => {}
-            Some(_) if t.prev == Some(group) => {}
+            Some(g) if group < g && t.oldest.is_some_and(|o| group >= o) => {}
             Some(g) if group < g => return Err(PublishError::GroupNotAfter),
             _ => self.begin_group(sessions, track, group, true),
         }
@@ -646,24 +654,33 @@ impl Publisher {
         Ok(())
     }
 
-    /// Moves the track to `group`. Closes the streams of the group that was
-    /// in progress, unless `keep_prev`, which keeps that group open for
-    /// objects that arrive late and closes the one before it instead. Ends
-    /// subscriptions whose range is over.
+    /// Moves the track to `group`. Closes the streams of the groups before
+    /// it, unless `keep_late`, which keeps the last [`LATE_GROUPS`] of them
+    /// open for objects that arrive late. A group once closed stays closed.
+    /// Ends subscriptions whose range is over.
     fn begin_group(
         &mut self,
         sessions: &mut impl SessionSet,
         track: &[u8],
         group: u64,
-        keep_prev: bool,
+        keep_late: bool,
     ) {
         let t = self.tracks.get_mut(track).expect("caller checked");
-        let prev = if keep_prev { t.group } else { None };
-        t.prev = prev;
+        let oldest = if keep_late {
+            let floor = group.saturating_sub(LATE_GROUPS);
+            // Groups closed before stay closed.
+            match t.oldest {
+                Some(o) => o.max(floor),
+                None => floor,
+            }
+        } else {
+            group
+        };
+        t.oldest = Some(oldest);
         t.group = Some(group);
         t.next_object = 0;
         t.cache.clear();
-        t.progress.retain(|&(g, _), _| Some(g) == prev);
+        t.progress.retain(|&(g, _), _| g >= oldest);
         let mut ended = Vec::new();
         for (&(session, rid), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
             let Some((s, ep)) = sessions.session(session) else {
@@ -672,13 +689,13 @@ impl Publisher {
             };
             let over = sub.end_group.is_some_and(|e| group > e);
             sub.open.retain(|&(g, _), st| {
-                let keep = !over && Some(g) == prev;
+                let keep = !over && g >= oldest;
                 if !keep {
                     s.close_subgroup(ep, *st).ok();
                 }
                 keep
             });
-            sub.skip.retain(|&(g, _)| Some(g) == prev);
+            sub.skip.retain(|&(g, _)| g >= oldest);
             if over {
                 s.publish_done(
                     ep,

@@ -522,6 +522,90 @@ fn relay_forwards_late_objects_subgroups_and_end_of_group() {
     }
 }
 
+#[test]
+fn relay_forwards_objects_that_arrive_groups_late() {
+    for (cb, sb) in backend_pairs() {
+        eprintln!("pair {cb:?}->{sb:?}");
+        let relay = Running::start(sb);
+        let mut p = connect(cb, relay.port, &relay.ca, false);
+        let (s, ep) = p.session();
+        s.publish_namespace(ep, TrackNamespace::from_path("live/late"), Kvps::new())
+            .unwrap();
+        p.flush().unwrap();
+        relay.logged(|e| matches!(e, RelayEvent::Announced { .. }));
+
+        let mut c = connect(cb, relay.port, &relay.ca, true);
+        let mut sc = Subscriber::new();
+        subscribe(&mut c, &mut sc, "live/late");
+        let alias = 5;
+        let mut got = Vec::new();
+        let accepted = std::cell::Cell::new(false);
+        pump(
+            &mut p,
+            &mut c,
+            &mut got,
+            |p, e| {
+                if let SessionEvent::SubscribeRequested { request_id, .. } = e {
+                    let (s, ep) = p.session();
+                    s.accept_subscribe(ep, request_id, alias, None, Kvps::new())
+                        .unwrap();
+                    p.flush().unwrap();
+                    accepted.set(true);
+                }
+            },
+            |_| accepted.get(),
+        );
+        relay.logged(|e| matches!(e, RelayEvent::Subscribed { .. }));
+
+        let ignore = |_: &mut Client, _: SessionEvent| {};
+        let (s, ep) = p.session();
+        let g0 = s
+            .open_subgroup(ep, &SubgroupHeader::new(alias, 0, 0, 0))
+            .unwrap();
+        s.write_object(ep, g0, 0, &Kvps::new(), b"a").unwrap();
+        p.flush().unwrap();
+        pump(&mut p, &mut c, &mut got, ignore, |g| g.len() == 1);
+
+        // Three later groups overtake the rest of group 0.
+        for g in 1..=3 {
+            let (s, ep) = p.session();
+            let st = s
+                .open_subgroup(ep, &SubgroupHeader::new(alias, g, 0, 0))
+                .unwrap();
+            s.write_object(ep, st, 0, &Kvps::new(), b"b").unwrap();
+            s.close_subgroup(ep, st).unwrap();
+            p.flush().unwrap();
+            pump(&mut p, &mut c, &mut got, ignore, |got| {
+                got.len() == 1 + g as usize
+            });
+        }
+
+        let (s, ep) = p.session();
+        s.write_object(ep, g0, 1, &Kvps::new(), b"late").unwrap();
+        s.write_status(ep, g0, 2, ObjectStatus::EndOfGroup).unwrap();
+        s.close_subgroup(ep, g0).unwrap();
+        p.flush().unwrap();
+        pump(&mut p, &mut c, &mut got, ignore, |g| g.len() == 6);
+
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "0/0/0 a",
+                "0/0/1 late",
+                "0/0/2 EndOfGroup",
+                "1/0/0 b",
+                "2/0/0 b",
+                "3/0/0 b"
+            ]
+        );
+
+        c.close(0, "bye").unwrap();
+        p.close(0, "bye").unwrap();
+        relay.stop();
+    }
+}
+
 /// Starts a relay on `sb`; returns its port, the CA and a stop handle.
 fn start_relay(sb: Backend) -> (u16, CertificateDer<'static>, impl FnOnce()) {
     let pki = pki();
