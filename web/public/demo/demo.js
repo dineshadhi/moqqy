@@ -588,7 +588,7 @@ async function init() {
   const params = new URLSearchParams(location.search);
   if (openInfo) {
     $("pub-hint-text").textContent =
-      `No token needed: the site runs a quick bot check, then gives you a random broadcast name. Broadcasts stop after ${duration(openInfo.maxSeconds)} and anyone with the link can watch while you're live.`;
+      `No sign-up. After a quick bot check you get a random broadcast name. You can stay live for ${duration(openInfo.maxSeconds)}, and anyone with the link can watch.`;
     // Start loading the check now, so it is ready by the time they click.
     loadTurnstile().catch(() => {});
   } else {

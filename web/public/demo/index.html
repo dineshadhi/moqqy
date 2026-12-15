@@ -46,10 +46,8 @@
     <div>
       <h1>Live video and audio over <span class="grad-text">MoQ</span></h1>
       <p>
-        Publish your camera or screen with your microphone through a draft-18
-        relay, and watch it in another tab or on another device. The browser
-        encodes with WebCodecs and moqqy's browser client carries it over
-        WebTransport.
+        Go live with your camera or screen, then open the link in another tab
+        or on your phone to watch.
       </p>
     </div>
     <div class="meta" aria-label="What this demo uses">
@@ -109,7 +107,7 @@
         </div>
         <p class="hint">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-          <span id="pub-hint-text">No token needed: the site runs a quick bot check, then gives you a random broadcast name. Anyone with the link can watch while you're live.</span>
+          <span id="pub-hint-text">No sign-up. After a quick bot check you get a random broadcast name, and anyone with the link can watch while you're live.</span>
         </p>
       </section>
 
@@ -155,15 +153,15 @@
   <div class="demo-notes">
     <div>
       <h3>How it works</h3>
-      <p>Each group of pictures starts with a keyframe and travels on its own QUIC stream. When a new viewer subscribes, the publisher starts a fresh group so playback begins at once.</p>
+      <p>Video goes out in short chunks, each on its own QUIC stream and each starting with a keyframe. When someone new starts watching, the publisher starts a new chunk so they don't wait.</p>
     </div>
     <div>
       <h3>Browser support</h3>
-      <p>Needs WebTransport and WebCodecs. Tested in Chrome and Firefox on every change; other browsers with both should work too.</p>
+      <p>You need a browser with WebTransport and WebCodecs. CI tests it in Chrome and Firefox on every change.</p>
     </div>
     <div>
       <h3>About the delay figure</h3>
-      <p>It compares the publisher's clock with the viewer's, so it is only exact when both clocks are in sync.</p>
+      <p>It compares the two computers' clocks, so it's only as accurate as they are.</p>
     </div>
   </div>
 </main>
