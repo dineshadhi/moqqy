@@ -227,7 +227,7 @@ of it. TRACK_STATUS is refused for now.
 | Blocking client and server (`io::Client`, `io::Server`) | Done; the server takes both transports on one port |
 | Publisher and subscriber helpers (`pubsub`) | Done; fan-out, late joiners at the group in progress |
 | Relay (`relay`, `moqqy-relay`) | Done for SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, FETCH (passed to the publisher, joining included) and RENDEZVOUS_TIMEOUT; no auth |
-| [MoQ interop runner](https://github.com/englishm/moq-interop-runner) | `moqqy-test-client` passes its 9 draft-18 cases against `moqqy-relay`; the Interop workflow runs it against the other implementations |
+| [MoQ interop runner](https://github.com/englishm/moq-interop-runner) | 16 other clients pass every case they run through `moqqy-relay`; see [Interoperability](#interoperability) |
 | SUBSCRIBE_TRACKS | `Session::subscribe_tracks` and `publish_blocked`; served by the relay |
 | FETCH | Standalone and joining: `Session::fetch`, and `accept_fetch`, `open_fetch`, `write_fetch` and `finish_fetch` to answer one; `Publisher` answers from the group it keeps |
 | Async drivers (`tokio` feature) | Done for tokio: `moqqy::tokio::Client` and `Server`, cancel-safe |
@@ -235,6 +235,57 @@ of it. TRACK_STATUS is refused for now.
 The API may change before 1.0, and MoQT itself is still an IETF draft. See
 [docs/design.md](https://github.com/dineshadhi/moqqy/blob/main/docs/design.md) for how the layers fit together and
 [CHANGELOG.md](https://github.com/dineshadhi/moqqy/blob/main/CHANGELOG.md) for what changed.
+
+## Interoperability
+
+The [Interop workflow](https://github.com/dineshadhi/moqqy/actions/workflows/interop.yml)
+runs the [MoQ interop runner](https://github.com/englishm/moq-interop-runner)
+at draft-18 on every pull request that changes the code, and weekly. It runs
+both directions, over raw QUIC and WebTransport, and moqqy's client in both
+its quinn and quiche builds. moqqy against itself passes every case. These are the results of the run on December 15, 2026.
+
+**Other clients through `moqqy-relay`.** Every client passes every case it
+runs on each transport it supports.
+
+| Client | Raw QUIC | WebTransport |
+|--------|----------|--------------|
+| aiomoqt | 37/37 | 37/37 |
+| imquic | 7/7 | 7/7 |
+| moq-dev-js | not supported by its client | 8/8 |
+| moq-dev-rs | 8/8 | 8/8 |
+| moq-net-media-ts | 21/21 | 21/21 |
+| moq-playa | 6/6 | 6/6 |
+| moq-rs (Cloudflare, draft-18) | 18/18 | 18/18 |
+| moq-wasm | 9/9 | 9/9 |
+| moq5 | 6/6 | 6/6 |
+| moqlivemock | 6/6 | 6/6 |
+| moqtopus | 6/6 | not supported by its client |
+| moqx | 7/7 | 7/7 |
+| moxygen | 7/7 | 7/7 |
+| quic-zig | 18/18 | 18/18 |
+| stitcher-moq | 7/7 | 7/7 |
+| stitcher-moq-media | 6/6 | 6/6 |
+
+**`moqqy-test-client` against other relays.** Out of the runner's 9 cases.
+Each failure is the relay's own behaviour; the same case passes against
+`moqqy-relay` and against the relays with a full score.
+
+| Relay | Passed | What the relay does |
+|-------|--------|---------------------|
+| aiomoqt-relay | 9/9 | |
+| moq-dev-rs (cdn.moq.dev) | 9/9 | |
+| moq-ng (Cloudflare) | 9/9 | |
+| moq-wasm | 9/9 | |
+| moqlivemock | 9/9 | |
+| Oracle relay | 9/9 | |
+| quic-zig | 9/9 | |
+| moq-rs (Cloudflare, draft-18) | 8/9 | Refuses a second publisher of the same namespace; the hosted relay also ends a raw QUIC session when a namespace is withdrawn (7/9 there) |
+| moqx | 8/9 | Doesn't announce a namespace that another publisher still holds to new subscribers |
+| moxygen | 8/9 | Same as moqx |
+| quiche-moq | 8/9 | Answers a rendezvous timeout with error 0x10 instead of TIMEOUT (0x2); the hosted relay wasn't reachable from CI |
+| stitcher-moq | 8/9 | Same rendezvous error code as quiche-moq |
+| imquic | 6/9 to 8/9 | Refuses the runner's shared `moq-test/interop` namespace as already published |
+| libquicr | 6/9 | Answers SUBSCRIBE_OK where the cases expect SUBSCRIBE_ERROR |
 
 ## Contributing
 
