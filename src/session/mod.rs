@@ -35,7 +35,7 @@ use crate::message::{
 use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
 use bytes::{Buf, Bytes};
 use std::collections::{HashMap, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// MoQT session termination codes (draft-18, section 3.4).
 pub mod close_code {
@@ -317,6 +317,35 @@ pub struct Session {
     held_bytes: usize,
     /// Reused for stream reads.
     scratch: Vec<u8>,
+    /// Data streams per track alias: how many have started, and how many of
+    /// those are still open.
+    alias_streams: HashMap<u64, AliasStreams>,
+    /// PUBLISH_DONEs held until the data streams they count have arrived
+    /// and ended, so no object comes after the end of its subscription.
+    pending_done: Vec<PendingDone>,
+    /// The time of the event being handled.
+    now: Option<Instant>,
+}
+
+/// How long a PUBLISH_DONE waits for the data streams it counts. A peer
+/// whose count is wrong (or whose streams were reset before their header)
+/// must not hold the subscription open for ever.
+const DONE_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Default, Clone, Copy)]
+struct AliasStreams {
+    seen: u64,
+    open: u64,
+}
+
+#[derive(Debug)]
+struct PendingDone {
+    request_id: u64,
+    track_alias: u64,
+    stream_count: u64,
+    event: SessionEvent,
+    /// Reported anyway after this time.
+    deadline: Option<Instant>,
 }
 
 impl Session {
@@ -351,6 +380,9 @@ impl Session {
             held: Vec::new(),
             held_bytes: 0,
             scratch: vec![0; READ_CHUNK],
+            alias_streams: HashMap::new(),
+            pending_done: Vec::new(),
+            now: None,
         }
     }
 
@@ -389,6 +421,7 @@ impl Session {
         if conn != self.connection() || self.state == State::Closed {
             return;
         }
+        self.now = Some(now);
         let mut tev = Vec::new();
         self.transport.handle(ep, now, conn, event, &mut tev);
         for e in tev {
@@ -397,6 +430,7 @@ impl Session {
                 return;
             }
         }
+        self.release_done();
     }
 
     fn fail(&mut self, ep: &mut Endpoint, now: Instant, code: u64, reason: &str) {
@@ -408,6 +442,9 @@ impl Session {
     fn closed(&mut self, reason: String) {
         if self.state != State::Closed {
             self.state = State::Closed;
+            for p in std::mem::take(&mut self.pending_done) {
+                self.events.push_back(p.event);
+            }
             self.events.push_back(SessionEvent::Closed { reason });
         }
     }
@@ -663,7 +700,7 @@ impl Session {
                 Ok(Read::Blocked) => break false,
                 Err(_) => {
                     // A reset data stream just ends; objects already seen stand.
-                    self.data_in.remove(&id);
+                    self.data_stream_ended(id);
                     return Ok(());
                 }
             }
@@ -687,6 +724,9 @@ impl Session {
             };
             match ev {
                 DataEvent::Subgroup(h) => {
+                    let n = self.alias_streams.entry(h.track_alias).or_default();
+                    n.seen += 1;
+                    n.open += 1;
                     d.subgroup_id = match h.subgroup_id {
                         SubgroupId::Zero => Some(0),
                         SubgroupId::Explicit(s) => Some(s),
@@ -752,15 +792,82 @@ impl Session {
             self.emit_object(o);
         }
         if let Some(reason) = failed {
-            self.data_in.remove(&id);
+            self.data_stream_ended(id);
             let _ = self.transport.stop(ep, id, 0);
             return Err(reason);
         }
         if fin || self.data_in.get(&id).is_some_and(|d| d.dec.is_done()) {
-            self.data_in.remove(&id);
+            self.data_stream_ended(id);
             self.transport.forget(id);
         }
         Ok(())
+    }
+
+    /// Drops a finished data stream and releases any PUBLISH_DONE that was
+    /// waiting for it.
+    fn data_stream_ended(&mut self, id: StreamId) {
+        let Some(d) = self.data_in.remove(&id) else {
+            return;
+        };
+        let Some(h) = d.header else { return };
+        if let Some(n) = self.alias_streams.get_mut(&h.track_alias) {
+            n.open = n.open.saturating_sub(1);
+            // Keep the count while a SUBSCRIBE_OK may still name this alias.
+            if n.open == 0
+                && !self.aliases.contains_key(&h.track_alias)
+                && !self.awaiting_subscribe_ok()
+            {
+                self.alias_streams.remove(&h.track_alias);
+            }
+        }
+        self.release_done();
+    }
+
+    /// True while a data stream counted by a PUBLISH_DONE may still bring
+    /// objects for `alias`.
+    fn streams_pending(&self, alias: u64, stream_count: u64) -> bool {
+        let n = self.alias_streams.get(&alias).copied().unwrap_or_default();
+        n.open > 0 || n.seen < stream_count
+    }
+
+    /// Reports the PUBLISH_DONEs whose data streams have all ended, and
+    /// forgets their aliases.
+    fn release_done(&mut self) {
+        if self.pending_done.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_done);
+        for p in pending {
+            let overdue = matches!((p.deadline, self.now), (Some(d), Some(now)) if now >= d);
+            if !overdue && self.streams_pending(p.track_alias, p.stream_count) {
+                self.pending_done.push(p);
+                continue;
+            }
+            self.events.push_back(p.event);
+            if !self.by_request.contains_key(&p.request_id) {
+                self.forget_alias(p.request_id);
+            }
+        }
+    }
+
+    /// Forgets the aliases of a request, unless a held PUBLISH_DONE still
+    /// needs them.
+    fn forget_alias(&mut self, rid: u64) {
+        if self.pending_done.iter().any(|p| p.request_id == rid) {
+            return;
+        }
+        let gone: Vec<u64> = self
+            .aliases
+            .iter()
+            .filter(|(_, v)| **v == rid)
+            .map(|(a, _)| *a)
+            .collect();
+        for a in gone {
+            self.aliases.remove(&a);
+            if self.alias_streams.get(&a).is_some_and(|n| n.open == 0) {
+                self.alias_streams.remove(&a);
+            }
+        }
     }
 
     /// Queues an object, or holds it while its alias may still be unknown.
@@ -792,10 +899,16 @@ impl Session {
     /// Releases held objects that now have a known alias, and all of them
     /// once no SUBSCRIBE waits for an answer.
     fn release_held(&mut self) {
+        let waiting = self.awaiting_subscribe_ok();
+        if !waiting {
+            // Counts for aliases that no answer named are no longer needed.
+            let aliases = &self.aliases;
+            self.alias_streams
+                .retain(|a, n| n.open > 0 || aliases.contains_key(a));
+        }
         if self.held.is_empty() {
             return;
         }
-        let waiting = self.awaiting_subscribe_ok();
         let held = std::mem::take(&mut self.held);
         self.held_bytes = 0;
         for mut o in held {
@@ -855,7 +968,7 @@ impl Session {
         if !r.done {
             self.events.push_back(ev);
         }
-        self.aliases.retain(|_, v| *v != rid);
+        self.forget_alias(rid);
         self.release_held();
     }
 
@@ -1026,8 +1139,10 @@ impl Session {
                 retry_interval,
                 reason: reason.0,
             },
+            // A subscription ends with PUBLISH_DONE whether it began with
+            // our SUBSCRIBE or the peer's PUBLISH.
             (
-                ReqKind::Subscribe,
+                ReqKind::Subscribe | ReqKind::PublishReceived,
                 Message::PublishDone(PublishDone {
                     status_code,
                     stream_count,
@@ -1039,7 +1154,9 @@ impl Session {
                 stream_count,
                 reason: reason.0,
             },
-            (ReqKind::Subscribed, Message::Unsubscribe) => {
+            // The subscriber can cancel a PUBLISH it accepted, as it can a
+            // SUBSCRIBE.
+            (ReqKind::Subscribed | ReqKind::Publish, Message::Unsubscribe) => {
                 SessionEvent::Unsubscribed { request_id: rid }
             }
             (ReqKind::NamespacePublished, Message::PublishNamespaceDone) => {
@@ -1064,7 +1181,28 @@ impl Session {
             r.answered = true;
             r.done |= ends;
         }
-        self.events.push_back(ev);
+        // PUBLISH_DONE can overtake the data it counts: hold it until the
+        // subscription's streams have arrived and ended.
+        let held = match &ev {
+            SessionEvent::PublishDone { stream_count, .. } => self
+                .aliases
+                .iter()
+                .find(|(_, v)| **v == rid)
+                .map(|(a, _)| *a)
+                .filter(|a| self.streams_pending(*a, *stream_count))
+                .map(|a| (a, *stream_count)),
+            _ => None,
+        };
+        match held {
+            Some((track_alias, stream_count)) => self.pending_done.push(PendingDone {
+                request_id: rid,
+                track_alias,
+                stream_count,
+                event: ev,
+                deadline: self.now.map(|t| t + DONE_GRACE),
+            }),
+            None => self.events.push_back(ev),
+        }
         // Objects that overtook SUBSCRIBE_OK follow it.
         self.release_held();
         if ends {
@@ -1238,7 +1376,8 @@ impl Session {
     /// Cancels a subscription: sends UNSUBSCRIBE and ends the stream.
     pub fn unsubscribe(&mut self, ep: &mut Endpoint, request_id: u64) -> Result<(), SessionError> {
         self.reply(ep, request_id, Message::Unsubscribe, true)?;
-        self.aliases.retain(|_, v| *v != request_id);
+        self.pending_done.retain(|p| p.request_id != request_id);
+        self.forget_alias(request_id);
         Ok(())
     }
 
