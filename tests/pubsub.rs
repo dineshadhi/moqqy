@@ -305,6 +305,40 @@ fn start_group_only_moves_forward() {
     assert_eq!(p.position(b"t"), Some(Location::new(101, 1)));
 }
 
+#[test]
+fn late_objects_are_taken_for_the_last_few_groups() {
+    use moqqy::pubsub::{PublishError, LATE_GROUPS};
+    assert_eq!(LATE_GROUPS, 4);
+    let mut p = Publisher::new(TrackNamespace::from_path("relayed"));
+    p.add_track("t", 0);
+    let at = |p: &mut Publisher, g, o| {
+        p.write_object_at(
+            &mut NoSessions,
+            b"t",
+            Location::new(g, o),
+            0,
+            Kvps::new(),
+            "x",
+        )
+    };
+    at(&mut p, 0, 0).unwrap();
+    at(&mut p, 1, 0).unwrap();
+    at(&mut p, 4, 0).unwrap();
+    // Group 0 is four groups back: still open.
+    at(&mut p, 0, 1).unwrap();
+    // A group that never started, inside the window, is taken too.
+    at(&mut p, 3, 0).unwrap();
+    at(&mut p, 5, 0).unwrap();
+    // Now group 0 has closed, and stays closed.
+    assert_eq!(at(&mut p, 0, 2), Err(PublishError::GroupNotAfter));
+    at(&mut p, 1, 1).unwrap();
+    // Within a subgroup, ids still only go up.
+    assert_eq!(at(&mut p, 1, 1), Err(PublishError::ObjectNotAfter));
+    // A publisher that starts its own group closes every earlier one.
+    p.start_group(&mut NoSessions, b"t", 6).unwrap();
+    assert_eq!(at(&mut p, 5, 1), Err(PublishError::GroupNotAfter));
+}
+
 /// A publisher with nobody connected.
 struct NoSessions;
 

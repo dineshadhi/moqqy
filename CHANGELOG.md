@@ -58,6 +58,12 @@ break the API).
 
 ### Fixed
 
+- The relay kept only the group before the one in progress open for late
+  objects, so when a peer's later groups overtook the end of an earlier one
+  (each group has streams of its own), that group's last objects and its
+  end-of-group marker were dropped. `Publisher::write_object_at` and the
+  other `write_*_at` methods now keep the last `pubsub::LATE_GROUPS` (4)
+  groups open.
 - The relay forwards objects that arrive as datagrams as datagrams, end of
   group included, instead of putting them on a subgroup stream.
 - `Publisher` (and so the relay) accepts a SUBSCRIBE with FORWARD 0 and sends
