@@ -1,12 +1,11 @@
 # moqqy.com
 
 The project site and a live video and audio demo, served by a Cloudflare Worker with
-static assets. Everything here is plain JavaScript with no dependencies and no
-build step.
+static assets. The site runs as plain JavaScript without a build step. Only the optional TypeScript example needs a compiler.
 
 | Path | What it is |
 | --- | --- |
-| `public/` | The site: the home page, `/demo/`, the 404 page, one stylesheet (`styles.css`) and small page scripts (`site.js`), plus the browser client |
+| `public/` | The site: the home page, `/demo/`, the 404 page, shared styles (`styles.css` and `studio.css`) and small page scripts (`site.js`), plus the browser client |
 | `public/js/moqqy/` | The browser MoQ client (draft-18 over WebTransport) and the WebCodecs video and audio publishers and players |
 | `worker/index.js` | The Worker: security headers, `www` redirect, `/api/relay` |
 | `wrangler.jsonc` | Worker config, including the `moqqy.com` custom domains |
@@ -53,6 +52,30 @@ each at its capture time plus one delay, which follows how late the sound
 arrives, so pictures and sound stay in step. Without sound, pictures show as
 soon as they are decoded.
 
+## TypeScript clock subscriber
+
+The browser session module has adjacent declarations in `public/js/moqqy/session.d.ts`.
+Import `MoqSession` from `session.js` directly for typed publishing and subscriptions.
+The declarations cover the session module, not the separate audio and video helpers.
+
+From the repository root, set `RELAY` to an authorized draft 18 publish URL and run
+`cargo run --example client -- pub "$RELAY"`. In another terminal:
+
+```sh
+tsc web/public/examples/clock.ts --strict --target ES2022 --module ES2022
+node web/serve.js
+```
+
+In the browser console at `http://localhost:8787`, use a subscribe URL for the same relay:
+
+```js
+const { readClock } = await import("/examples/clock.js");
+await readClock("https://relay.example/token");
+```
+
+The clock publisher starts a group each minute. The subscriber requests the largest
+object so it can join the current group. The generated JavaScript is ignored by Git.
+
 ## Run it locally
 
 ```sh
@@ -65,9 +88,7 @@ node e2e/screenshots.mjs # PNGs in ./screenshots
 `localhost` counts as a secure origin, so camera capture and WebTransport work
 without a certificate.
 
-The pages load only same-origin scripts and styles (the Worker's Content
-Security Policy forbids inline ones, and a test checks that), use no web fonts,
-and follow the visitor's light or dark setting and reduced-motion preference.
+The homepage illustrates the transport stack with an SVG diagram that automatically alternates between WebTransport and raw QUIC. The homepage includes the guide at `/#start` and loads broadcast controls at `/#demo` from the standalone watch page at `/demo/`. Legacy guide links redirect to the corresponding section. DM Sans is served locally with its Open Font License. The diagram respects reduced motion.
 
 ## Deploy to Cloudflare
 

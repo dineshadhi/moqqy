@@ -16,6 +16,7 @@ const TYPES = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
   ".json": "application/json",
   ".txt": "text/plain; charset=utf-8",
 };
@@ -47,7 +48,7 @@ export const assets = {
 };
 
 /** Starts the server; resolves with its base URL. */
-export function serve(port = 8787, env = {}) {
+export function serve(port = 8787, env = {}, host = "127.0.0.1") {
   const server = createServer(async (req, res) => {
     try {
       const chunks = [];
@@ -65,7 +66,7 @@ export function serve(port = 8787, env = {}) {
     }
   });
   return new Promise((resolve) =>
-    server.listen(port, "127.0.0.1", () => resolve({ url: `http://localhost:${server.address().port}`, close: () => server.close() })),
+    server.listen(port, host, () => resolve({ url: `http://${host === "127.0.0.1" ? "localhost" : host}:${server.address().port}`, close: () => server.close() })),
   );
 }
 
@@ -74,6 +75,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // test keys (see web/README.md) let open publishing run locally.
   const names = ["MOQQY_RELAY_BASE", "MOQQY_RELAY_SUB_TOKEN", "MOQQY_RELAY_PUB_SUB_TOKEN", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"];
   const env = Object.fromEntries(names.filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
-  const { url } = await serve(Number(process.argv[2] ?? 8787), env);
+  const { url } = await serve(Number(process.argv[2] ?? 8787), env, process.argv[3]);
   console.log(`moqqy.com running at ${url}`);
 }

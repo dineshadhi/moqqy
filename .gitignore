@@ -1,3 +1,5 @@
 /target
 Cargo.lock.bak
 /web/screenshots/
+
+/web/public/examples/clock.js

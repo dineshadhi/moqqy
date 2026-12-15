@@ -149,7 +149,7 @@ function checkSupport() {
   if (missing.length) {
     const el = $("support");
     el.hidden = false;
-    el.textContent = `This browser lacks ${missing.join(" and ")}, so the demo cannot run here. Try a recent Chrome, Edge or Firefox.`;
+    el.textContent = `This browser context does not provide ${missing.join(" and ")}. Open the demo over HTTPS in a supported browser.`;
   }
 }
 
@@ -233,7 +233,7 @@ function liveMessage() {
 
 async function startPublishing(kind) {
   const status = $("pub-status");
-  if (!openInfo) return setStatus(status, "Publishing is not available on this site right now.", true);
+  if (!openInfo) return setStatus(status, "This deployment does not have a publishing relay configured.", true);
 
   $("pub-camera").disabled = $("pub-screen").disabled = true;
   try {
@@ -588,18 +588,18 @@ async function init() {
   const params = new URLSearchParams(location.search);
   if (openInfo) {
     $("pub-hint-text").textContent =
-      `No token needed: the site runs a quick bot check, then gives you a random broadcast name. Broadcasts stop after ${duration(openInfo.maxSeconds)} and anyone with the link can watch while you're live.`;
+      `After verification, the service assigns a broadcast name. Anyone with the link can subscribe. The session limit is ${duration(openInfo.maxSeconds)}.`;
     // Start loading the check now, so it is ready by the time they click.
     loadTurnstile().catch(() => {});
   } else {
-    $("pub-hint-text").textContent = "Publishing is not available on this site right now.";
+    $("pub-hint-text").textContent = "This deployment does not have a publishing relay configured.";
     $("pub-camera").disabled = $("pub-screen").disabled = true;
   }
   if (!siteWatchUrl) $("watch-start").disabled = true;
   syncPublishForm();
   // Old share links put a relay and a token after the #; ignore them and
   // take them out of the address bar.
-  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  if (location.pathname === "/demo/" && location.hash) history.replaceState(null, "", location.pathname + location.search);
 
   const watchName = params.get("watch");
   if (watchName) {
