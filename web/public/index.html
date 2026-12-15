@@ -133,6 +133,28 @@
       </figcaption>
     </figure>
   </section>
+  <section class="section" id="meet">
+    <span class="eyebrow">Meet</span>
+    <div class="meet-intro">
+      <div>
+        <h2>Video calls that actually work</h2>
+        <p>Meet is a video call app built on moqqy. Open moqqy.com/meet, start a call, and send the link to whoever you want to talk to. They join from their browser. There is nothing to install and no account to make.</p>
+        <p>It is not a mock-up. Every camera, microphone and shared screen goes through Cloudflare's Media over QUIC relay, using the same browser client as the live demo. Every change to moqqy is tested with a real two-person call through that relay.</p>
+        <div class="commands">
+          <a class="demo-action" href="/meet/">
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M2.5 6.5A2 2 0 0 1 4.5 4.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zm12 2.2 2.9-2a.7.7 0 0 1 1.1.6v5.4a.7.7 0 0 1-1.1.6l-2.9-2z"/></svg>
+            Start a call
+          </a>
+        </div>
+      </div>
+      <ul class="meet-points">
+        <li><b>Camera, microphone and screen sharing</b><span>Turn each one on or off during the call, and pick your camera and microphone before you join.</span></li>
+        <li><b>Chat beside the call</b><span>Messages, plus a note when someone joins or leaves.</span></li>
+        <li><b>Codes you can read out loud</b><span>Each call gets a short code like kfr-tmb-wad. Share the link or just say the code.</span></li>
+        <li><b>Everyone in view</b><span>Other people fill the screen and your own video sits in the corner. Anyone else's video can be made bigger or go full screen.</span></li>
+      </ul>
+    </div>
+  </section>
   <section class="section" id="design">
     <span class="eyebrow">Architecture</span>
     <div class="architecture">
@@ -402,6 +424,7 @@ session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, p
         <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Supported</span><span class="note">SUBSCRIBE, PUBLISH, namespaces, track discovery and FETCH. The standalone relay does not implement authentication.</span></div>
         <div class="status-row"><b>Async drivers on tokio</b><span class="state">Supported</span><span class="note">Behind the <code>tokio</code> feature</span></div>
         <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Supported</span><span class="note">WebTransport and WebCodecs</span></div>
+        <div class="status-row"><b>Meet video calls</b><span class="state">Live</span><span class="note"><a href="/meet/">moqqy.com/meet</a>: calls, screen sharing and chat through the Cloudflare relay</span></div>
         <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Supported</span><span class="note">Standalone and joining FETCH; a PUBLISH per track for SUBSCRIBE_TRACKS</span></div>
       </div>
     </div>

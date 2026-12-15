@@ -152,8 +152,18 @@ body .nav .sep { height: 21px; width: 1px; background: var(--border); margin: 0 
 .architecture { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4vw }
 .architecture p { color: var(--muted); font-size: 1.08rem; line-height: 1.65; max-width: 52ch }
 .landing .architecture h2 { font-size: clamp(1.6rem, 2.3vw, 2.1rem); margin-bottom: .75rem }
+.meet-intro { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4vw; align-items: start; margin-top: .9rem }
+.landing .meet-intro h2 { font-size: clamp(1.6rem, 2.3vw, 2.1rem); margin-bottom: .75rem }
+.meet-intro p { color: var(--muted); font-size: 1.08rem; line-height: 1.65; max-width: 52ch; margin: 0 0 .9rem }
+.meet-intro .commands { margin-top: 1.3rem }
+.landing .section .demo-action { color: white }
+.meet-points { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line) }
+.meet-points li { display: grid; gap: .25rem; padding: 1rem 0; border-bottom: 1px solid var(--line) }
+.meet-points b { font-weight: 600 }
+.meet-points span { color: var(--muted); line-height: 1.55 }
 @media (max-width: 720px) {
   .architecture { grid-template-columns: 1fr; gap: .75rem }
+  .meet-intro { grid-template-columns: 1fr; gap: 1.5rem }
 }
 .landing footer{background:var(--paper);color:var(--muted)}
 .landing footer{display:flex;gap:2rem;align-items:center;padding:2rem var(--edge);border-top:1px solid #ffffff30;flex-wrap:wrap}
