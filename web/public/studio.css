@@ -161,7 +161,11 @@ footer span{margin-right:auto}
 .landing, .studio { --shadow: none; --radius: 6px; --radius-lg: 8px }
 .studio h1{font-weight:500;letter-spacing:-.055em;font-size:clamp(2.7rem,5vw,5rem)}
 .studio .button.primary{background:var(--action);box-shadow:none;color:white}
-.studio .demo-page{max-width:1400px;padding-inline:var(--edge)}
+.studio .demo-page {
+  width: calc(100% - 2 * var(--edge));
+  max-width: none;
+  padding-inline: 0;
+}
 .studio .stage{background:#070b12}
 .studio .placeholder{color:#eee}
 .studio .viewer{min-width:0}
