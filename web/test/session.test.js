@@ -155,3 +155,83 @@ test("closing the session ends its subscriptions", async () => {
   assert.equal(done.status, PublishDoneCode.INTERNAL_ERROR);
   assert.ok(await withTimeout(subscriber.closed));
 });
+
+const settled = (p) => p.then(() => "closed", () => "aborted");
+
+test("a reset data stream loses its objects, not the session", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["r"], "v");
+  const sub = await subscriber.subscribe(["r"], "v");
+  const g0 = track.appendGroup();
+  g0.write(utf8("lost"));
+  const [entry] = g0.streams.values();
+  await (await entry).writer.abort(new Error("reset"));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(subscriber.closedReason, null, "the subscriber's session stays open");
+  const g1 = track.appendGroup();
+  g1.write(utf8("next"));
+  g1.close();
+  const seen = [];
+  for await (const object of sub) {
+    seen.push(fromUtf8(object.payload));
+    if (seen.at(-1) === "next") break;
+  }
+  assert.equal(seen.at(-1), "next");
+  publisher.close();
+});
+
+test("objects sent before PUBLISH_DONE still arrive", async () => {
+  for (let round = 0; round < 20; round++) {
+    const { client: publisher, server: subscriber } = await connected();
+    const track = publisher.publishTrack(["d"], "v");
+    const sub = await subscriber.subscribe(["d"], "v");
+    const group = track.appendGroup();
+    group.write(new Uint8Array(200_000).fill(7));
+    group.write(utf8("last"));
+    await track.end();
+    const seen = [];
+    for await (const object of sub) seen.push(object.objectId);
+    assert.deepEqual(seen, [0, 1], `round ${round}`);
+    publisher.close();
+  }
+});
+
+test("PUBLISH_DONE counts the data streams opened for the subscriber", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["n"], "v");
+  const sub = await subscriber.subscribe(["n"], "v");
+  for (let g = 0; g < 3; g++) {
+    const group = track.appendGroup();
+    group.write(utf8(`g${g}`));
+    if (g < 2) group.close();
+  }
+  await track.end();
+  const done = await withTimeout(sub.done);
+  assert.equal(done.streamCount, 3);
+  publisher.close();
+});
+
+test("ending a track finishes its open group streams", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["f"], "v");
+  await subscriber.subscribe(["f"], "v");
+  const group = track.appendGroup();
+  group.write(utf8("open"));
+  const [entry] = group.streams.values();
+  await track.end();
+  assert.equal(await withTimeout(settled((await entry).writer.closed)), "closed");
+  publisher.close();
+});
+
+test("unsubscribing stops the open group streams", async () => {
+  const { client: publisher, server: subscriber } = await connected();
+  const track = publisher.publishTrack(["s"], "v");
+  const sub = await subscriber.subscribe(["s"], "v");
+  const group = track.appendGroup();
+  group.write(utf8("open"));
+  const [entry] = group.streams.values();
+  await sub.unsubscribe();
+  for (let i = 0; i < 50 && track.subscriberCount; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(await withTimeout(settled((await entry).writer.closed)), "aborted");
+  publisher.close();
+});
