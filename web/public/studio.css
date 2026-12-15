@@ -29,7 +29,7 @@ body .brand { display: inline-flex; align-items: center; gap: 9px; font: 700 1.6
 body .brand img { width: 34px; height: auto }
 body .nav { display: flex; margin-left: auto; align-items: center; gap: 2rem }
 body .nav a:not(.button) { padding: 0; display: inline-flex; align-items: center; gap: 8px; font: 500 .95rem var(--font); color: var(--ink) }
-body .nav a[aria-current="location"]:not(.button), body .nav a:not(.button):hover { color: var(--blue); background: none }
+body .nav a[aria-current]:not(.button), body .nav a:not(.button):hover { color: var(--blue); background: none }
 .nav svg { width: 18px; fill: currentColor }
 body .nav .sep { height: 21px; width: 1px; background: var(--border); margin: 0 }
 .menu-toggle { display: none }
@@ -190,7 +190,6 @@ footer span{margin-right:auto}
 .modules a { display: grid; justify-items: start; gap: .5rem; padding: 1.3rem 0; border-top: 1px solid var(--border) }
 .modules a code { color: var(--blue); font-size: 1rem; background: transparent; padding: 0; border: 0 }
 .modules span { color: var(--muted) }
-#broadcast { min-height: 32rem }
 @media(max-width: 860px) {
   body .menu-toggle { display: grid; place-items: center; background: transparent; color: var(--ink); width: 44px; height: 44px; border: 1px solid var(--border); border-radius: 5px; margin-left: auto }
   .menu-toggle svg { width: 22px; fill: none; stroke: currentColor; stroke-width: 2 }

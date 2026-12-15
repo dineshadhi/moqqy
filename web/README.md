@@ -88,7 +88,7 @@ node e2e/screenshots.mjs # PNGs in ./screenshots
 `localhost` counts as a secure origin, so camera capture and WebTransport work
 without a certificate.
 
-The homepage illustrates the transport stack with an SVG diagram that automatically alternates between WebTransport and raw QUIC. The homepage includes the guide at `/#start` and loads broadcast controls at `/#demo` from the standalone watch page at `/demo/`. Legacy guide links redirect to the corresponding section. DM Sans is served locally with its Open Font License. The diagram respects reduced motion.
+The homepage illustrates the transport stack with an SVG diagram that automatically alternates between WebTransport and raw QUIC. The guide is at `/#start`. Publishing and viewing are available on the dedicated `/demo/` page. Legacy `/#demo` links redirect there. Legacy guide links redirect to the corresponding section. DM Sans is served locally with its Open Font License. The diagram respects reduced motion.
 
 ## Deploy to Cloudflare
 
