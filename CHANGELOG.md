@@ -32,6 +32,14 @@ break the API).
 
 ### Fixed
 
+- A subscriber no longer loses the last objects of a subscription that
+  ends while they are still arriving. PUBLISH_DONE can overtake the data
+  streams it counts; the session now holds it until that many streams
+  have arrived and finished (or for two seconds at most), so those
+  objects keep their `request_id` and `PublishDone` comes after them.
+- A subscription that began with the peer's PUBLISH can be ended with
+  PUBLISH_DONE by the publisher, and cancelled with UNSUBSCRIBE by the
+  subscriber. Both used to close the session as a protocol violation.
 - The relay keeps every session that announced a namespace. When the
   newest one withdraws or leaves, the namespace routes to the one before
   it, instead of refusing every new SUBSCRIBE while that one is still

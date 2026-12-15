@@ -689,3 +689,200 @@ fn wrong_request_id_parity_closes_the_session() {
             .any(|e| matches!(e, SessionEvent::Closed { reason } if reason.contains("parity"))));
     }
 }
+
+#[test]
+fn objects_sent_before_publish_done_keep_their_subscription() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid = m.c.subscribe(&mut m.lo.a, ns(), "t", Kvps::new()).unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        s.accept_subscribe(&mut lo.b, rid, 9, None, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeOk { .. }))
+        });
+        // A big last object, then PUBLISH_DONE straight away: the end of the
+        // data is still on its way when the request stream says done.
+        let big = vec![7u8; 6_000_000];
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        let st = s
+            .open_subgroup(&mut lo.b, &SubgroupHeader::new(9, 0, 0, 10))
+            .unwrap();
+        s.write_object(&mut lo.b, st, 0, &Kvps::new(), &big)
+            .unwrap();
+        s.close_subgroup(&mut lo.b, st).unwrap();
+        s.publish_done(&mut lo.b, rid, publish_done::TRACK_ENDED, 1, "done")
+            .unwrap();
+        m.run(|m| {
+            m.client_objects().len() == 1
+                && m.cev
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::PublishDone { .. }))
+        });
+        let o = &m.client_objects()[0];
+        assert_eq!(o.payload.len(), big.len());
+        assert_eq!(o.request_id, Some(rid), "object lost its subscription");
+        let done_at = m
+            .cev
+            .iter()
+            .position(|e| matches!(e, SessionEvent::PublishDone { .. }))
+            .unwrap();
+        let obj_at = m
+            .cev
+            .iter()
+            .position(|e| matches!(e, SessionEvent::Object(_)))
+            .unwrap();
+        assert!(
+            obj_at < done_at,
+            "PUBLISH_DONE came before the object it counted"
+        );
+    });
+}
+
+#[test]
+fn publish_done_ends_a_pushed_track() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid =
+            m.c.publish(&mut m.lo.a, ns(), "push", 12, Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_publish(&mut lo.b, rid, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishOk { .. }))
+        });
+        let st =
+            m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(12, 0, 0, 0))
+                .unwrap();
+        m.c.write_object(&mut m.lo.a, st, 0, &Kvps::new(), b"last")
+            .unwrap();
+        m.c.close_subgroup(&mut m.lo.a, st).unwrap();
+        m.c.publish_done(&mut m.lo.a, rid, publish_done::TRACK_ENDED, 1, "bye")
+            .unwrap();
+        m.run(|m| {
+            m.sev.iter().any(|e| {
+                matches!(
+                    e,
+                    SessionEvent::PublishDone { .. } | SessionEvent::Closed { .. }
+                )
+            })
+        });
+        assert!(
+            m.sev.iter().any(|e| matches!(e, SessionEvent::PublishDone { request_id, stream_count: 1, .. } if *request_id == rid)),
+            "server: {:?}", m.sev
+        );
+        assert!(!m.s().is_closed(), "PUBLISH_DONE closed the session");
+        assert_eq!(objects(&m.sev)[0].request_id, Some(rid));
+    });
+}
+
+#[test]
+fn subscriber_can_unsubscribe_from_a_pushed_track() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid =
+            m.c.publish(&mut m.lo.a, ns(), "push", 13, Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_publish(&mut lo.b, rid, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishOk { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut().unwrap().unsubscribe(&mut lo.b, rid).unwrap();
+        m.run(|m| {
+            m.cev.iter().any(|e| {
+                matches!(
+                    e,
+                    SessionEvent::Unsubscribed { .. } | SessionEvent::Closed { .. }
+                )
+            })
+        });
+        assert!(
+            m.cev.iter().any(
+                |e| matches!(e, SessionEvent::Unsubscribed { request_id } if *request_id == rid)
+            ),
+            "client: {:?}",
+            m.cev
+        );
+        assert!(!m.c.is_closed());
+    });
+}
+
+#[test]
+fn publish_done_with_a_wrong_stream_count_still_ends() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let rid = m.c.subscribe(&mut m.lo.a, ns(), "t", Kvps::new()).unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        s.accept_subscribe(&mut lo.b, rid, 9, None, Kvps::new())
+            .unwrap();
+        // One stream sent, three counted: the subscriber waits a little
+        // for the other two, then gives up on them.
+        let st = s
+            .open_subgroup(&mut lo.b, &SubgroupHeader::new(9, 0, 0, 10))
+            .unwrap();
+        s.write_object(&mut lo.b, st, 0, &Kvps::new(), b"only")
+            .unwrap();
+        s.close_subgroup(&mut lo.b, st).unwrap();
+        s.publish_done(&mut lo.b, rid, publish_done::TRACK_ENDED, 3, "done")
+            .unwrap();
+        m.run(|m| m.client_objects().len() == 1);
+        m.lo.advance(std::time::Duration::from_secs(3));
+        // Any later traffic lets the session see the time.
+        let other =
+            m.c.subscribe(&mut m.lo.a, ns(), "other", Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev.iter().any(
+                |e| matches!(e, SessionEvent::SubscribeRequested { request_id, .. } if *request_id == other),
+            )
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .reject_request(&mut lo.b, other, request_error::DOES_NOT_EXIST, "no")
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PublishDone { .. }))
+        });
+        assert!(!m.c.is_closed());
+    });
+}
