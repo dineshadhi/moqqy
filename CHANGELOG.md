@@ -32,6 +32,13 @@ break the API).
 
 ### Fixed
 
+- Web client: PUBLISH_DONE gives the number of data streams opened for
+  that subscriber instead of always 0, and the track's open group
+  streams are finished before it is sent. Unsubscribing resets the
+  subscriber's open streams instead of leaving them open.
+- Web client: a subscriber keeps the objects that were still arriving
+  when PUBLISH_DONE came, and a data stream reset by the relay or the
+  publisher loses only its own objects instead of closing the session.
 - The relay keeps every session that announced a namespace. When the
   newest one withdraws or leaves, the namespace routes to the one before
   it, instead of refusing every new SUBSCRIBE while that one is still

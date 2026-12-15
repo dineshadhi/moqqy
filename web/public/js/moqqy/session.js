@@ -182,6 +182,9 @@ export class MoqSession {
     this.tracks = new Map(); // trackKey -> TrackPublisher
     this.subscriptions = new Map(); // requestId -> Subscription
     this.byAlias = new Map(); // alias -> Subscription
+    this.aliasStreams = new Map(); // alias -> { seen, open } data streams received
+    /** How long an ended subscription waits for its last data streams, in ms. */
+    this.doneTimeout = 2000;
     this.held = []; // objects that overtook SUBSCRIBE_OK
     this.pendingSubscribes = 0;
     this.onannounce = null; // (namespace) => boolean, server role
@@ -313,7 +316,8 @@ export class MoqSession {
         const f = await reader.next(parseMessage);
         if (!f) break;
         if (f.message.type === "PUBLISH_DONE") {
-          sub.end({ status: f.message.status, reason: f.message.reason });
+          const { status, reason, streamCount } = f.message;
+          this.endAfterStreams(sub, { status, reason, streamCount });
           return;
         }
       }
@@ -321,6 +325,44 @@ export class MoqSession {
     } catch (e) {
       sub.end({ status: PublishDoneCode.INTERNAL_ERROR, reason: String(e?.message ?? e) });
     }
+  }
+
+  /**
+   * PUBLISH_DONE can overtake the data streams sent before it: the
+   * subscription ends once `streamCount` of them have arrived and finished,
+   * or after doneTimeout, whichever comes first.
+   */
+  endAfterStreams(sub, info) {
+    if (!this.streamsPending(sub.alias, info.streamCount)) return sub.end(info);
+    sub.pendingDone = info;
+    sub.doneTimer = setTimeout(() => sub.end(info), this.doneTimeout);
+  }
+
+  streamsPending(alias, count) {
+    const s = this.aliasStreams.get(alias);
+    return s ? s.open > 0 || s.seen < count : count > 0;
+  }
+
+  dataStreamOpened(alias) {
+    const s = this.aliasStreams.get(alias) ?? { seen: 0, open: 0 };
+    s.seen++;
+    s.open++;
+    this.aliasStreams.set(alias, s);
+  }
+
+  dataStreamEnded(alias) {
+    const s = this.aliasStreams.get(alias);
+    if (!s) return;
+    s.open--;
+    const sub = this.byAlias.get(alias);
+    if (sub?.pendingDone && !this.streamsPending(alias, sub.pendingDone.streamCount)) sub.end(sub.pendingDone);
+    this.forgetStreams(alias);
+  }
+
+  /** Drops the stream count of an alias no subscription uses any more. */
+  forgetStreams(alias) {
+    const s = this.aliasStreams.get(alias);
+    if (s && s.open === 0 && !this.byAlias.has(alias) && this.pendingSubscribes === 0) this.aliasStreams.delete(alias);
   }
 
   // ------------------------------------------------------------------
@@ -369,27 +411,38 @@ export class MoqSession {
         type = new Reader(reader.buf).varint();
       } catch (e) {
         if (!(e instanceof NeedMore)) throw e;
-        if (!(await reader.fill())) return;
+        // A stream reset before it says what it is carries nothing.
+        if (!(await reader.fill().catch(() => false))) return;
       }
     }
     if (type === SETUP_TYPE) return this.readControl(reader);
     const decoder = new DataStreamDecoder();
     let header = null;
-    for (;;) {
-      decoder.push(reader.take());
-      for (let ev = decoder.poll(); ev; ev = decoder.poll()) {
-        if (ev.kind === "subgroup") header = ev.header;
-        else if (ev.kind === "object" && header) this.deliver(header, ev);
-        else if (ev.kind === "fetch") {
-          reader.cancel();
+    try {
+      for (;;) {
+        decoder.push(reader.take());
+        for (let ev = decoder.poll(); ev; ev = decoder.poll()) {
+          if (ev.kind === "subgroup") {
+            header = ev.header;
+            this.dataStreamOpened(header.trackAlias);
+          } else if (ev.kind === "object" && header) this.deliver(header, ev);
+          else if (ev.kind === "fetch") {
+            reader.cancel();
+            return;
+          }
+        }
+        if (!(await reader.fill())) {
+          decoder.finish();
+          decoder.poll();
           return;
         }
       }
-      if (!(await reader.fill())) {
-        decoder.finish();
-        decoder.poll();
-        return;
-      }
+    } catch (e) {
+      // A malformed stream is the peer's fault and ends the session; a
+      // reset one only loses the rest of its objects.
+      if (e instanceof ProtocolError) throw e;
+    } finally {
+      if (header) this.dataStreamEnded(header.trackAlias);
     }
   }
 
@@ -410,6 +463,7 @@ export class MoqSession {
   }
 
   releaseHeld() {
+    if (this.pendingSubscribes === 0) for (const alias of [...this.aliasStreams.keys()]) this.forgetStreams(alias);
     const held = this.held;
     this.held = [];
     for (const [alias, object] of held) {
@@ -478,7 +532,7 @@ export class MoqSession {
     if (track.largest) params.push([Param.LARGEST_OBJECT, track.largest]);
     // Register first: objects written from now on are for this subscriber,
     // and the peer holds any that overtake SUBSCRIBE_OK.
-    const served = { requestId: m.requestId, alias, writer, ended: false };
+    const served = { requestId: m.requestId, alias, writer, ended: false, streams: 0, open: new Set() };
     track.addSubscriber(served);
     await writer.write(encodeMessage({ type: "SUBSCRIBE_OK", trackAlias: alias, params, trackProperties: [] }));
     try {
@@ -559,9 +613,13 @@ export class TrackPublisher {
     this.onsubscribe?.(s);
   }
 
+  /** Stops serving `s` and resets its unfinished data streams. */
   removeSubscriber(s) {
+    if (s.ended) return;
     s.ended = true;
     this.subscribers.delete(s);
+    for (const entry of s.open) entry.then((e) => e.writer.abort().catch(() => {}));
+    s.open.clear();
   }
 
   get subscriberCount() {
@@ -573,17 +631,26 @@ export class TrackPublisher {
     return new GroupWriter(this, this.nextGroup++);
   }
 
-  /** Ends every subscription with PUBLISH_DONE. */
+  /**
+   * Ends every subscription with PUBLISH_DONE, after finishing the data
+   * streams already open for it, as the spec asks.
+   */
   async end(status = PublishDoneCode.TRACK_ENDED, reason = "track ended") {
-    for (const s of [...this.subscribers]) {
-      this.removeSubscriber(s);
-      try {
-        await s.writer.write(encodeMessage({ type: "PUBLISH_DONE", status, streamCount: 0, reason }));
-        await s.writer.close();
-      } catch {
-        // The subscriber is gone already.
-      }
-    }
+    await Promise.all(
+      [...this.subscribers].map(async (s) => {
+        this.subscribers.delete(s);
+        const open = [...s.open];
+        s.open.clear();
+        await Promise.all(open.map((entry) => entry.then((e) => (e.dropped ? null : e.writer.close())).catch(() => {})));
+        s.ended = true;
+        try {
+          await s.writer.write(encodeMessage({ type: "PUBLISH_DONE", status, streamCount: s.streams, reason }));
+          await s.writer.close();
+        } catch {
+          // The subscriber is gone already.
+        }
+      }),
+    );
   }
 }
 
@@ -598,6 +665,7 @@ export class GroupWriter {
   }
 
   async openFor(sub) {
+    sub.streams++;
     const stream = await this.track.session.wt.createUnidirectionalStream();
     const writer = stream.getWriter();
     const h = subgroupHeader(sub.alias, this.group, "zero", this.track.priority);
@@ -617,6 +685,7 @@ export class GroupWriter {
         if (objectId !== 0) continue;
         entry = this.openFor(sub);
         this.streams.set(sub, entry);
+        sub.open.add(entry);
       }
       this.send(sub, entry, (e) => e.encoder.object(objectId, payload));
     }
@@ -645,8 +714,9 @@ export class GroupWriter {
     if (this.closed) return;
     this.closed = true;
     for (const [sub, entryPromise] of this.streams) {
+      if (!sub.open.delete(entryPromise)) continue; // ended or reset already
       Promise.resolve(entryPromise).then((e) => {
-        if (!e.dropped && !sub.ended) e.writer.close().catch(() => {});
+        if (!e.dropped) e.writer.close().catch(() => {});
       });
     }
   }
@@ -666,6 +736,8 @@ export class Subscription {
     /** If set, objects go here instead of the iterator. */
     this.onobject = null;
     this.ended = false;
+    this.pendingDone = null; // PUBLISH_DONE waiting for its data streams
+    this.doneTimer = null;
     this.done = new Promise((resolve) => (this.resolveDone = resolve));
   }
 
@@ -679,7 +751,11 @@ export class Subscription {
     if (this.ended) return;
     this.ended = true;
     this.session.subscriptions.delete(this.requestId);
-    if (this.alias !== null) this.session.byAlias.delete(this.alias);
+    clearTimeout(this.doneTimer);
+    if (this.alias !== null) {
+      this.session.byAlias.delete(this.alias);
+      this.session.forgetStreams(this.alias);
+    }
     this.queue.end();
     this.resolveDone(info);
   }
