@@ -152,6 +152,8 @@ try {
       return s.layout.main.length === 1 && s.layout.tileWidth ? s.layout : null;
     });
     if (l.empty || l.corner.join() !== "self" || l.main.includes("self")) throw new Error(`${who}'s layout: ${JSON.stringify(l)}`);
+    // The main view takes most of the window, not a strip of it.
+    if (l.stage.h < l.window.h * 0.6 || l.stage.w < l.window.w * 0.85) throw new Error(`${who}'s main view is small: ${l.stage.w}x${l.stage.h} in a ${l.window.w}x${l.window.h} window`);
     const [w, h] = [parseFloat(l.tileWidth), parseFloat(l.tileHeight)];
     if (!(w >= l.stage.w * 0.95 || h >= l.stage.h * 0.95)) throw new Error(`${who}'s view of the other is small: ${w}x${h} in ${l.stage.w}x${l.stage.h}`);
     log(`${who} sees the other at ${w}x${h} in ${l.stage.w}x${l.stage.h}, own video in the corner`);

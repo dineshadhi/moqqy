@@ -1679,6 +1679,7 @@ window.moqqyMeet = {
       tileWidth: $("grid").style.getPropertyValue("--tile-w"),
       tileHeight: $("grid").style.getPropertyValue("--tile-h"),
       stage: { w: $("grid").clientWidth, h: $("grid").clientHeight },
+      window: { w: innerWidth, h: innerHeight },
     },
     setupStatus: $("setup-status").textContent,
     endTitle: $("end-title").textContent,
