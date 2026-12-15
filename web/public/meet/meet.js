@@ -21,6 +21,7 @@
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
 import { AudioPlayer, AudioPublisher, MoqError, MoqSession, Playout, VideoPlayer, VideoPublisher } from "/js/moqqy/index.js";
+import { fitTiles } from "/meet/fit.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -759,17 +760,67 @@ function makeTile(key, { video = false, screen = false } = {}) {
   label.append(mic, el("span", "tile-name"));
   const hand = el("div", "tile-hand");
   hand.append(icon("hand"));
-  const pin = el("button", "tile-pin");
-  pin.type = "button";
-  pin.append(icon("pin"));
-  pin.onclick = (e) => {
-    e.stopPropagation();
-    togglePin(key);
-  };
-  tile.ondblclick = () => togglePin(key);
-  tile.append(media, avatar, label, hand, pin);
+  tile.append(media, avatar, label, hand);
+  // Your own tiles sit in the corner; everyone else's can be maximised to
+  // fill the call, and taken full screen where the browser allows it.
+  if (key !== "self" && key !== "screen-self") {
+    const actions = el("div", "tile-actions");
+    const pin = el("button", "tile-pin");
+    pin.type = "button";
+    pin.append(icon("pin"));
+    pin.onclick = (e) => {
+      e.stopPropagation();
+      togglePin(key);
+    };
+    actions.append(pin);
+    if (canFullscreen) {
+      const full = el("button", "tile-full");
+      full.type = "button";
+      full.append(icon("full"));
+      full.onclick = (e) => {
+        e.stopPropagation();
+        toggleFullscreen(tile);
+      };
+      actions.append(full);
+    }
+    tile.append(actions);
+    tile.ondblclick = () => togglePin(key);
+  }
   return tile;
 }
+
+/** Element full screen works in desktop browsers and Android; not on iPhone. */
+const canFullscreen = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+
+function fullscreenElement() {
+  return document.fullscreenElement ?? document.webkitFullscreenElement ?? null;
+}
+
+async function toggleFullscreen(tile) {
+  try {
+    if (fullscreenElement() === tile) {
+      await (document.exitFullscreen ?? document.webkitExitFullscreen).call(document);
+    } else {
+      await (tile.requestFullscreen ?? tile.webkitRequestFullscreen).call(tile);
+    }
+  } catch (e) {
+    toast(`Could not go full screen: ${describe(e)}`);
+  }
+}
+
+function syncFullscreenButtons() {
+  const full = fullscreenElement();
+  for (const b of document.querySelectorAll(".tile-full")) {
+    const tile = b.closest(".tile");
+    const on = full === tile;
+    const name = tile.querySelector(".tile-name").textContent;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-label", on ? `Exit full screen` : `Full screen ${name}`);
+    b.title = on ? "Exit full screen" : "Full screen";
+  }
+}
+document.addEventListener("fullscreenchange", syncFullscreenButtons);
+document.addEventListener("webkitfullscreenchange", syncFullscreenButtons);
 
 function setTile(tile, { name, label, id, mic, hand, hasVideo, speaking = false }) {
   tile.querySelector(".avatar span").textContent = initials(name);
@@ -779,9 +830,17 @@ function setTile(tile, { name, label, id, mic, hand, hasVideo, speaking = false 
   tile.classList.toggle("hand", !!hand);
   tile.classList.toggle("has-video", !!hasVideo);
   tile.classList.toggle("speaking", speaking);
+  syncPinButton(tile);
+  if (tile.querySelector(".tile-full")) syncFullscreenButtons();
+}
+
+function syncPinButton(tile) {
   const pin = tile.querySelector(".tile-pin");
+  if (!pin) return;
   const pinned = call.pinned === tile.dataset.key;
-  pin.setAttribute("aria-label", pinned ? `Unpin ${label}` : `Pin ${label}`);
+  const label = tile.querySelector(".tile-name").textContent;
+  pin.setAttribute("aria-label", pinned ? `Restore ${label}` : `Maximise ${label}`);
+  pin.title = pinned ? "Restore" : "Maximise";
   pin.classList.toggle("on", pinned);
 }
 
@@ -789,20 +848,17 @@ function ensureSelfTile() {
   if (selfTile) return;
   selfTile = makeTile("self", { video: true });
   selfTile.classList.add("self");
-  $("grid").append(selfTile);
+  $("self-view").append(selfTile);
   showLocalVideo();
 }
 
 function togglePin(key) {
   call.pinned = call.pinned === key ? null : key;
-  for (const t of document.querySelectorAll(".tile")) {
-    const pinned = call.pinned === t.dataset.key;
-    t.querySelector(".tile-pin").classList.toggle("on", pinned);
-  }
+  for (const t of document.querySelectorAll(".tile")) syncPinButton(t);
   layout();
 }
 
-/** Every tile, in order: shared screens, then people by when they joined, you last. */
+/** Everyone else's tiles, in order: shared screens, then people by when they joined. */
 function allTiles() {
   const screens = [];
   const people = [];
@@ -810,24 +866,30 @@ function allTiles() {
     if (p.screenTile) screens.push(p.screenTile);
     people.push(p.tile);
   }
-  if (selfScreenTile) screens.push(selfScreenTile);
-  return { screens, people: [...people, selfTile].filter(Boolean) };
+  return { screens, people: people.filter(Boolean) };
 }
 
 /**
- * One shared screen or a pinned tile takes the stage and the rest line up
- * beside it; otherwise everyone shares a grid sized so tiles are as large as
- * the space allows.
+ * Your own camera, and your shared screen, sit small in the bottom right
+ * corner. The main view holds everyone else: a grid sized so their tiles are
+ * as large as the space allows, or, when a screen is shared or a tile is
+ * maximised, that one on the stage and the rest in a strip beside it.
  */
 function layout() {
   if (view !== "call") return;
+  const corner = $("self-view");
+  const own = [selfScreenTile, selfTile].filter(Boolean);
+  own.forEach((t, i) => {
+    if (corner.children[i] !== t) corner.insertBefore(t, corner.children[i] ?? null);
+  });
+  corner.classList.toggle("sharing", !!selfScreenTile);
   const { screens, people } = allTiles();
   const tiles = [...screens, ...people];
   let spotTile = tiles.find((t) => t.dataset.key === call.pinned) ?? null;
   if (!spotTile && call.pinned) call.pinned = null;
-  // Someone else's screen before your own.
-  spotTile ??= screens.find((t) => t !== selfScreenTile) ?? screens[0] ?? null;
+  spotTile ??= screens[0] ?? null;
   if (spotTile && tiles.length === 1) spotTile = null;
+  $("stage-empty").hidden = tiles.length > 0;
   const stage = $("stage");
   const spot = $("spot");
   const grid = $("grid");
@@ -842,6 +904,7 @@ function layout() {
   });
   while (grid.children.length > rest.length) grid.lastElementChild.remove();
   grid.dataset.count = String(rest.length);
+  for (const t of tiles) syncPinButton(t);
   sizeGrid();
 }
 
@@ -852,25 +915,34 @@ function sizeGrid() {
   if (!n) return;
   if (stage.classList.contains("presenting")) {
     grid.style.removeProperty("--tile-w");
+    grid.style.removeProperty("--tile-h");
     return;
   }
-  const gap = 10;
-  const W = grid.clientWidth;
-  const H = grid.clientHeight;
-  if (!W || !H) return;
-  // Tall phones use portrait tiles.
-  const ratio = W / H < 0.8 && n <= 4 ? 3 / 4 : 16 / 9;
-  let best = 0;
-  for (let cols = 1; cols <= n; cols++) {
-    const rows = Math.ceil(n / cols);
-    const w = Math.min((W - gap * (cols - 1)) / cols, ((H - gap * (rows - 1)) / rows) * ratio);
-    if (w > best) best = w;
-  }
-  grid.style.setProperty("--tile-w", `${Math.floor(best)}px`);
-  grid.style.setProperty("--tile-ratio", String(ratio));
+  const fit = fitTiles(n, grid.clientWidth, grid.clientHeight, parseFloat(getComputedStyle(grid).columnGap) || 10);
+  if (!fit) return;
+  grid.style.setProperty("--tile-w", `${fit.w}px`);
+  grid.style.setProperty("--tile-h", `${fit.h}px`);
 }
 
 new ResizeObserver(() => sizeGrid()).observe($("grid"));
+
+// Room for the corner view at the end of the strip beside a maximised tile.
+new ResizeObserver(() => {
+  const corner = $("self-view");
+  $("stage").style.setProperty("--corner-w", `${corner.offsetWidth}px`);
+  $("stage").style.setProperty("--corner-h", `${corner.offsetHeight}px`);
+}).observe($("self-view"));
+
+$("self-view-toggle").onclick = () => {
+  const small = $("self-view").classList.toggle("tucked");
+  $("self-view-toggle").setAttribute("aria-label", small ? "Show your video" : "Hide your video");
+  $("self-view-toggle").setAttribute("aria-expanded", String(!small));
+};
+$("empty-copy").onclick = async () => {
+  await copyLink();
+  $("empty-copy").lastChild.textContent = "Copied";
+  setTimeout(() => ($("empty-copy").lastChild.textContent = "Copy invite link"), 1500);
+};
 
 // ---------------------------------------------------------------------
 // Other people
@@ -1409,7 +1481,9 @@ $("tab-chat").onclick = () => openPanel("chat");
 $("tab-people").onclick = () => openPanel("people");
 $("panel-close").onclick = () => openPanel(null);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && call.panel && !$("devices").open) openPanel(null);
+  if (e.key !== "Escape" || $("devices").open || fullscreenElement()) return;
+  if (call.panel) openPanel(null);
+  else if (view === "call" && call.pinned) togglePin(call.pinned);
 });
 
 function renderUnread() {
@@ -1599,7 +1673,13 @@ window.moqqyMeet = {
     layout: {
       presenting: $("stage").classList.contains("presenting"),
       tiles: document.querySelectorAll("#view-call .tile").length,
+      main: [...document.querySelectorAll("#spot .tile, #grid .tile")].map((t) => t.dataset.key),
+      corner: [...document.querySelectorAll("#self-view .tile")].map((t) => t.dataset.key),
+      empty: !$("stage-empty").hidden,
       tileWidth: $("grid").style.getPropertyValue("--tile-w"),
+      tileHeight: $("grid").style.getPropertyValue("--tile-h"),
+      stage: { w: $("grid").clientWidth, h: $("grid").clientHeight },
+      window: { w: innerWidth, h: innerHeight },
     },
     setupStatus: $("setup-status").textContent,
     endTitle: $("end-title").textContent,

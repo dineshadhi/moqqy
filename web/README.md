@@ -10,7 +10,7 @@ static assets. The site runs as plain JavaScript without a build step. Only the 
 | `public/js/moqqy/` | The browser MoQ client (draft-18 over WebTransport) and the WebCodecs video and audio publishers and players |
 | `worker/index.js` | The Worker: security headers, `www` redirect, `/api/relay` |
 | `worker/meet.js` | Meet's side of the Worker: the `/api/meet` routes and the `MeetRoom` Durable Object, one per meeting |
-| `public/meet/` | The Meet app: home, pre-join preview, the call, chat |
+| `public/meet/` | The Meet app: home, pre-join preview, the call, chat; `fit.js` sizes the call's video tiles |
 | `wrangler.jsonc` | Worker config, including the `moqqy.com` custom domains |
 | `serve.js` | Runs the same Worker locally under Node, with `public/` as the assets |
 | `test/` | Unit tests (`node --test`), including wire vectors shared with the Rust crate |

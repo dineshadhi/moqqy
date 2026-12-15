@@ -124,6 +124,11 @@ try {
   if (!/^[a-hjkmnp-z]{3}-[a-hjkmnp-z]{3}-[a-hjkmnp-z]{3}$/.test(code)) throw new Error(`odd code ${code}`);
   if (!(await ada.eval(() => location.pathname))?.endsWith(code)) throw new Error("the address bar does not show the meeting");
   if (await ada.eval(() => document.getElementById("ready").hidden)) throw new Error("no 'meeting is ready' card after creating");
+  // Alone: her own video sits in the corner and the main view waits for others.
+  {
+    const l = (await state(ada)).layout;
+    if (!l.empty || l.main.length || l.corner.join() !== "self") throw new Error(`Ada alone: ${JSON.stringify(l)}`);
+  }
 
   // 2. Bob opens the link on a phone.
   const bob = await openPage(`${BASE}/meet/${code}`, PHONE);
@@ -140,6 +145,19 @@ try {
     const [a, b] = [await state(ada), await state(bob)];
     return a.peers.some((p) => p.name === "Bob") && b.peers.some((p) => p.name === "Ada Lovelace");
   });
+  // Each sees the other large in the main view and themselves in the corner.
+  for (const [page, who] of [[ada, "Ada"], [bob, "Bob"]]) {
+    const l = await waitFor(`${who}'s layout`, async () => {
+      const s = await state(page);
+      return s.layout.main.length === 1 && s.layout.tileWidth ? s.layout : null;
+    });
+    if (l.empty || l.corner.join() !== "self" || l.main.includes("self")) throw new Error(`${who}'s layout: ${JSON.stringify(l)}`);
+    // The main view takes most of the window, not a strip of it.
+    if (l.stage.h < l.window.h * 0.6 || l.stage.w < l.window.w * 0.85) throw new Error(`${who}'s main view is small: ${l.stage.w}x${l.stage.h} in a ${l.window.w}x${l.window.h} window`);
+    const [w, h] = [parseFloat(l.tileWidth), parseFloat(l.tileHeight)];
+    if (!(w >= l.stage.w * 0.95 || h >= l.stage.h * 0.95)) throw new Error(`${who}'s view of the other is small: ${w}x${h} in ${l.stage.w}x${l.stage.h}`);
+    log(`${who} sees the other at ${w}x${h} in ${l.stage.w}x${l.stage.h}, own video in the corner`);
+  }
   await waitFor("join lines in the chat", async () => {
     const lines = (await state(ada)).chat.filter((m) => m.kind === "join").map((m) => m.name);
     return lines.includes("Ada Lovelace") && lines.includes("Bob");

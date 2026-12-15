@@ -36,7 +36,9 @@
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20.5 4 14 20.5l-2.6-6.9z"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M4 7.5h9a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM15 11l6-3v9l-6-3M8.5 10v5M6 12.5h5"/></symbol>
-  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M4 4h6M4 4v6M20 4h-6M20 4v6M4 20h6M4 20v-6M20 20h-6M20 20v-6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></symbol>
+  <symbol id="i-tuck" viewBox="0 0 24 24"><path d="M14 10l6-6M14 10V5.5M14 10h4.5M10 14l-6 6M10 14v4.5M10 14H5.5"/></symbol>
 </svg>
 
 <header class="site-header">
@@ -131,9 +133,16 @@
         <p id="call-banner" class="call-banner" role="status" hidden></p>
         <span class="call-clock" id="call-clock"></span>
       </div>
-      <div id="stage" class="stage">
+      <div id="stage" class="call-stage">
         <div id="spot" class="spot" hidden></div>
         <div id="grid" class="grid"></div>
+        <div id="stage-empty" class="stage-empty" hidden>
+          <p>Waiting for others to join</p>
+          <button id="empty-copy" class="button small" type="button"><svg aria-hidden="true"><use href="#i-link"/></svg><span>Copy invite link</span></button>
+        </div>
+        <div id="self-view" class="self-view" aria-label="Your video">
+          <button id="self-view-toggle" class="self-view-toggle" type="button" aria-label="Hide your video" aria-expanded="true" title="Hide or show your video"><svg aria-hidden="true"><use href="#i-tuck"/></svg></button>
+        </div>
       </div>
       <div class="controls" role="toolbar" aria-label="Call controls">
         <div class="controls-group">
