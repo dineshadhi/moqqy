@@ -30,8 +30,8 @@ use crate::data::{
 };
 use crate::message::{
     self, request_error, reset_code, GoAway, Message, Namespace, NamespaceDone, ParamsExt, Publish,
-    PublishDone, PublishNamespace, PublishOk, RequestError, RequestOk, Setup, Subscribe,
-    SubscribeNamespace, SubscribeOk, TrackStatus,
+    PublishBlocked, PublishDone, PublishNamespace, PublishOk, RequestError, RequestOk, Setup,
+    Subscribe, SubscribeNamespace, SubscribeOk, SubscribeTracks, TrackStatus,
 };
 use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
 use bytes::{Buf, Bytes};
@@ -135,6 +135,23 @@ pub enum SessionEvent {
         request_id: u64,
         prefix: TrackNamespace,
         params: Kvps,
+    },
+    /// The peer wants a PUBLISH for every track under `prefix`, now and
+    /// later (SUBSCRIBE_TRACKS). Answer with [`Session::accept_request`] or
+    /// [`Session::reject_request`]; the request stream closing ends it
+    /// ([`SessionEvent::RequestClosed`]).
+    TracksSubscribeRequested {
+        request_id: u64,
+        prefix: TrackNamespace,
+        params: Kvps,
+    },
+    /// The peer could not send a PUBLISH for a track under the prefix of
+    /// our SUBSCRIBE_TRACKS `request_id` (PUBLISH_BLOCKED); SUBSCRIBE to it
+    /// instead. `suffix` follows the prefix.
+    PublishBlocked {
+        request_id: u64,
+        suffix: TrackNamespace,
+        name: Vec<u8>,
     },
     /// The peer asked for a track's status.
     TrackStatusRequested {
@@ -251,12 +268,14 @@ enum ReqKind {
     Publish,
     PublishNamespace,
     SubscribeNamespace,
+    SubscribeTracks,
     TrackStatus,
     // The peer sent the request.
     Subscribed,
     PublishReceived,
     NamespacePublished,
     NamespaceSubscribed,
+    TracksSubscribed,
     TrackStatusAsked,
     /// Not known yet: waiting for the first message.
     Unknown,
@@ -1072,6 +1091,18 @@ impl Session {
                         params,
                     },
                 ),
+                Message::SubscribeTracks(SubscribeTracks {
+                    request_id,
+                    prefix,
+                    params,
+                }) => (
+                    ReqKind::TracksSubscribed,
+                    SessionEvent::TracksSubscribeRequested {
+                        request_id,
+                        prefix,
+                        params,
+                    },
+                ),
                 Message::TrackStatus(TrackStatus {
                     request_id,
                     namespace,
@@ -1138,7 +1169,10 @@ impl Session {
                 }
             }
             (
-                ReqKind::PublishNamespace | ReqKind::SubscribeNamespace | ReqKind::TrackStatus,
+                ReqKind::PublishNamespace
+                | ReqKind::SubscribeNamespace
+                | ReqKind::SubscribeTracks
+                | ReqKind::TrackStatus,
                 Message::RequestOk(RequestOk {
                     params,
                     track_properties,
@@ -1153,6 +1187,7 @@ impl Session {
                 | ReqKind::Publish
                 | ReqKind::PublishNamespace
                 | ReqKind::SubscribeNamespace
+                | ReqKind::SubscribeTracks
                 | ReqKind::TrackStatus,
                 Message::RequestError(RequestError {
                     error_code,
@@ -1199,6 +1234,14 @@ impl Session {
                 self.events.push_back(SessionEvent::NamespaceRemoved {
                     request_id: rid,
                     suffix: n.suffix,
+                });
+                return Ok(());
+            }
+            (ReqKind::SubscribeTracks, Message::PublishBlocked(b)) => {
+                self.events.push_back(SessionEvent::PublishBlocked {
+                    request_id: rid,
+                    suffix: b.suffix,
+                    name: b.name,
                 });
                 return Ok(());
             }
@@ -1469,6 +1512,43 @@ impl Session {
         })
     }
 
+    /// Asks for a PUBLISH for every track under `prefix`, now and later
+    /// (SUBSCRIBE_TRACKS). The answer is [`SessionEvent::RequestOk`] or
+    /// [`SessionEvent::RequestError`]; then each track comes as
+    /// [`SessionEvent::PublishRequested`]. [`Session::cancel_request`]
+    /// stops new ones.
+    pub fn subscribe_tracks(
+        &mut self,
+        ep: &mut Endpoint,
+        prefix: TrackNamespace,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        self.new_request(ep, ReqKind::SubscribeTracks, |request_id| {
+            Message::SubscribeTracks(SubscribeTracks {
+                request_id,
+                prefix,
+                params,
+            })
+        })
+    }
+
+    /// Tells the peer that a track under its SUBSCRIBE_TRACKS `request_id`
+    /// could not be published to it (PUBLISH_BLOCKED). `suffix` follows
+    /// the prefix.
+    pub fn publish_blocked(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        suffix: TrackNamespace,
+        name: impl Into<Vec<u8>>,
+    ) -> Result<(), SessionError> {
+        let msg = Message::PublishBlocked(PublishBlocked {
+            suffix,
+            name: name.into(),
+        });
+        self.reply(ep, request_id, msg, false)
+    }
+
     /// Asks for a track's status.
     pub fn track_status(
         &mut self,
@@ -1602,7 +1682,7 @@ impl Session {
         )
     }
 
-    /// Answers a PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE or TRACK_STATUS with
+    /// Answers a PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS or TRACK_STATUS with
     /// REQUEST_OK.
     pub fn accept_request(
         &mut self,

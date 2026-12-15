@@ -226,9 +226,10 @@ of it. TRACK_STATUS is refused for now.
 | Live interop with Cloudflare's draft-18 relay | Passing in CI on every backend pair |
 | Blocking client and server (`io::Client`, `io::Server`) | Done; the server takes both transports on one port |
 | Publisher and subscriber helpers (`pubsub`) | Done; fan-out, late joiners at the group in progress |
-| Relay (`relay`, `moqqy-relay`) | Done for SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE and RENDEZVOUS_TIMEOUT; no auth |
+| Relay (`relay`, `moqqy-relay`) | Done for SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS and RENDEZVOUS_TIMEOUT; no auth |
 | [MoQ interop runner](https://github.com/englishm/moq-interop-runner) | `moqqy-test-client` passes its 9 draft-18 cases against `moqqy-relay`; the Interop workflow runs it against the other implementations |
-| FETCH, SUBSCRIBE_TRACKS | Parsed; requests answered with NOT_SUPPORTED |
+| SUBSCRIBE_TRACKS | `Session::subscribe_tracks` and `publish_blocked`; served by the relay |
+| FETCH | Parsed; requests answered with NOT_SUPPORTED |
 | Async drivers (`tokio` feature) | Done for tokio: `moqqy::tokio::Client` and `Server`, cancel-safe |
 
 The API may change before 1.0, and MoQT itself is still an IETF draft. See
