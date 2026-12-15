@@ -34,6 +34,10 @@ break the API).
   publisher and is refused with TIMEOUT if none comes. Call the new
   `Relay::handle_timeout` (with `Relay::poll_timeout`) for the timeout;
   `moqqy-relay` does.
+- `relay::Relay` accepts PUBLISH (it refused it before): a publisher can
+  push a track without announcing its namespace, and the relay serves it
+  to subscribers, including SUBSCRIBEs waiting for a rendezvous. A second
+  publisher of the same track is refused with UNINTERESTED.
 - `ClientConfig::skip_verify` and `io::ClientOptions::skip_verify` accept
   any server certificate, for testing against relays with self-signed
   certificates. Code that builds `ClientOptions` with every field listed
