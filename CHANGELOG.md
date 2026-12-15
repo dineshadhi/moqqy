@@ -31,6 +31,10 @@ break the API).
   publisher and is refused with TIMEOUT if none comes. Call the new
   `Relay::handle_timeout` (with `Relay::poll_timeout`) for the timeout;
   `moqqy-relay` does.
+- `relay::Relay` accepts PUBLISH (it refused it before): a publisher can
+  push a track without announcing its namespace, and the relay serves it
+  to subscribers, including SUBSCRIBEs waiting for a rendezvous. A second
+  publisher of the same track is refused with UNINTERESTED.
 - `ClientConfig::skip_verify` and `io::ClientOptions::skip_verify` accept
   any server certificate, for testing against relays with self-signed
   certificates. Code that builds `ClientOptions` with every field listed
@@ -68,6 +72,9 @@ break the API).
   group included, instead of putting them on a subgroup stream.
 - `Publisher` (and so the relay) accepts a SUBSCRIBE with FORWARD 0 and sends
   it no objects, as draft-18 asks, instead of ignoring the parameter.
+- WebTransport ignores HTTP/3 frames of reserved or unknown type ahead of the
+  CONNECT request or its response, as RFC 9114 requires. moxygen and moqx
+  send them, and moqqy used to end the session (`unexpected frame`).
 - `Session::unsubscribe` and `Session::publish_namespace_done` (and the
   web client's `Subscription.unsubscribe` and `Announcement.done`) sent
   UNSUBSCRIBE and PUBLISH_NAMESPACE_DONE, which draft-18 removed; a strict
