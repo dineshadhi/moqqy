@@ -96,6 +96,12 @@ break the API).
 
 ### Fixed
 
+- `relay::Relay` subscribes to a publisher with no filter, so it gets the
+  objects the publisher wrote before answering. It asked for the Largest
+  Object before, and a publisher that had already written the first object
+  of a track rightly left it out, so the subscriber never got it (seen
+  with moq-rs in the interop runner). Each subscriber's own filter still
+  applies at the relay.
 - The relay sent every object at priority 128, whatever its publisher gave
   it. It now keeps each object's publisher priority, and for objects that
   name none, the track's default priority from SUBSCRIBE_OK.
