@@ -32,6 +32,7 @@
       <a href="#start">Get started</a>
       <a href="#design">Design</a>
       <a href="#status">Status</a>
+      <a href="#interop">Interop</a>
       <a href="https://docs.rs/moqqy">Docs</a>
       <span class="sep" aria-hidden="true"></span>
       <a class="icon-link" href="https://github.com/dineshadhi/moqqy">
@@ -361,12 +362,64 @@ session.<span class="f">subscribe</span>(
         <div class="status-row"><b>PUBLISH_NAMESPACE, SUBSCRIBE, PUBLISH, TRACK_STATUS</b><span class="state">Done</span><span class="note">Each request on its own stream</span></div>
         <div class="status-row"><b>Subgroup streams and datagrams</b><span class="state">Done</span><span class="note">Objects with properties and status</span></div>
         <div class="status-row"><b>quinn and quiche backends</b><span class="state">Done</span><span class="note">All four client and server pairings tested</span></div>
-        <div class="status-row"><b>Cloudflare relay interop</b><span class="state">Passing</span><span class="note">Live in CI on every change</span></div>
+        <div class="status-row"><b>Interop with other implementations</b><span class="state">Passing</span><span class="note">Cloudflare's relay on every change, and the MoQ interop runner; <a href="#interop">results</a></span></div>
         <div class="status-row"><b>Server, publisher and subscriber</b><span class="state">Done</span><span class="note">Both transports on one port; late joiners start at the group in progress</span></div>
         <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Done</span><span class="note">SUBSCRIBE, PUBLISH, namespaces, track discovery and FETCH; no auth yet</span></div>
         <div class="status-row"><b>Async drivers on tokio</b><span class="state">Done</span><span class="note">Behind the <code>tokio</code> feature</span></div>
         <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Done</span><span class="note">WebTransport and WebCodecs</span></div>
         <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Done</span><span class="note">Standalone and joining FETCH; a PUBLISH per track for SUBSCRIBE_TRACKS</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="interop">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <span class="eyebrow">Interop</span>
+        <h2>Works with the other MoQ implementations</h2>
+        <p>Every pull request that changes the code, and a weekly run, puts moqqy through the <a href="https://github.com/englishm/moq-interop-runner">MoQ interop runner</a> at draft-18, in both directions, over raw QUIC and WebTransport. These are the results of the run on December 15, 2026. Where a test fails, the note says what the other side did; moqqy against itself passes everything.</p>
+      </div>
+      <div class="interop-grid" data-reveal>
+        <div>
+          <h3 class="board-title">Other clients through moqqy-relay</h3>
+          <div class="status-board">
+          <div class="status-row"><b>aiomoqt</b><span class="state">37/37</span><span class="note">Raw QUIC and WebTransport, FETCH included</span></div>
+          <div class="status-row"><b>imquic</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-dev-js</b><span class="state">8/8</span><span class="note">WebTransport; its client has no raw QUIC</span></div>
+          <div class="status-row"><b>moq-dev-rs</b><span class="state">8/8</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-net-media-ts</b><span class="state">21/21</span><span class="note">MPEG-TS media, raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-playa</b><span class="state">6/6</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-rs (Cloudflare)</b><span class="state">18/18</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-wasm</b><span class="state">9/9</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq5</b><span class="state">6/6</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moqlivemock</b><span class="state">6/6</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moqtopus</b><span class="state">6/6</span><span class="note">Raw QUIC; its client has no WebTransport</span></div>
+          <div class="status-row"><b>moqx</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moxygen</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>quic-zig</b><span class="state">18/18</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>stitcher-moq</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>stitcher-moq-media</b><span class="state">11/11</span><span class="note">CMSF media, raw QUIC and WebTransport</span></div>
+          </div>
+        </div>
+        <div>
+          <h3 class="board-title">moqqy's client against other relays</h3>
+          <div class="status-board">
+          <div class="status-row"><b>aiomoqt-relay</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-ng (Cloudflare)</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-wasm</b><span class="state">9/9</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moqlivemock</b><span class="state">9/9</span><span class="note">Local container</span></div>
+          <div class="status-row"><b>Oracle relay</b><span class="state">9/9</span><span class="note">Hosted, raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>quic-zig</b><span class="state">9/9</span><span class="note">Raw QUIC and WebTransport</span></div>
+          <div class="status-row"><b>moq-dev-rs</b><span class="state todo">7/9 to 9/9</span><span class="note">cdn.moq.dev: quinn passes all; the quiche build missed 2 subscribe answers in the latest run, cause not yet known</span></div>
+          <div class="status-row"><b>moq-rs (Cloudflare)</b><span class="state todo">8/9</span><span class="note">Refuses a second publisher of the same namespace; the hosted relay also ends a raw QUIC session when a namespace is withdrawn</span></div>
+          <div class="status-row"><b>moqx</b><span class="state todo">8/9</span><span class="note">Doesn't show new subscribers a namespace another publisher still holds</span></div>
+          <div class="status-row"><b>moxygen</b><span class="state todo">8/9</span><span class="note">Doesn't show new subscribers a namespace another publisher still holds</span></div>
+          <div class="status-row"><b>quiche-moq</b><span class="state todo">8/9</span><span class="note">Answers a rendezvous timeout with error 0x10, not TIMEOUT; the hosted relay was unreachable from CI</span></div>
+          <div class="status-row"><b>stitcher-moq</b><span class="state todo">8/9</span><span class="note">Answers a rendezvous timeout with error 0x10, not TIMEOUT</span></div>
+          <div class="status-row"><b>imquic</b><span class="state todo">6/9 to 8/9</span><span class="note">Refuses the runner's shared test namespace as already published</span></div>
+          <div class="status-row"><b>libquicr</b><span class="state todo">6/9 to 7/9</span><span class="note">Answers SUBSCRIBE_OK where the tests expect an error</span></div>
+          </div>
+        </div>
       </div>
     </div>
   </section>
