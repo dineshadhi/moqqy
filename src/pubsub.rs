@@ -17,8 +17,8 @@
 //! [`SessionSet`], which [`crate::io::Client`], [`crate::io::Server`] and
 //! [`One`] (a single session you drive yourself) implement.
 
-use crate::coding::{Kvps, Location, TrackNamespace};
-use crate::data::{ObjectStatus, SubgroupHeader};
+use crate::coding::{param, Kvps, Location, TrackNamespace};
+use crate::data::{Datagram, DatagramContent, ObjectStatus, SubgroupHeader};
 use crate::message::{publish_done, request_error, ParamsExt, SubscriptionFilter};
 use crate::quic::{ConnectionHandle, Endpoint, StreamId};
 use crate::session::{Session, SessionError, SessionEvent};
@@ -103,6 +103,10 @@ struct Cached {
     payload: Bytes,
     /// Set for an end-of-group or end-of-track marker, which has no payload.
     status: Option<ObjectStatus>,
+    /// Sent as a datagram rather than on a subgroup stream.
+    datagram: bool,
+    /// A datagram that ends its group.
+    end_of_group: bool,
 }
 
 /// How far one subgroup of an open group has got.
@@ -140,6 +144,8 @@ struct Sub {
     start_object: u64,
     /// The last group it gets, if the filter has an end.
     end_group: Option<u64>,
+    /// FORWARD was 0: the subscription stands but no objects are sent.
+    paused: bool,
     /// The subgroup streams open, by (group, subgroup).
     open: BTreeMap<(u64, u64), StreamId>,
     /// Subgroups this subscriber gets no more of, by (group, subgroup): no
@@ -349,12 +355,13 @@ impl Publisher {
             start_group,
             start_object,
             end_group,
+            paused: params.get_int(param::FORWARD) == Some(0),
             open: BTreeMap::new(),
             skip: BTreeSet::new(),
             streams: 0,
         };
         // Catch up on the group in progress.
-        if current == Some(start_group) {
+        if current == Some(start_group) && !sub.paused {
             for o in track.cache.iter().filter(|o| o.id >= start_object) {
                 send(s, ep, &mut sub, track.priority, start_group, o);
             }
@@ -401,6 +408,8 @@ impl Publisher {
                 properties,
                 payload: payload.into(),
                 status: None,
+                datagram: false,
+                end_of_group: false,
             },
         );
         Ok(at)
@@ -447,6 +456,8 @@ impl Publisher {
                 properties,
                 payload: payload.into(),
                 status: None,
+                datagram: false,
+                end_of_group: false,
             },
         );
         Ok(())
@@ -484,8 +495,72 @@ impl Publisher {
                 properties: Kvps::new(),
                 payload: Bytes::new(),
                 status: Some(status),
+                datagram: false,
+                end_of_group: false,
             },
         );
+        Ok(())
+    }
+
+    /// Writes an object as a datagram, as a relay does with one it
+    /// receives: each subscriber gets it as a datagram too. A later group
+    /// starts that group; the rules for `at` are those of
+    /// [`Publisher::write_object_at`], except that datagrams may arrive in
+    /// any order within their group. `end_of_group` marks the group's last
+    /// object.
+    pub fn write_datagram_at(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        at: Location,
+        end_of_group: bool,
+        properties: Kvps,
+        content: DatagramContent,
+    ) -> Result<(), PublishError> {
+        self.advance_group(sessions, track, at.group)?;
+        let t = self
+            .tracks
+            .get_mut(track)
+            .expect("checked by advance_group");
+        if t.group == Some(at.group) {
+            t.next_object = t.next_object.max(at.object + 1);
+        }
+        let (payload, status) = match content {
+            DatagramContent::Payload(p) => (p, None),
+            DatagramContent::Status(s) => (Bytes::new(), Some(s)),
+        };
+        self.emit(
+            sessions,
+            track,
+            at.group,
+            Cached {
+                id: at.object,
+                subgroup: 0,
+                properties,
+                payload,
+                status,
+                datagram: true,
+                end_of_group,
+            },
+        );
+        Ok(())
+    }
+
+    /// Starts `group` if it is later than the group in progress; refuses
+    /// one older than the group before it.
+    fn advance_group(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        track: &[u8],
+        group: u64,
+    ) -> Result<(), PublishError> {
+        let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
+        match t.group {
+            Some(g) if group == g => {}
+            Some(_) if t.prev == Some(group) => {}
+            Some(g) if group < g => return Err(PublishError::GroupNotAfter),
+            _ => self.begin_group(sessions, track, group, true),
+        }
         Ok(())
     }
 
@@ -498,13 +573,7 @@ impl Publisher {
         at: Location,
         subgroup: u64,
     ) -> Result<(), PublishError> {
-        let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
-        match t.group {
-            Some(g) if at.group == g => {}
-            Some(_) if t.prev == Some(at.group) => {}
-            Some(g) if at.group < g => return Err(PublishError::GroupNotAfter),
-            _ => self.begin_group(sessions, track, at.group, true),
-        }
+        self.advance_group(sessions, track, at.group)?;
         let t = self.tracks.get_mut(track).expect("checked above");
         let p = t.progress.entry((at.group, subgroup)).or_default();
         if p.ended {
@@ -527,7 +596,10 @@ impl Publisher {
         let t = self.tracks.get_mut(track).expect("caller checked");
         let priority = t.priority;
         for (&(session, _), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
-            if sub.start_group > group || (sub.start_group == group && o.id < sub.start_object) {
+            if sub.paused
+                || sub.start_group > group
+                || (sub.start_group == group && o.id < sub.start_object)
+            {
                 continue;
             }
             if let Some((s, ep)) = sessions.session(session) {
@@ -667,6 +739,25 @@ fn clamp(l: Location, current: Option<u64>) -> (u64, u64) {
 fn send(s: &mut Session, ep: &mut Endpoint, sub: &mut Sub, priority: u8, group: u64, o: &Cached) {
     let key = (group, o.subgroup);
     if sub.skip.contains(&key) || sub.end_group.is_some_and(|e| group > e) {
+        return;
+    }
+    if o.datagram {
+        let content = match o.status {
+            Some(status) => DatagramContent::Status(status),
+            None => DatagramContent::Payload(o.payload.clone()),
+        };
+        let d = Datagram {
+            track_alias: sub.alias,
+            group_id: group,
+            object_id: o.id,
+            publisher_priority: Some(priority),
+            properties: o.properties.clone(),
+            end_of_group: o.end_of_group && o.status.is_none(),
+            content,
+        };
+        // A datagram that does not fit or cannot go now is lost, as
+        // datagrams may be.
+        s.send_datagram(ep, &d).ok();
         return;
     }
     if let Some(status) = o.status {

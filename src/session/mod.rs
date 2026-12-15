@@ -84,6 +84,10 @@ pub struct ReceivedObject {
     /// so its status is `None`, never `Some(ObjectStatus::Normal)`.
     pub status: Option<ObjectStatus>,
     pub datagram: bool,
+    /// A datagram marked as the last object of its group. Always false for
+    /// objects that came on a subgroup stream, which mark the end of a
+    /// group with an end-of-group status instead.
+    pub end_of_group: bool,
 }
 
 /// Things that happened on the session.
@@ -516,6 +520,7 @@ impl Session {
                         payload,
                         status,
                         datagram: true,
+                        end_of_group: dg.end_of_group,
                     });
                 }
             }
@@ -768,6 +773,7 @@ impl Session {
                             payload: Bytes::new(),
                             status: oh.status,
                             datagram: false,
+                            end_of_group: false,
                         };
                         got.push(obj);
                     } else {
@@ -794,6 +800,7 @@ impl Session {
                             payload: join_payload(chunks),
                             status: None,
                             datagram: false,
+                            end_of_group: false,
                         });
                     }
                 }
