@@ -697,3 +697,95 @@ fn relay_holds_a_subscribe_for_its_rendezvous_timeout() {
         stop();
     }
 }
+
+#[test]
+fn relay_serves_a_track_pushed_with_publish() {
+    for (cb, sb) in backend_pairs() {
+        for wt in [false, true] {
+            eprintln!("pair {cb:?}->{sb:?} wt={wt}");
+            let (port, ca, stop) = start_relay(sb);
+            let mut p = connect(cb, port, &ca, wt);
+            let mut early = connect(cb, port, &ca, wt);
+            let mut late = connect(cb, port, &ca, wt);
+            let mut other = connect(cb, port, &ca, wt);
+            let ns = TrackNamespace::from_path("push/cam");
+
+            // A subscriber that waits for the track before anyone has it.
+            let mut wait = Kvps::new();
+            wait.set_int(param::RENDEZVOUS_TIMEOUT, 5000);
+            let (s, ep) = early.session();
+            let early_id = s
+                .subscribe(ep, ns.clone(), b"video".to_vec(), wait)
+                .unwrap();
+
+            // The publisher pushes the track without announcing anything.
+            let alias = 7;
+            let (s, ep) = p.session();
+            let pid = s
+                .publish(ep, ns.clone(), b"video".to_vec(), alias, Kvps::new())
+                .unwrap();
+            let mut clients = [&mut p, &mut early, &mut late, &mut other];
+            wait_for(&mut clients, 0, |e| match e {
+                SessionEvent::PublishOk { request_id, .. } if *request_id == pid => Some(()),
+                _ => None,
+            });
+            wait_for(&mut clients, 1, |e| match e {
+                SessionEvent::SubscribeOk { request_id, .. } if *request_id == early_id => Some(()),
+                _ => None,
+            });
+
+            // A subscriber that comes after the PUBLISH is served at once.
+            let (s, ep) = clients[2].session();
+            let late_id = s
+                .subscribe(ep, ns.clone(), b"video".to_vec(), Kvps::new())
+                .unwrap();
+            wait_for(&mut clients, 2, |e| match e {
+                SessionEvent::SubscribeOk { request_id, .. } if *request_id == late_id => Some(()),
+                _ => None,
+            });
+
+            // A second publisher of the same track is refused.
+            let (s, ep) = clients[3].session();
+            let dup = s
+                .publish(ep, ns.clone(), b"video".to_vec(), 1, Kvps::new())
+                .unwrap();
+            wait_for(&mut clients, 3, |e| match e {
+                SessionEvent::RequestError {
+                    request_id, code, ..
+                } if *request_id == dup => {
+                    assert_eq!(*code, request_error::UNINTERESTED);
+                    Some(())
+                }
+                _ => None,
+            });
+
+            // Objects reach both subscribers.
+            let (s, ep) = clients[0].session();
+            let g = s
+                .open_subgroup(ep, &SubgroupHeader::new(alias, 0, 0, 0))
+                .unwrap();
+            s.write_object(ep, g, 0, &Kvps::new(), b"frame").unwrap();
+            s.close_subgroup(ep, g).unwrap();
+            for which in [1, 2] {
+                let payload = wait_for(&mut clients, which, |e| match e {
+                    SessionEvent::Object(o) => Some(o.payload.clone()),
+                    _ => None,
+                });
+                assert_eq!(&payload[..], b"frame");
+            }
+
+            // When the publisher ends it, the subscribers hear PUBLISH_DONE.
+            let (s, ep) = clients[0].session();
+            s.publish_done(ep, pid, 0x2, 1, "done").unwrap();
+            for which in [1, 2] {
+                wait_for(&mut clients, which, |e| {
+                    matches!(e, SessionEvent::PublishDone { .. }).then_some(())
+                });
+            }
+            for c in [p, early, late, other] {
+                c.close(0, "bye").unwrap();
+            }
+            stop();
+        }
+    }
+}
