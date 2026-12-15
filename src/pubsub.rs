@@ -170,6 +170,9 @@ struct Sub {
     end_group: Option<u64>,
     /// FORWARD was 0: the subscription stands but no objects are sent.
     paused: bool,
+    /// We sent PUBLISH and await PUBLISH_OK, which starts the objects. Holds
+    /// the forward state the PUBLISH asked for.
+    awaiting_ok: Option<bool>,
     /// The subgroup streams open, by (group, subgroup).
     open: BTreeMap<(u64, u64), StreamId>,
     /// Subgroups this subscriber gets no more of, by (group, subgroup): no
@@ -285,6 +288,22 @@ impl Publisher {
                     track: sub.track,
                 })
             }
+            SessionEvent::PublishOk { request_id, params } => {
+                self.on_publish_ok(sessions, session, *request_id, params)
+            }
+            SessionEvent::RequestError { request_id, .. }
+                if self
+                    .subs
+                    .get(&(session, *request_id))
+                    .is_some_and(|s| s.awaiting_ok.is_some()) =>
+            {
+                let sub = self.subs.remove(&(session, *request_id))?;
+                Some(PublisherEvent::Unsubscribed {
+                    session,
+                    request_id: *request_id,
+                    track: sub.track,
+                })
+            }
             SessionEvent::RequestOk { request_id, .. }
                 if self.announcing.get(&session) == Some(request_id) =>
             {
@@ -310,6 +329,92 @@ impl Publisher {
             }
             _ => None,
         }
+    }
+
+    /// Whether a session already has a subscription to a track, by
+    /// SUBSCRIBE or by [`Publisher::push`].
+    pub fn is_subscribed(&self, session: SessionId, track: &[u8]) -> bool {
+        self.subs
+            .iter()
+            .any(|((s, _), sub)| *s == session && sub.track == track)
+    }
+
+    /// Offers a track to a session with PUBLISH, as a relay does for a
+    /// SUBSCRIBE_TRACKS. Objects start once the peer answers PUBLISH_OK
+    /// (pass it to [`Publisher::handle`], which then reports
+    /// [`PublisherEvent::Subscribed`]), from the start of the group in
+    /// progress; with `forward` false they wait until a PUBLISH_OK or
+    /// REQUEST_UPDATE asks for them. A refusal reports
+    /// [`PublisherEvent::Unsubscribed`]. Returns the PUBLISH request id.
+    pub fn push(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        track: &[u8],
+        forward: bool,
+    ) -> Result<u64, PushError> {
+        let t = self.tracks.get(track).ok_or(PushError::UnknownTrack)?;
+        let (s, ep) = sessions
+            .session(session)
+            .ok_or(PushError::Session(SessionError::Closed))?;
+        let mut params = Kvps::new();
+        if let Some(g) = t.group.filter(|_| t.next_object > 0) {
+            params.set_largest_object(Location::new(g, t.next_object - 1));
+        }
+        if !forward {
+            params.set_int(param::FORWARD, 0);
+        }
+        let alias = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
+        let rid = s
+            .publish(ep, self.namespace.clone(), track.to_vec(), alias, params)
+            .map_err(PushError::Session)?;
+        self.subs.insert(
+            (session, rid),
+            Sub {
+                track: track.to_vec(),
+                alias,
+                start_group: 0,
+                start_object: 0,
+                end_group: None,
+                paused: true,
+                awaiting_ok: Some(forward),
+                open: BTreeMap::new(),
+                skip: BTreeSet::new(),
+                streams: 0,
+            },
+        );
+        Ok(rid)
+    }
+
+    fn on_publish_ok(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        params: &Kvps,
+    ) -> Option<PublisherEvent> {
+        let sub = self.subs.get_mut(&(session, request_id))?;
+        let forward = sub.awaiting_ok.take()?;
+        let track = self.tracks.get(&sub.track)?;
+        // PUBLISH_OK may change the forward state the PUBLISH set.
+        let forward = params.get_int(param::FORWARD).map_or(forward, |f| f != 0);
+        sub.paused = !forward;
+        // Start at the group in progress, as a SUBSCRIBE that gives no
+        // filter would, and catch up on it.
+        sub.start_group = track.group.unwrap_or(0);
+        sub.start_object = 0;
+        if forward {
+            if let (Some(g), Some((s, ep))) = (track.group, sessions.session(session)) {
+                for o in &track.cache {
+                    send(s, ep, sub, track.priority, g, o);
+                }
+            }
+        }
+        Some(PublisherEvent::Subscribed {
+            session,
+            request_id,
+            track: sub.track.clone(),
+        })
     }
 
     /// Drops every subscriber on a session that has gone.
@@ -380,6 +485,7 @@ impl Publisher {
             start_object,
             end_group,
             paused: params.get_int(param::FORWARD) == Some(0),
+            awaiting_ok: None,
             open: BTreeMap::new(),
             skip: BTreeSet::new(),
             streams: 0,
@@ -841,6 +947,17 @@ fn send(s: &mut Session, ep: &mut Endpoint, sub: &mut Sub, priority: u8, group: 
         s.close_subgroup(ep, st).ok();
         sub.skip.insert(key);
     }
+}
+
+/// [`Publisher::push`] failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PushError {
+    #[error("no such track; add it with add_track first")]
+    UnknownTrack,
+    /// [`SessionError::StreamLimit`] means the peer takes no more streams
+    /// now; a relay answers with PUBLISH_BLOCKED.
+    #[error(transparent)]
+    Session(SessionError),
 }
 
 /// [`Publisher::write`] failed.

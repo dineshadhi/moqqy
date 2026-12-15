@@ -1061,3 +1061,141 @@ fn relay_serves_a_track_pushed_with_publish() {
         }
     }
 }
+
+/// Polls every client in turn, keeping every event as (client, event),
+/// until `done` says it has what it needs.
+fn collect(
+    clients: &mut [&mut Client],
+    done: impl Fn(&[(usize, SessionEvent)]) -> bool,
+) -> Vec<(usize, SessionEvent)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got = Vec::new();
+    while !done(&got) {
+        assert!(Instant::now() < deadline, "timed out with {got:?}");
+        for (i, c) in clients.iter_mut().enumerate() {
+            if let Some(e) = c.poll(Duration::from_millis(2)).unwrap() {
+                got.push((i, e));
+            }
+        }
+    }
+    got
+}
+
+#[test]
+fn relay_answers_subscribe_tracks_with_a_publish_per_track() {
+    let answered = |got: &[(usize, SessionEvent)], who: usize, id: u64| {
+        got.iter().any(|(i, e)| {
+            *i == who
+                && matches!(e, SessionEvent::RequestOk { request_id, .. }
+                    | SessionEvent::RequestError { request_id, .. } if *request_id == id)
+        })
+    };
+    let offer = |got: &[(usize, SessionEvent)], who: usize| {
+        got.iter().find_map(|(i, e)| match e {
+            SessionEvent::PublishRequested {
+                request_id,
+                namespace,
+                name,
+                ..
+            } if *i == who => Some((*request_id, namespace.clone(), name.clone())),
+            _ => None,
+        })
+    };
+    for (cb, sb) in backend_pairs() {
+        for wt in [false, true] {
+            eprintln!("pair {cb:?}->{sb:?} wt={wt}");
+            let (port, ca, stop) = start_relay(sb);
+            let mut p = connect(cb, port, &ca, wt);
+            let mut early = connect(cb, port, &ca, wt);
+            let mut late = connect(cb, port, &ca, wt);
+            let ns = TrackNamespace::from_path("disco/cam");
+            let prefix = TrackNamespace::from_path("disco");
+
+            // A subscriber asks for every track under the prefix before
+            // any exists; a second, overlapping ask on its session is
+            // refused. The publisher asks too, and must not be offered its
+            // own track.
+            let (s, ep) = early.session();
+            let tracks_id = s.subscribe_tracks(ep, prefix.clone(), Kvps::new()).unwrap();
+            let overlap = s.subscribe_tracks(ep, ns.clone(), Kvps::new()).unwrap();
+            let (s, ep) = p.session();
+            let own = s.subscribe_tracks(ep, prefix.clone(), Kvps::new()).unwrap();
+            let mut clients = [&mut p, &mut early, &mut late];
+            let got = collect(&mut clients, |g| {
+                answered(g, 1, tracks_id) && answered(g, 1, overlap) && answered(g, 0, own)
+            });
+            for (i, e) in &got {
+                match e {
+                    SessionEvent::RequestError {
+                        request_id, code, ..
+                    } => {
+                        assert_eq!((*i, *request_id), (1, overlap));
+                        assert_eq!(*code, request_error::PREFIX_OVERLAP);
+                    }
+                    SessionEvent::PublishRequested { .. } => panic!("offered {e:?}"),
+                    _ => {}
+                }
+            }
+
+            // The publisher pushes a track; the subscriber is offered it.
+            let alias = 5;
+            let (s, ep) = clients[0].session();
+            let pid = s
+                .publish(ep, ns.clone(), b"video".to_vec(), alias, Kvps::new())
+                .unwrap();
+            let got = collect(&mut clients, |g| {
+                offer(g, 1).is_some()
+                    && g.iter().any(|(i, e)| {
+                        *i == 0
+                            && matches!(e, SessionEvent::PublishOk { request_id, .. } if *request_id == pid)
+                    })
+            });
+            assert!(offer(&got, 0).is_none(), "offered its own track");
+            let (offered, namespace, name) = offer(&got, 1).unwrap();
+            assert_eq!((namespace, name), (ns.clone(), b"video".to_vec()));
+            let (s, ep) = clients[1].session();
+            s.accept_publish(ep, offered, Kvps::new()).unwrap();
+
+            // A subscriber that asks after the track exists is offered it
+            // at once.
+            let (s, ep) = clients[2].session();
+            let late_tracks = s.subscribe_tracks(ep, prefix.clone(), Kvps::new()).unwrap();
+            let got = collect(&mut clients, |g| offer(g, 2).is_some());
+            assert!(!got.iter().any(|(i, e)| *i == 2
+                && matches!(e, SessionEvent::RequestError { request_id, .. } if *request_id == late_tracks)));
+            let (late_offer, _, _) = offer(&got, 2).unwrap();
+            let (s, ep) = clients[2].session();
+            s.accept_publish(ep, late_offer, Kvps::new()).unwrap();
+            // Let both PUBLISH_OKs reach the relay before objects flow.
+            let until = Instant::now() + Duration::from_millis(300);
+            collect(&mut clients, |_| Instant::now() > until);
+
+            // Objects reach both.
+            let (s, ep) = clients[0].session();
+            let g = s
+                .open_subgroup(ep, &SubgroupHeader::new(alias, 0, 0, 0))
+                .unwrap();
+            s.write_object(ep, g, 0, &Kvps::new(), b"frame").unwrap();
+            s.close_subgroup(ep, g).unwrap();
+            let object = |got: &[(usize, SessionEvent)], who: usize| {
+                got.iter().any(|(i, e)| {
+                    *i == who && matches!(e, SessionEvent::Object(o) if &o.payload[..] == b"frame")
+                })
+            };
+            collect(&mut clients, |g| object(g, 1) && object(g, 2));
+
+            // When the publisher ends it, both hear PUBLISH_DONE.
+            let (s, ep) = clients[0].session();
+            s.publish_done(ep, pid, 0x2, 1, "done").unwrap();
+            let done = |got: &[(usize, SessionEvent)], who: usize| {
+                got.iter()
+                    .any(|(i, e)| *i == who && matches!(e, SessionEvent::PublishDone { .. }))
+            };
+            collect(&mut clients, |g| done(g, 1) && done(g, 2));
+            for c in [p, early, late] {
+                c.close(0, "bye").unwrap();
+            }
+            stop();
+        }
+    }
+}

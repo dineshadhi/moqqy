@@ -36,12 +36,19 @@
 //! and serves SUBSCRIBEs for it, including those held for a rendezvous. A
 //! second PUBLISH of a track that already has a publisher is refused.
 //!
+//! SUBSCRIBE_TRACKS is answered with a PUBLISH for every track the relay
+//! carries under the prefix, then one for each such track that starts
+//! later, leaving out the subscriber's own tracks and tracks it already
+//! subscribed to. Objects start when it answers PUBLISH_OK. A track that
+//! cannot get a stream gets PUBLISH_BLOCKED instead.
+//!
 //! Not yet supported, and refused with NOT_SUPPORTED: TRACK_STATUS.
 
 use crate::coding::param;
 use crate::coding::{property, Kvps, TrackNamespace};
 use crate::message::{request_error, ParamsExt, SubscriptionFilter};
-use crate::pubsub::{JoinAt, Publisher, PublisherEvent, SessionId, SessionSet};
+use crate::pubsub::{JoinAt, Publisher, PublisherEvent, PushError, SessionId, SessionSet};
+use crate::session::SessionError;
 use crate::session::SessionEvent;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -124,6 +131,9 @@ pub struct Relay {
     downstream: BTreeMap<TrackNamespace, Publisher>,
     /// (subscriber session, SUBSCRIBE_NAMESPACE request id) -> prefix.
     ns_subs: BTreeMap<(SessionId, u64), TrackNamespace>,
+    /// (subscriber session, SUBSCRIBE_TRACKS request id) -> its prefix and
+    /// whether the PUBLISHes it brings forward objects.
+    track_subs: BTreeMap<(SessionId, u64), (TrackNamespace, bool)>,
     /// SUBSCRIBEs waiting for a publisher to announce their namespace.
     rendezvous: Vec<Rendezvous>,
     events: VecDeque<RelayEvent>,
@@ -228,6 +238,34 @@ impl Relay {
             SessionEvent::NamespaceSubscribeRequested {
                 request_id, prefix, ..
             } => self.on_subscribe_namespace(sessions, session, *request_id, prefix),
+            SessionEvent::TracksSubscribeRequested {
+                request_id,
+                prefix,
+                params,
+            } => {
+                let forward = params.get_int(param::FORWARD) != Some(0);
+                self.on_subscribe_tracks(sessions, session, *request_id, prefix, forward)
+            }
+            SessionEvent::PublishOk { .. } => {
+                // The answer to a PUBLISH the relay sent for a SUBSCRIBE_TRACKS.
+                let mut subscribed = None;
+                for (ns, p) in self.downstream.iter_mut() {
+                    if let Some(PublisherEvent::Subscribed { track, .. }) =
+                        p.handle(sessions, session, event)
+                    {
+                        subscribed = Some((ns.clone(), track));
+                        break;
+                    }
+                }
+                let Some((namespace, name)) = subscribed else {
+                    return false;
+                };
+                self.events.push_back(RelayEvent::Subscribed {
+                    session,
+                    namespace,
+                    name,
+                });
+            }
             SessionEvent::SubscribeRequested {
                 namespace, name, ..
             } => self.on_subscribe(sessions, session, namespace, name, event),
@@ -273,7 +311,23 @@ impl Relay {
                 ..
             } => {
                 let Some(key) = self.by_request.remove(&(session, *request_id)) else {
-                    return false;
+                    // A subscriber turned down a PUBLISH the relay sent it?
+                    let mut found = None;
+                    for (ns, p) in self.downstream.iter_mut() {
+                        if let Some(PublisherEvent::Unsubscribed { track, .. }) =
+                            p.handle(sessions, session, event)
+                        {
+                            found = Some((ns.clone(), track));
+                            break;
+                        }
+                    }
+                    return match found {
+                        Some(key) => {
+                            self.drop_if_idle(sessions, &key);
+                            true
+                        }
+                        None => false,
+                    };
                 };
                 if let Some(up) = self.upstream.remove(&key) {
                     for (s, e) in up.waiting {
@@ -291,6 +345,8 @@ impl Relay {
             }
             SessionEvent::RequestClosed { request_id }
                 if self.ns_subs.remove(&(session, *request_id)).is_some() => {}
+            SessionEvent::RequestClosed { request_id }
+                if self.track_subs.remove(&(session, *request_id)).is_some() => {}
             SessionEvent::RequestClosed { request_id } => {
                 if let Some(key) = self.by_request.get(&(session, *request_id)).cloned() {
                     self.close_track(sessions, &key, "publisher closed the request", false);
@@ -429,6 +485,7 @@ impl Relay {
         for r in ready {
             self.serve(sessions, r.session, &r.event);
         }
+        self.offer_track(sessions, &key);
     }
 
     fn on_subscribe_namespace(
@@ -466,6 +523,92 @@ impl Relay {
             }
         }
         self.ns_subs.insert((session, request_id), prefix.clone());
+    }
+
+    fn on_subscribe_tracks(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        prefix: &TrackNamespace,
+        forward: bool,
+    ) {
+        let Some((s, ep)) = sessions.session(session) else {
+            return;
+        };
+        // Prefixes of one session may not overlap (draft-18); this
+        // is apart from SUBSCRIBE_NAMESPACE's.
+        let overlaps = self.track_subs.iter().any(|((sess, _), (p, _))| {
+            *sess == session && (p.has_prefix(prefix) || prefix.has_prefix(p))
+        });
+        if overlaps {
+            s.reject_request(
+                ep,
+                request_id,
+                request_error::PREFIX_OVERLAP,
+                "overlaps an existing track subscription",
+            )
+            .ok();
+            return;
+        }
+        if s.accept_request(ep, request_id, Kvps::new()).is_err() {
+            return;
+        }
+        self.track_subs
+            .insert((session, request_id), (prefix.clone(), forward));
+        let live: Vec<TrackKey> = self
+            .upstream
+            .iter()
+            .filter(|((ns, _), up)| up.live && ns.has_prefix(prefix))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in live {
+            self.push_track(sessions, session, request_id, prefix, forward, &key);
+        }
+    }
+
+    /// Sends PUBLISH for a track that has just gone live to every
+    /// SUBSCRIBE_TRACKS whose prefix it falls under.
+    fn offer_track(&mut self, sessions: &mut impl SessionSet, key: &TrackKey) {
+        let wanting: Vec<_> = self
+            .track_subs
+            .iter()
+            .filter(|(_, (p, _))| key.0.has_prefix(p))
+            .map(|(&(s, r), (p, f))| (s, r, p.clone(), *f))
+            .collect();
+        for (session, request_id, prefix, forward) in wanting {
+            self.push_track(sessions, session, request_id, &prefix, forward, key);
+        }
+    }
+
+    /// Sends one track to one SUBSCRIBE_TRACKS subscriber, unless it
+    /// publishes the track itself or already subscribed to it.
+    fn push_track(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        prefix: &TrackNamespace,
+        forward: bool,
+        key: &TrackKey,
+    ) {
+        if self.upstream.get(key).is_some_and(|u| u.session == session) {
+            return;
+        }
+        let Some(p) = self.downstream.get_mut(&key.0) else {
+            return;
+        };
+        if p.is_subscribed(session, &key.1) {
+            return;
+        }
+        if let Err(PushError::Session(SessionError::StreamLimit)) =
+            p.push(sessions, session, &key.1, forward)
+        {
+            if let Some((s, ep)) = sessions.session(session) {
+                s.publish_blocked(ep, request_id, suffix(&key.0, prefix), key.1.clone())
+                    .ok();
+            }
+        }
     }
 
     /// Sends NAMESPACE (`added`) or NAMESPACE_DONE for `namespace` to every
@@ -692,6 +835,7 @@ impl Relay {
         for (s, e) in waiting {
             self.serve(sessions, s, &e);
         }
+        self.offer_track(sessions, &key);
         self.drop_if_idle(sessions, &key);
         true
     }
@@ -760,6 +904,7 @@ impl Relay {
             up.waiting.retain(|(s, _)| *s != session);
         }
         self.ns_subs.retain(|(s, _), _| *s != session);
+        self.track_subs.retain(|(s, _), _| *s != session);
         self.rendezvous.retain(|r| r.session != session);
         // As a publisher.
         self.withdraw(sessions, |s, _| s == session);

@@ -9,6 +9,18 @@ break the API).
 
 ### Added
 
+- SUBSCRIBE_TRACKS: `Session::subscribe_tracks` sends it,
+  `SessionEvent::TracksSubscribeRequested` reports one from the peer, and
+  `Session::publish_blocked` and `SessionEvent::PublishBlocked` carry
+  PUBLISH_BLOCKED. Before, a SUBSCRIBE_TRACKS from the peer was refused
+  with NOT_SUPPORTED.
+- `relay::Relay` answers SUBSCRIBE_TRACKS: a PUBLISH for every track it
+  carries under the prefix and for each one that starts later, leaving out
+  the subscriber's own tracks and those it already subscribed to, and
+  PREFIX_OVERLAP for overlapping prefixes on one session.
+- `Publisher::push` offers a track to a session with PUBLISH; objects
+  start when the peer answers PUBLISH_OK. `Publisher::is_subscribed` and
+  `PushError` go with it.
 - `Publisher::forward` passes on an object received from a session as it
   came: a datagram as a datagram, a marker as a marker, and with its
   publisher priority. The relay uses it.
