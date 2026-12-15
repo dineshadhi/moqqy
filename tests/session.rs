@@ -643,20 +643,33 @@ impl Raw {
 }
 
 #[test]
-fn unsupported_requests_get_not_supported() {
+fn a_fetch_reaches_the_application_and_can_be_refused() {
     use moqqy::message::{Fetch, FetchKind, Message};
     for (cb, sb) in backend_pairs() {
         let mut r = Raw::new(cb, sb);
+        let kind = FetchKind::Standalone {
+            namespace: ns(),
+            name: b"t".to_vec(),
+            start: Location::new(0, 0),
+            end: Location::new(1, 0),
+        };
         let id = r.request(Message::Fetch(Fetch {
             request_id: 0,
-            kind: FetchKind::Standalone {
-                namespace: ns(),
-                name: b"t".to_vec(),
-                start: Location::new(0, 0),
-                end: Location::new(1, 0),
-            },
+            kind: kind.clone(),
             params: Kvps::new(),
         }));
+        r.run(|r| {
+            r.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::FetchRequested { .. }))
+        });
+        assert!(r.sev.iter().any(|e| matches!(
+            e,
+            SessionEvent::FetchRequested { request_id: 0, kind: k, .. } if *k == kind
+        )));
+        let s = r.s.as_mut().unwrap();
+        s.reject_request(&mut r.lo.b, 0, request_error::NOT_SUPPORTED, "no")
+            .unwrap();
         let mut got = Vec::new();
         r.run(|r| {
             got.extend(r.read(id));
@@ -977,5 +990,129 @@ fn publish_answered_with_request_ok_is_accepted() {
             )
         });
         assert!(!m.c.is_closed());
+    });
+}
+
+#[test]
+fn fetch_round_trip_in_descending_order_and_cancel() {
+    use moqqy::data::{FetchObject, FetchRecord};
+    use moqqy::message::{FetchKind, GroupOrder};
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let kind = FetchKind::Standalone {
+            namespace: ns(),
+            name: b"t".to_vec(),
+            start: Location::new(0, 0),
+            end: Location::new(3, 0),
+        };
+        let mut params = Kvps::new();
+        params.set_int(moqqy::coding::param::GROUP_ORDER, 2);
+        let rid = m.c.fetch(&mut m.lo.a, kind.clone(), params).unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::FetchRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        s.accept_fetch(&mut lo.b, rid, true, Location::new(2, 1), Kvps::new())
+            .unwrap();
+        s.open_fetch(&mut lo.b, rid, GroupOrder::Descending)
+            .unwrap();
+        let object = |g: u64, o: u64| {
+            FetchRecord::Object(FetchObject {
+                group_id: g,
+                subgroup_id: Some(0),
+                object_id: o,
+                publisher_priority: 5,
+                properties: Kvps::new(),
+                payload_len: 0,
+            })
+        };
+        // Descending: group 2, then 1 (whose first object is gone), then 0.
+        s.write_fetch(&mut lo.b, rid, &object(2, 0), b"two")
+            .unwrap();
+        s.write_fetch(
+            &mut lo.b,
+            rid,
+            &FetchRecord::NotExist {
+                end: Location::new(1, 0),
+            },
+            &[],
+        )
+        .unwrap();
+        s.write_fetch(&mut lo.b, rid, &object(1, 1), b"").unwrap();
+        s.write_fetch(&mut lo.b, rid, &object(0, 0), b"zero")
+            .unwrap();
+        s.finish_fetch(&mut lo.b, rid).unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::FetchDone { .. }))
+                && m.cev
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::FetchOk { .. }))
+        });
+        let got: Vec<String> = m
+            .cev
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::FetchObject(o) => Some(format!(
+                    "{}/{} {}",
+                    o.group_id,
+                    o.object_id,
+                    String::from_utf8_lossy(&o.payload)
+                )),
+                SessionEvent::FetchSkipped { end, unknown, .. } => {
+                    Some(format!("skip {}/{} {unknown}", end.group, end.object))
+                }
+                SessionEvent::FetchOk {
+                    end_of_track,
+                    end_location,
+                    ..
+                } => Some(format!(
+                    "ok {}/{} {end_of_track}",
+                    end_location.group, end_location.object
+                )),
+                SessionEvent::FetchDone { complete, .. } => Some(format!("done {complete}")),
+                _ => None,
+            })
+            .collect();
+        let mut sorted = got.clone();
+        // FETCH_OK and the objects travel on different streams.
+        sorted.retain(|g| !g.starts_with("ok"));
+        assert_eq!(
+            sorted,
+            ["2/0 two", "skip 1/0 false", "1/1 ", "0/0 zero", "done true"]
+        );
+        assert!(got.contains(&"ok 2/1 true".to_string()));
+        assert!(
+            !m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::RequestClosed { .. })),
+            "a finished FETCH ends quietly"
+        );
+
+        // A second FETCH, cancelled by the subscriber before its answer:
+        // the publisher hears it, and the response it then starts is
+        // dropped.
+        let rid2 = m.c.fetch(&mut m.lo.a, kind, Kvps::new()).unwrap();
+        m.run(|m| {
+            m.sev.iter().any(
+                |e| matches!(e, SessionEvent::FetchRequested { request_id, .. } if *request_id == rid2),
+            )
+        });
+        m.c.cancel_request(&mut m.lo.a, rid2).unwrap();
+        m.run(|m| {
+            m.sev.iter().any(
+                |e| matches!(e, SessionEvent::RequestClosed { request_id } if *request_id == rid2),
+            )
+        });
+        let lo = &mut m.lo;
+        let s = m.s.as_mut().unwrap();
+        assert!(s
+            .open_fetch(&mut lo.b, rid2, GroupOrder::Ascending)
+            .is_err());
+        assert!(m.c.is_ready() && m.s.as_ref().unwrap().is_ready());
     });
 }

@@ -10,28 +10,32 @@
 //!
 //! * SETUP on each side's unidirectional control stream; GOAWAY.
 //! * Requests on their own bidirectional streams: SUBSCRIBE, PUBLISH,
-//!   PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE and TRACK_STATUS, with their
-//!   answers (SUBSCRIBE_OK, PUBLISH_OK, REQUEST_OK, REQUEST_ERROR) and
-//!   follow-ups (PUBLISH_DONE, NAMESPACE, NAMESPACE_DONE). A request is
-//!   cancelled by resetting its stream ([`Session::cancel_request`]).
-//!   Requests the session does not serve get REQUEST_ERROR NOT_SUPPORTED.
-//! * Objects on subgroup streams and in datagrams, both ways.
+//!   PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, FETCH and
+//!   TRACK_STATUS, with their answers (SUBSCRIBE_OK, PUBLISH_OK, FETCH_OK,
+//!   REQUEST_OK, REQUEST_ERROR) and follow-ups (PUBLISH_DONE, NAMESPACE,
+//!   NAMESPACE_DONE, PUBLISH_BLOCKED). A request is cancelled by resetting
+//!   its stream ([`Session::cancel_request`]). Requests the session does not
+//!   serve get REQUEST_ERROR NOT_SUPPORTED.
+//! * Objects on subgroup streams and in datagrams, both ways, and on FETCH
+//!   response streams.
 
 mod transport;
 
 pub use transport::{Transport, TransportError, TransportEvent, ALPN, H3_ALPN, PROTOCOL};
 
+use crate::coding::param;
 use crate::coding::{
     setup_option, Decode, DecodeError, EncodeError, Kvps, Location, Reason, TrackNamespace,
 };
 use crate::data::{
-    DataEvent, DataStreamDecoder, Datagram, DatagramContent, ObjectHeader, ObjectStatus,
-    SubgroupEncoder, SubgroupHeader, SubgroupId,
+    DataEvent, DataStreamDecoder, Datagram, DatagramContent, FetchObject, FetchRecord,
+    FetchRecordEncoder, ObjectHeader, ObjectStatus, SubgroupEncoder, SubgroupHeader, SubgroupId,
 };
 use crate::message::{
-    self, request_error, reset_code, GoAway, Message, Namespace, NamespaceDone, ParamsExt, Publish,
-    PublishBlocked, PublishDone, PublishNamespace, PublishOk, RequestError, RequestOk, Setup,
-    Subscribe, SubscribeNamespace, SubscribeOk, SubscribeTracks, TrackStatus,
+    self, request_error, reset_code, Fetch, FetchKind, FetchOk, GoAway, GroupOrder, Message,
+    Namespace, NamespaceDone, ParamsExt, Publish, PublishBlocked, PublishDone, PublishNamespace,
+    PublishOk, RequestError, RequestOk, Setup, Subscribe, SubscribeNamespace, SubscribeOk,
+    SubscribeTracks, TrackStatus,
 };
 use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
 use bytes::{Buf, Bytes};
@@ -88,6 +92,35 @@ pub struct ReceivedObject {
     /// objects that came on a subgroup stream, which mark the end of a
     /// group with an end-of-group status instead.
     pub end_of_group: bool,
+}
+
+/// An object that arrived on the response stream of a FETCH of ours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedObject {
+    /// The FETCH it answers.
+    pub request_id: u64,
+    pub group_id: u64,
+    /// `None` when the object was published as a datagram.
+    pub subgroup_id: Option<u64>,
+    pub object_id: u64,
+    pub publisher_priority: u8,
+    pub properties: Kvps,
+    pub payload: Bytes,
+}
+
+impl FetchedObject {
+    pub fn location(&self) -> Location {
+        Location::new(self.group_id, self.object_id)
+    }
+}
+
+/// The group order a FETCH asks for in its GROUP_ORDER parameter;
+/// ascending when it names none.
+pub fn fetch_order(params: &Kvps) -> GroupOrder {
+    match params.get_int(param::GROUP_ORDER) {
+        Some(2) => GroupOrder::Descending,
+        _ => GroupOrder::Ascending,
+    }
 }
 
 /// Things that happened on the session.
@@ -153,6 +186,16 @@ pub enum SessionEvent {
         suffix: TrackNamespace,
         name: Vec<u8>,
     },
+    /// The peer asked for past objects of a track (FETCH). Answer with
+    /// [`Session::accept_fetch`] or [`Session::reject_request`], and send
+    /// the objects with [`Session::open_fetch`],
+    /// [`Session::write_fetch`] and [`Session::finish_fetch`]. A joining
+    /// fetch names one of the peer's subscriptions on this session.
+    FetchRequested {
+        request_id: u64,
+        kind: FetchKind,
+        params: Kvps,
+    },
     /// The peer asked for a track's status.
     TrackStatusRequested {
         request_id: u64,
@@ -191,6 +234,16 @@ pub enum SessionEvent {
         request_id: u64,
         params: Kvps,
     },
+    /// FETCH_OK for a FETCH of ours. Its objects may come before or after.
+    FetchOk {
+        request_id: u64,
+        end_of_track: bool,
+        /// The last object of the response, plus one (object 0 means the
+        /// whole group), as in the FETCH.
+        end_location: Location,
+        params: Kvps,
+        track_properties: Kvps,
+    },
     /// REQUEST_OK for a PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE or TRACK_STATUS.
     RequestOk {
         request_id: u64,
@@ -216,6 +269,23 @@ pub enum SessionEvent {
     },
 
     Object(ReceivedObject),
+    /// An object on the response stream of a FETCH of ours.
+    FetchObject(FetchedObject),
+    /// On the response stream of a FETCH of ours: the objects up to and
+    /// including `end` do not exist, or, when `unknown` is set, the
+    /// publisher does not know whether they do.
+    FetchSkipped {
+        request_id: u64,
+        end: Location,
+        unknown: bool,
+    },
+    /// The response stream of a FETCH of ours ended: `complete` when it
+    /// ended with a FIN (every object in the range has been sent), false
+    /// when it was reset.
+    FetchDone {
+        request_id: u64,
+        complete: bool,
+    },
     /// The peer asked us to move to `uri` (empty means reconnect to the same).
     GoAway {
         uri: Vec<u8>,
@@ -270,6 +340,7 @@ enum ReqKind {
     SubscribeNamespace,
     SubscribeTracks,
     TrackStatus,
+    Fetch,
     // The peer sent the request.
     Subscribed,
     PublishReceived,
@@ -277,6 +348,7 @@ enum ReqKind {
     NamespaceSubscribed,
     TracksSubscribed,
     TrackStatusAsked,
+    Fetched,
     /// Not known yet: waiting for the first message.
     Unknown,
 }
@@ -290,6 +362,8 @@ struct ReqStream {
     answered: bool,
     /// Its final message was seen; the stream ending says nothing more.
     done: bool,
+    /// The peer ended its side, and the request is kept for ours.
+    peer_ended: bool,
 }
 
 /// Bytes queued on one stream, kept as the chunks they were sent in so a
@@ -308,6 +382,10 @@ struct InData {
     subgroup_id: Option<u64>,
     /// The object whose payload is arriving, and its chunks so far.
     current: Option<(ObjectHeader, Vec<Bytes>)>,
+    /// A FETCH response stream: the FETCH of ours it answers.
+    fetch: Option<u64>,
+    /// On a FETCH response stream, the object whose payload is arriving.
+    fetch_current: Option<(FetchObject, Vec<Bytes>)>,
 }
 
 /// Joins payload chunks, without copying when there is only one.
@@ -324,6 +402,18 @@ fn join_payload(mut chunks: Vec<Bytes>) -> Bytes {
             Bytes::from(joined)
         }
     }
+}
+
+fn fetched_object(request_id: u64, o: FetchObject, payload: Bytes) -> SessionEvent {
+    SessionEvent::FetchObject(FetchedObject {
+        request_id,
+        group_id: o.group_id,
+        subgroup_id: o.subgroup_id,
+        object_id: o.object_id,
+        publisher_priority: o.publisher_priority,
+        properties: o.properties,
+        payload,
+    })
 }
 
 /// A MoQ Transport session on one connection.
@@ -346,6 +436,13 @@ pub struct Session {
     aliases: HashMap<u64, u64>,
     data_in: HashMap<StreamId, InData>,
     subgroups_out: HashMap<StreamId, SubgroupEncoder>,
+    /// FETCHes of ours whose response stream may still come or is open,
+    /// with the group order asked for.
+    fetches_in: HashMap<u64, GroupOrder>,
+    /// Response streams of the peer's FETCHes, by request id.
+    fetches_out: HashMap<u64, (StreamId, FetchRecordEncoder)>,
+    /// Request streams whose side we end once the event is handled.
+    to_finish: Vec<StreamId>,
     events: VecDeque<SessionEvent>,
     /// Objects whose alias is not known yet, held while a SUBSCRIBE of ours
     /// waits for its answer (the data can overtake SUBSCRIBE_OK).
@@ -412,6 +509,9 @@ impl Session {
             aliases: HashMap::new(),
             data_in: HashMap::new(),
             subgroups_out: HashMap::new(),
+            fetches_in: HashMap::new(),
+            fetches_out: HashMap::new(),
+            to_finish: Vec::new(),
             events: VecDeque::new(),
             held: Vec::new(),
             held_bytes: 0,
@@ -466,6 +566,20 @@ impl Session {
                 return;
             }
         }
+        for id in std::mem::take(&mut self.to_finish) {
+            let Some(r) = self.requests.get(&id) else {
+                continue;
+            };
+            let gone = r.peer_ended;
+            let rid = r.request_id;
+            self.finish(ep, id);
+            if gone {
+                self.requests.remove(&id);
+                if let Some(rid) = rid {
+                    self.by_request.remove(&rid);
+                }
+            }
+        }
         self.release_done();
     }
 
@@ -506,6 +620,7 @@ impl Session {
                             inbuf: Vec::new(),
                             answered: false,
                             done: false,
+                            peer_ended: false,
                         },
                     );
                 }
@@ -680,6 +795,8 @@ impl Session {
                 header: None,
                 subgroup_id: None,
                 current: None,
+                fetch: None,
+                fetch_current: None,
             },
         );
         self.read_data(ep, id)
@@ -749,6 +866,7 @@ impl Session {
             d.dec.finish();
         }
         let mut got = Vec::new();
+        let mut fetched = Vec::new();
         let mut failed = None;
         loop {
             let ev = match d.dec.poll() {
@@ -804,6 +922,13 @@ impl Session {
                 DataEvent::Payload(p) => {
                     if let Some((_, chunks)) = &mut d.current {
                         chunks.push(p);
+                    } else if let Some((_, chunks)) = &mut d.fetch_current {
+                        chunks.push(p);
+                    }
+                }
+                DataEvent::ObjectEnd if d.fetch.is_some() => {
+                    if let (Some((o, chunks)), Some(rid)) = (d.fetch_current.take(), d.fetch) {
+                        fetched.push(fetched_object(rid, o, join_payload(chunks)));
                     }
                 }
                 DataEvent::ObjectEnd => {
@@ -823,13 +948,46 @@ impl Session {
                         });
                     }
                 }
-                // FETCH streams are decoded but not surfaced yet.
-                DataEvent::Fetch { .. } | DataEvent::FetchRecord(_) => {}
+                DataEvent::Fetch { request_id } => {
+                    // A response to a FETCH we no longer wait for is read
+                    // and dropped.
+                    if let Some(order) = self.fetches_in.get(&request_id) {
+                        d.dec.set_fetch_order(*order);
+                        d.fetch = Some(request_id);
+                    }
+                }
+                DataEvent::FetchRecord(rec) => {
+                    let Some(rid) = d.fetch else { continue };
+                    match rec {
+                        FetchRecord::Object(o) => {
+                            if o.payload_len as usize > MAX_OBJECT {
+                                failed = Some("object too large".into());
+                                break;
+                            }
+                            if o.payload_len == 0 {
+                                fetched.push(fetched_object(rid, o, Bytes::new()));
+                            } else {
+                                d.fetch_current = Some((o, Vec::new()));
+                            }
+                        }
+                        FetchRecord::NotExist { end } => fetched.push(SessionEvent::FetchSkipped {
+                            request_id: rid,
+                            end,
+                            unknown: false,
+                        }),
+                        FetchRecord::Unknown { end } => fetched.push(SessionEvent::FetchSkipped {
+                            request_id: rid,
+                            end,
+                            unknown: true,
+                        }),
+                    }
+                }
             }
         }
         for o in got {
             self.emit_object(o);
         }
+        self.events.extend(fetched);
         if let Some(reason) = failed {
             self.data_stream_ended(id);
             let _ = self.transport.stop(ep, id, 0);
@@ -848,6 +1006,10 @@ impl Session {
         let Some(d) = self.data_in.remove(&id) else {
             return;
         };
+        if let Some(rid) = d.fetch {
+            self.fetch_ended(rid, d.dec.is_done());
+            return;
+        }
         let Some(h) = d.header else { return };
         if let Some(n) = self.alias_streams.get_mut(&h.track_alias) {
             n.open = n.open.saturating_sub(1);
@@ -860,6 +1022,27 @@ impl Session {
             }
         }
         self.release_done();
+    }
+
+    /// The response stream of a FETCH of ours ended.
+    fn fetch_ended(&mut self, rid: u64, complete: bool) {
+        if self.fetches_in.remove(&rid).is_none() {
+            return;
+        }
+        self.events.push_back(SessionEvent::FetchDone {
+            request_id: rid,
+            complete,
+        });
+        // The request needs nothing more from either side once it is
+        // answered; until then FETCH_OK or REQUEST_ERROR may still come.
+        if let Some(id) = self.by_request.get(&rid).copied() {
+            if let Some(r) = self.requests.get_mut(&id) {
+                r.done = true;
+                if r.answered {
+                    self.to_finish.push(id);
+                }
+            }
+        }
     }
 
     /// True while a data stream counted by a PUBLISH_DONE may still bring
@@ -967,7 +1150,7 @@ impl Session {
         let fin = match r {
             Ok(f) => f,
             Err(TransportError::Reset(_)) | Err(TransportError::Closed) => {
-                self.request_gone(id);
+                self.request_gone(ep, id, true);
                 return Ok(());
             }
             Err(e) => return Err(e.to_string()),
@@ -985,17 +1168,39 @@ impl Session {
             r.inbuf = buf;
         }
         if fin {
-            self.request_gone(id);
+            self.request_gone(ep, id, false);
         }
         Ok(())
     }
 
     /// The peer ended its side of a request stream.
-    fn request_gone(&mut self, id: StreamId) {
-        let Some(r) = self.requests.remove(&id) else {
+    fn request_gone(&mut self, ep: &mut Endpoint, id: StreamId, reset: bool) {
+        let Some(r) = self.requests.get(&id) else {
             return;
         };
-        let Some(rid) = r.request_id else { return };
+        let rid = r.request_id;
+        // The subscriber can end its side of a FETCH once it is sent; only
+        // a reset cancels it. The publisher can end its side after
+        // FETCH_OK while the objects are still coming.
+        let keep = !reset
+            && (r.kind == ReqKind::Fetched
+                || (r.kind == ReqKind::Fetch
+                    && rid.is_some_and(|r| self.fetches_in.contains_key(&r))));
+        if keep {
+            if let Some(r) = self.requests.get_mut(&id) {
+                r.done |= r.kind == ReqKind::Fetch;
+                r.peer_ended = true;
+            }
+            return;
+        }
+        let r = self.requests.remove(&id).expect("request");
+        let Some(rid) = rid else { return };
+        if r.kind == ReqKind::Fetched {
+            if let Some((stream, _)) = self.fetches_out.remove(&rid) {
+                self.out.remove(&stream);
+                let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
+            }
+        }
         self.by_request.remove(&rid);
         self.out.remove(&id);
         self.transport.forget(id);
@@ -1117,8 +1322,20 @@ impl Session {
                         params,
                     },
                 ),
+                Message::Fetch(Fetch {
+                    request_id,
+                    kind,
+                    params,
+                }) => (
+                    ReqKind::Fetched,
+                    SessionEvent::FetchRequested {
+                        request_id,
+                        kind,
+                        params,
+                    },
+                ),
                 other => {
-                    // FETCH, SUBSCRIBE_TRACKS and the rest: not served here.
+                    // Anything else that opens a request: not served here.
                     let rid = other.request_id().unwrap_or_default();
                     req.kind = ReqKind::TrackStatusAsked;
                     req.done = true;
@@ -1169,6 +1386,21 @@ impl Session {
                 }
             }
             (
+                ReqKind::Fetch,
+                Message::FetchOk(FetchOk {
+                    end_of_track,
+                    end_location,
+                    params,
+                    track_properties,
+                }),
+            ) if !answered => SessionEvent::FetchOk {
+                request_id: rid,
+                end_of_track,
+                end_location,
+                params,
+                track_properties,
+            },
+            (
                 ReqKind::PublishNamespace
                 | ReqKind::SubscribeNamespace
                 | ReqKind::SubscribeTracks
@@ -1188,7 +1420,8 @@ impl Session {
                 | ReqKind::PublishNamespace
                 | ReqKind::SubscribeNamespace
                 | ReqKind::SubscribeTracks
-                | ReqKind::TrackStatus,
+                | ReqKind::TrackStatus
+                | ReqKind::Fetch,
                 Message::RequestError(RequestError {
                     error_code,
                     retry_interval,
@@ -1256,9 +1489,19 @@ impl Session {
                 | SessionEvent::Unsubscribed { .. }
                 | SessionEvent::NamespaceDone { .. }
         );
+        let mut fetch_over = false;
         if let Some(r) = self.requests.get_mut(&id) {
             r.answered = true;
             r.done |= ends;
+            // FETCH_OK after the objects have all come: nothing more to say.
+            fetch_over = kind == ReqKind::Fetch && r.done && !ends;
+        }
+        if ends && kind == ReqKind::Fetch {
+            // Objects already on their way are dropped with the request.
+            self.fetches_in.remove(&rid);
+        }
+        if fetch_over {
+            self.finish(ep, id);
         }
         // PUBLISH_DONE can overtake the data it counts: hold it until the
         // subscription's streams have arrived and ended.
@@ -1383,6 +1626,7 @@ impl Session {
                 inbuf: Vec::new(),
                 answered: false,
                 done: false,
+                peer_ended: false,
             },
         );
         self.by_request.insert(rid, id);
@@ -1475,9 +1719,151 @@ impl Session {
         let _ = self.transport.reset(ep, id, reset_code::CANCELLED);
         let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
         self.transport.forget(id);
+        if self.fetches_in.remove(&request_id).is_some() {
+            let streams: Vec<StreamId> = self
+                .data_in
+                .iter()
+                .filter(|(_, d)| d.fetch == Some(request_id))
+                .map(|(s, _)| *s)
+                .collect();
+            for s in streams {
+                self.data_in.remove(&s);
+                let _ = self.transport.stop(ep, s, reset_code::CANCELLED);
+            }
+        }
+        if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
+            self.out.remove(&stream);
+            let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
+        }
         self.pending_done.retain(|p| p.request_id != request_id);
         self.forget_alias(request_id);
         self.release_held();
+        Ok(())
+    }
+
+    /// Asks for past objects of a track with FETCH. Set GROUP_ORDER and
+    /// other parameters in `params`. Returns the request id; the answer is
+    /// [`SessionEvent::FetchOk`] or [`SessionEvent::RequestError`], the
+    /// objects come as [`SessionEvent::FetchObject`] (and
+    /// [`SessionEvent::FetchSkipped`]), and [`SessionEvent::FetchDone`]
+    /// ends them.
+    pub fn fetch(
+        &mut self,
+        ep: &mut Endpoint,
+        kind: FetchKind,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        let order = fetch_order(&params);
+        let rid = self.new_request(ep, ReqKind::Fetch, |request_id| {
+            Message::Fetch(Fetch {
+                request_id,
+                kind,
+                params,
+            })
+        })?;
+        self.fetches_in.insert(rid, order);
+        Ok(rid)
+    }
+
+    /// Accepts a FETCH from the peer with FETCH_OK. `end_location` is the
+    /// last object the response covers, plus one, as in the FETCH. The
+    /// objects can be sent before or after.
+    pub fn accept_fetch(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        end_of_track: bool,
+        end_location: Location,
+        track_properties: Kvps,
+    ) -> Result<(), SessionError> {
+        self.reply(
+            ep,
+            request_id,
+            Message::FetchOk(FetchOk {
+                end_of_track,
+                end_location,
+                params: Kvps::new(),
+                track_properties,
+            }),
+            false,
+        )
+    }
+
+    fn peer_fetch(&self, request_id: u64) -> Result<StreamId, SessionError> {
+        let id = self.request_stream(request_id)?;
+        match self.requests.get(&id) {
+            Some(r) if r.kind == ReqKind::Fetched => Ok(id),
+            _ => Err(SessionError::UnknownRequest(request_id)),
+        }
+    }
+
+    /// Opens the response stream of a FETCH from the peer, for objects in
+    /// `order` (the FETCH's GROUP_ORDER; see [`fetch_order`]).
+    pub fn open_fetch(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        order: GroupOrder,
+    ) -> Result<(), SessionError> {
+        self.ready()?;
+        self.peer_fetch(request_id)?;
+        if self.fetches_out.contains_key(&request_id) {
+            return Ok(());
+        }
+        let id = self
+            .transport
+            .open_stream(ep, Dir::Uni)?
+            .ok_or(SessionError::StreamLimit)?;
+        let mut buf = Vec::new();
+        FetchRecordEncoder::header(request_id, &mut buf)?;
+        self.fetches_out
+            .insert(request_id, (id, FetchRecordEncoder::new(order)));
+        self.send(ep, id, buf, false);
+        Ok(())
+    }
+
+    /// Writes one record to the response stream of a FETCH from the peer.
+    /// An object's payload length is taken from `payload`; records other
+    /// than objects take an empty payload.
+    pub fn write_fetch(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        record: &FetchRecord,
+        payload: &[u8],
+    ) -> Result<(), SessionError> {
+        let (stream, enc) = self
+            .fetches_out
+            .get_mut(&request_id)
+            .ok_or(SessionError::UnknownRequest(request_id))?;
+        let stream = *stream;
+        let mut buf = Vec::with_capacity(payload.len() + 16);
+        match record {
+            FetchRecord::Object(o) => {
+                let mut o = o.clone();
+                o.payload_len = payload.len() as u64;
+                enc.encode(&FetchRecord::Object(o), &mut buf)?;
+                buf.extend_from_slice(payload);
+            }
+            other => enc.encode(other, &mut buf)?,
+        }
+        self.send(ep, stream, buf, false);
+        Ok(())
+    }
+
+    /// Ends a FETCH from the peer once its objects are written: the
+    /// response stream ends with a FIN (opened first, empty, if it never
+    /// was), and so does our side of the request.
+    pub fn finish_fetch(&mut self, ep: &mut Endpoint, request_id: u64) -> Result<(), SessionError> {
+        if !self.fetches_out.contains_key(&request_id) {
+            self.open_fetch(ep, request_id, GroupOrder::Ascending)?;
+        }
+        if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
+            self.finish(ep, stream);
+        }
+        let id = self.peer_fetch(request_id)?;
+        self.finish(ep, id);
+        self.forget_request(ep, request_id);
         Ok(())
     }
 
@@ -1720,7 +2106,7 @@ impl Session {
             reason: Reason::new(reason),
         });
         self.reply(ep, request_id, msg, true)?;
-        self.forget_request(request_id);
+        self.forget_request(ep, request_id);
         Ok(())
     }
 
@@ -1739,13 +2125,18 @@ impl Session {
             reason: Reason::new(reason),
         });
         self.reply(ep, request_id, msg, true)?;
-        self.forget_request(request_id);
+        self.forget_request(ep, request_id);
         Ok(())
     }
 
-    fn forget_request(&mut self, rid: u64) {
+    fn forget_request(&mut self, ep: &mut Endpoint, rid: u64) {
         if let Some(id) = self.by_request.remove(&rid) {
             self.requests.remove(&id);
+        }
+        // A FETCH refused partway: its response stream ends without a FIN.
+        if let Some((stream, _)) = self.fetches_out.remove(&rid) {
+            self.out.remove(&stream);
+            let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
         }
     }
 
