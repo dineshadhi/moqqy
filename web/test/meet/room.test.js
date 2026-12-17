@@ -284,6 +284,34 @@ test("a dropped connection comes back as the same person, without a leave", asyn
   await t.done();
 });
 
+test("a network change that leaves the old connection open does not add a second you", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const adaEvents = record(ada);
+  const bobEvents = record(bob);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.participants.size === 1 && bob.participants.size === 1, "both in");
+  const id = ada.localParticipant.id;
+  const socket = [...t.server.sockets].find((s) => s.room === t.server.room(t.id) && s.sent.some((m) => m.includes('"Ada"')));
+  socket.vanish();
+  await until(() => ada.connectionState === "reconnecting", "reconnecting");
+  await until(() => ada.connectionState === "connected", "connected again", 5000);
+  await tick(20);
+  assert.equal(ada.localParticipant.id, id, "Ada keeps her id");
+  assert.deepEqual([...ada.participants.values()].map((p) => p.name), ["Bob"], "Ada does not see herself as someone else");
+  assert.ok(![...ada.participants.keys()].includes(id));
+  assert.deepEqual([...bob.participants.values()].map((p) => [p.id, p.name]), [[id, "Ada"]], "Bob sees one Ada");
+  assert.equal(bobEvents.of("participantLeft").length, 0);
+  assert.equal(bobEvents.of("participantJoined").length, 1);
+  assert.equal(adaEvents.of("participantJoined").length, 1);
+  assert.equal((await t.server.room(t.id).core.info()).count, 2);
+  assert.ok(!bob.messages.some((m) => m.kind === "leave"), "no left line");
+  assert.equal(bob.messages.filter((m) => m.kind === "join" && m.name === "Ada").length, 1, "one joined line for Ada");
+  await t.done();
+});
+
 test("a media session that drops is reconnected and tracks published again", async () => {
   const t = await setup();
   const ada = t.make("Ada");

@@ -184,7 +184,8 @@ test("coming back within the grace time keeps the id and media, with no left or 
   await r.message(bob, JSON.stringify({ type: "update", media: { video: 77 } }));
   await r.closed(bob);
   const chatBefore = ada.all("chat").length;
-  const again = await join(r, { name: "Bob", resume: self.id, joinedAt: self.joinedAt, media: { video: 77 } });
+  const token = bob.last("welcome").resumeToken;
+  const again = await join(r, { name: "Bob", resume: self.id, resumeToken: token, joinedAt: self.joinedAt, media: { video: 77 } });
   const w = again.last("welcome");
   assert.equal(w.self.id, self.id);
   assert.equal(w.self.joinedAt, self.joinedAt);
@@ -193,6 +194,76 @@ test("coming back within the grace time keeps the id and media, with no left or 
   r.clock.now += DEFAULTS.leaveGraceMs * 2;
   await r.tick(r.clock.now);
   assert.equal(ada.all("chat").length, chatBefore);
+});
+
+test("someone else cannot take the id of a person who just left", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  const id = bob.last("welcome").self.id;
+  await r.closed(bob);
+  const copy = await join(r, { name: "Copy", resume: id, resumeToken: "0".repeat(32), media: { video: 5 } });
+  assert.notEqual(copy.last("welcome").self.id, id);
+  assert.equal(ada.last("join").back, false);
+});
+
+test("the resume token goes only to its own connection", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  const token = bob.last("welcome").resumeToken;
+  assert.match(token, /^[0-9a-f]{32}$/);
+  assert.notEqual(token, ada.last("welcome").resumeToken);
+  assert.ok(!JSON.stringify(ada.got).includes(token), "Ada never sees Bob's token");
+  assert.equal(bob.last("welcome").peers[0].resumeToken, undefined);
+});
+
+test("a reconnect after a network change replaces the old connection that still looks open", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  const w = bob.last("welcome");
+  await r.message(bob, JSON.stringify({ type: "update", media: { video: 7 } }));
+  const chatBefore = ada.all("chat").length;
+  // Bob's phone moves from Wi-Fi to mobile data. His old connection never
+  // closes on the server's side, and his Room connects again.
+  const again = await join(r, { name: "Bob", resume: w.self.id, resumeToken: w.resumeToken, joinedAt: w.self.joinedAt, media: { video: 7 } });
+  const back = again.last("welcome");
+  assert.equal(back.self.id, w.self.id, "the same id, so the same media namespace");
+  assert.deepEqual(back.self.media, { video: 7 });
+  assert.notEqual(back.resumeToken, w.resumeToken, "a new token for the new connection");
+  assert.deepEqual(back.peers.map((p) => p.name), ["Ada"], "Bob is not listed as someone else");
+  assert.equal(bob.closedWith.code, CloseCodes.REPLACED);
+  assert.deepEqual(await r.core.info(), { exists: true, count: 2, people: ["Ada", "Bob"] });
+  assert.equal(ada.all("leave").length, 0);
+  assert.equal(ada.last("join").peer.id, w.self.id);
+  assert.equal(ada.last("join").back, true);
+  r.clock.now += DEFAULTS.leaveGraceMs * 2;
+  await r.tick(r.clock.now);
+  assert.equal(ada.all("chat").length, chatBefore, "no left or joined lines");
+  // The old connection's late close changes nothing.
+  await r.closed(bob);
+  assert.equal(ada.all("leave").length, 0);
+  assert.equal((await r.core.info()).count, 2);
+});
+
+test("a resume with someone's id but not their token does not replace them", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const id = ada.last("welcome").self.id;
+  const copy = await join(r, { name: "Copy", resume: id, resumeToken: "f".repeat(32) });
+  assert.notEqual(copy.last("welcome").self.id, id);
+  assert.equal(ada.closedWith, null);
+  assert.equal((await r.core.info()).count, 2);
+});
+
+test("a ping gets a pong", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const sent = [];
+  ada.send = (text) => sent.push(text);
+  await r.message(ada, "ping");
+  assert.deepEqual(sent, ["pong"]);
 });
 
 test("a resume id already in use gets a new id", async () => {

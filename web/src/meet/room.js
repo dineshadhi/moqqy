@@ -46,6 +46,7 @@ const ENDED_TEXT = {
   "not-found": "This room does not exist.",
   forbidden: "The server did not allow joining this room.",
   removed: "You were removed from the room.",
+  replaced: "This call was opened again on another connection.",
   full: "The room is full.",
   "closed-by-server": "The server ended the connection.",
   unreachable: "Could not reach the room's server.",
@@ -55,7 +56,7 @@ const ENDED_TEXT = {
 /**
  * Events (listener arguments in brackets):
  *   connectionStateChanged (state)       "idle", "connecting", "connected", "reconnecting", "disconnected"
- *   disconnected (reason)                 the call is over: left, not-found, forbidden, removed, full, closed-by-server, unreachable
+ *   disconnected (reason)                 the call is over: left, not-found, forbidden, removed, full, replaced, closed-by-server, unreachable
  *   mediaStateChanged (state)             "off", "connecting", "connected", "reconnecting", "unsupported"
  *   participantJoined (participant)
  *   participantLeft (participant)
@@ -75,6 +76,8 @@ export class Room extends Emitter {
   #pubs = new Map(); // kind -> { run, pub, live, track }
   #leaving = false;
   #joinWaiters = [];
+  #resumeToken = null; // from the welcome; proves a reconnect is this Room
+  #unwatchNetwork = null;
 
   /**
    * @param {object} options
@@ -134,8 +137,27 @@ export class Room extends Emitter {
       s.on("message", (m) => this.#onMessage(m));
       s.on("ended", (reason) => this.#onEnded(reason));
       s.connect();
+      this.#watchNetwork();
     }
     return joined;
+  }
+
+  /**
+   * When the network changes (Wi-Fi to mobile data, say), the WebSocket can
+   * look open for minutes after it stopped working. Checks it at once instead.
+   */
+  #watchNetwork() {
+    this.#unwatchNetwork?.();
+    const check = () => this.#signaling?.check();
+    const targets = [
+      [globalThis.addEventListener ? globalThis : null, "online"],
+      [globalThis.navigator?.connection, "change"],
+    ].filter(([t]) => typeof t?.addEventListener === "function");
+    for (const [t, name] of targets) t.addEventListener(name, check);
+    this.#unwatchNetwork = () => {
+      for (const [t, name] of targets) t.removeEventListener(name, check);
+      this.#unwatchNetwork = null;
+    };
   }
 
   /** Leaves the room and releases the devices the Room opened. */
@@ -146,6 +168,7 @@ export class Room extends Emitter {
     this.#stopMedia("left");
     for (const track of [...this.localParticipant.tracks.values()]) track.stop();
     this.localParticipant.tracks.clear();
+    this.#unwatchNetwork?.();
     signaling?.close();
   }
 
@@ -160,6 +183,7 @@ export class Room extends Emitter {
       hand: self.handRaised,
       metadata: self.metadata,
       resume: self.id ?? undefined,
+      resumeToken: this.#resumeToken ?? undefined,
       joinedAt: self.joinedAt ?? undefined,
       media: this.#currentMedia(),
     };
@@ -178,6 +202,7 @@ export class Room extends Emitter {
     this.localParticipant.tracks.clear();
     for (const p of [...this.participants.values()]) this.#removeParticipant(p.id);
     this.#signaling = null;
+    this.#unwatchNetwork?.();
     const error = new MeetError(reason, ENDED_TEXT[reason] ?? "The call ended.");
     for (const w of this.#joinWaiters.splice(0)) w.reject(error);
     this.emit("disconnected", reason);
@@ -193,9 +218,13 @@ export class Room extends Emitter {
     this.namespace = m.namespace;
     this.prefix = m.prefix;
     this.relay = m.relay || null;
-    const present = new Set(m.peers.map((p) => p.id));
+    this.#resumeToken = typeof m.resumeToken === "string" ? m.resumeToken : null;
+    // Never yourself as someone else: an older server can still list your
+    // old connection after a network change, under your old id.
+    const peers = (m.peers ?? []).filter((p) => p?.id && p.id !== self.id && p.id !== previous);
+    const present = new Set(peers.map((p) => p.id));
     for (const id of [...this.participants.keys()]) if (!present.has(id)) this.#removeParticipant(id);
-    for (const info of m.peers) this.#upsertParticipant(info);
+    for (const info of peers) this.#upsertParticipant(info);
     this.messages = [...(m.chat ?? [])];
     if (changed.length) self.emit("updated", changed);
     for (const w of this.#joinWaiters.splice(0)) w.resolve();
@@ -209,6 +238,7 @@ export class Room extends Emitter {
   #onMessage(m) {
     switch (m.type) {
       case "join":
+        if (m.peer?.id === this.localParticipant.id) return;
         this.#upsertParticipant(m.peer);
         break;
       case "update":

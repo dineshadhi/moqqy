@@ -4,13 +4,13 @@ A call has two parts: **signalling**, JSON messages over one WebSocket between e
 
 ## Signalling
 
-The client opens `wss://<server>/<base>/<room>/ws`. Every message is one JSON object with a `type`, at most 8 KB. Clients send `"ping"` (plain text) every 25 s; the server answers `"pong"` without waking the room.
+The client opens `wss://<server>/<base>/<room>/ws`. Every message is one JSON object with a `type`, at most 8 KB. Clients send `"ping"` (plain text) right after `hello` and then every 25 s; the server answers `"pong"`, without waking the room where it can. Once a server has answered one ping, a client treats a connection that answers nothing for two ping times as dropped and reconnects, and it checks at once when the browser reports a network change.
 
 ### Client to server
 
 | Message | Fields |
 | --- | --- |
-| `hello` | `v` (1), `name`, `mic`, `cam`, `hand`, `metadata`, and when reconnecting `resume` (the id it had), `joinedAt`, `media`. First message on every connection. |
+| `hello` | `v` (1), `name`, `mic`, `cam`, `hand`, `metadata`, and when reconnecting `resume` (the id it had), `resumeToken` (the token from its last `welcome`), `joinedAt`, `media`. First message on every connection. |
 | `update` | Any of `name`, `mic`, `cam`, `hand`, `metadata`, `media`. |
 | `chat` | `text`, at most 2000 characters. |
 | `signal` | `data` (any JSON, at most 4 KB), and `to` (a person's id) to send it to one person only. |
@@ -19,7 +19,7 @@ The client opens `wss://<server>/<base>/<room>/ws`. Every message is one JSON ob
 
 | Message | Fields |
 | --- | --- |
-| `welcome` | `v`, `room`, `self` (a person, with your id), `namespace` (the room's media namespace), `prefix` (yours), `relay` (the MoQ relay URL, or null for chat only), `peers` (everyone else), `chat` (the last 200 lines). |
+| `welcome` | `v`, `room`, `self` (a person, with your id), `namespace` (the room's media namespace), `prefix` (yours), `relay` (the MoQ relay URL, or null for chat only), `peers` (everyone else), `chat` (the last 200 lines), `resumeToken` (a secret for this connection only, 32 hex digits, that the client sends back when it reconnects). |
 | `join` | `peer`, and `back: true` when it is someone reconnecting. |
 | `update` | `peer`, after any change to a person, yourself included. |
 | `leave` | `id`. |
@@ -39,8 +39,11 @@ The server closes a connection with one of these codes when the client should no
 | 4403 | `forbidden` | The server's join check refused. |
 | 4410 | `removed` | Someone took this person out of the room. |
 | 4429 | `full` | The room has `maxParticipants` people. |
+| 4409 | `replaced` | The same person connected again, and this connection was replaced. |
 
-Any other close is a dropped connection: the client reconnects with backoff, says `hello` with `resume`, and keeps its id, so its media namespace stays the same and others see no leave and join. The server shows "left" in the chat only if the person is not back within `leaveGraceMs` (15 s).
+Any other close is a dropped connection: the client reconnects with backoff, says `hello` with `resume` and `resumeToken`, and keeps its id, so its media namespace stays the same and others see no leave and join. The server shows "left" in the chat only if the person is not back within `leaveGraceMs` (15 s).
+
+After a network change (Wi-Fi to mobile data, say) the server can go on seeing the old connection as open for minutes, while the client has already reconnected. When a `hello` carries the `resume` id and `resumeToken` of a connection that is still open, that connection is replaced: the server closes it with 4409, tells nobody it left, and the new connection keeps the id (others get `join` with `back: true`). So nobody is in the room twice. Without the right token, a `resume` id that is in use, or held by someone who left within the grace time, gets a new id instead. Clients also never list their own id, or their previous one, among the people they see.
 
 ## Media
 

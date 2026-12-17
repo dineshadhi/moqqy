@@ -34,7 +34,7 @@ export const LIMITS: Readonly<{
 export const CloseCodes: Readonly<{ NOT_FOUND: 4404; FORBIDDEN: 4403; REMOVED: 4410; FULL: 4429 }>;
 
 /** Why a call ended. */
-export type EndReason = "left" | "not-found" | "forbidden" | "removed" | "full" | "closed-by-server" | "unreachable";
+export type EndReason = "left" | "not-found" | "forbidden" | "removed" | "full" | "replaced" | "closed-by-server" | "unreachable";
 export type ConnectionState = "idle" | "connecting" | "connected" | "reconnecting" | "disconnected";
 export type MediaState = "off" | "connecting" | "connected" | "reconnecting" | "unsupported";
 
