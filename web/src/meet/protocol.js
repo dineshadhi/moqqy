@@ -31,6 +31,7 @@ export const CloseCodes = Object.freeze({
   FORBIDDEN: 4403, // the server's join check said no
   REMOVED: 4410, // the app removed this person
   FULL: 4429, // the room is full
+  REPLACED: 4409, // the same person connected again (after a network change, say) and this connection was replaced
 });
 
 /** Text a close code stands for. */
@@ -44,6 +45,8 @@ export function closeReason(code) {
       return "removed";
     case CloseCodes.FULL:
       return "full";
+    case CloseCodes.REPLACED:
+      return "replaced";
     default:
       return code >= 4000 && code < 5000 ? "closed-by-server" : null;
   }
@@ -113,4 +116,17 @@ export const PEER_ID = /^[0-9a-f]{8}$/;
 
 export function peerId() {
   return [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** A resume token: 32 hex digits. */
+export const RESUME_TOKEN = /^[0-9a-f]{32}$/;
+
+/**
+ * A secret the server gives each connection in its welcome. The client sends
+ * it back with its id when it reconnects, which proves the reconnect comes
+ * from the same Room and lets it take over its old connection. Only that
+ * client ever sees it: it is never in what other people see of a person.
+ */
+export function resumeToken() {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

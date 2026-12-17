@@ -75,6 +75,21 @@ export function memoryServer({ relay = "https://relay.test/token", options, now 
     drop() {
       this.#closed(1006, "");
     }
+
+    /**
+     * Test helper: a network change. The client's end is gone, but the
+     * server is never told, so its end still looks open.
+     */
+    vanish() {
+      if (this.readyState >= 2) return;
+      this.readyState = 3;
+      server.sockets.delete(this);
+      // What the server sends from now on goes nowhere; when it closes this
+      // end, it hears about it as for any close.
+      this.peer.send = () => {};
+      this.peer.close = () => setTimeout(() => this.room.closed(this.peer), 0);
+      setTimeout(() => this.onclose?.({ code: 1006, reason: "" }), 0);
+    }
   }
   server.relay = relay;
   server.WebSocket = TestWebSocket;

@@ -20,12 +20,14 @@ import {
   LIMITS,
   PEER_ID,
   PROTOCOL_VERSION,
+  RESUME_TOKEN,
   byteLength,
   cleanMedia,
   cleanMetadata,
   cleanName,
   cleanText,
   peerId,
+  resumeToken,
 } from "../protocol.js";
 
 const HOUR = 3600_000;
@@ -154,6 +156,7 @@ export class RoomCore {
 
   /** A message from a connection, as text. */
   async message(conn, data) {
+    if (data === "ping") return this.host.send(conn, "pong");
     if (typeof data !== "string") return this.send(conn, { type: "error", code: "bad-message", message: "Messages must be text." });
     if (byteLength(data) > LIMITS.message) return this.send(conn, { type: "error", code: "too-long", message: "That message is too long." });
     let m;
@@ -173,15 +176,26 @@ export class RoomCore {
 
   async hello(conn, state, m) {
     if (state.id) return;
+    const wantsId = typeof m.resume === "string" && PEER_ID.test(m.resume) ? m.resume : null;
+    const token = typeof m.resumeToken === "string" && RESUME_TOKEN.test(m.resumeToken) ? m.resumeToken : null;
+    // After a network change the old connection can still look open here
+    // for minutes. A reconnect with the old connection's id and token takes
+    // its place, so the person is not in the room twice.
+    const old = wantsId && token ? this.people(conn).find(({ state: s }) => s.id === wantsId && s.resumeToken === token) : null;
+    if (old) this.replace(old.conn, old.state);
     const others = this.people(conn);
     if (this.options.maxParticipants > 0 && others.length >= this.options.maxParticipants) {
       this.host.close(conn, CloseCodes.FULL, "the room is full");
       return;
     }
     const taken = new Set(others.map(({ state }) => state.id));
+    // Someone who just left keeps their id for the grace time; only their own
+    // Room, which has their token, can take it back.
+    const leaving = wantsId ? await this.storage.get(`leaving:${wantsId}`) : undefined;
+    const held = !!leaving?.token && leaving.token !== token;
     // A reconnecting tab keeps its id, so its media namespace stays valid.
-    const resumed = typeof m.resume === "string" && PEER_ID.test(m.resume) && !taken.has(m.resume);
-    let id = resumed ? m.resume : peerId();
+    const resumed = !!wantsId && !taken.has(wantsId) && !held;
+    let id = resumed ? wantsId : peerId();
     while (taken.has(id)) id = peerId();
     const namespace = await this.namespace();
     const identity = state.identity ?? {};
@@ -196,12 +210,14 @@ export class RoomCore {
       media: resumed ? cleanMedia(m.media) : {},
       metadata: cleanMetadata(identity.metadata ?? m.metadata),
       joinedAt: resumed && Number.isFinite(m.joinedAt) ? m.joinedAt : this.now(),
+      resumeToken: resumeToken(),
     };
     this.host.setState(conn, next);
     await this.storage.put("meta:used", this.now());
-    // Back within the grace time: no "left" and no second "joined".
-    const back = (await this.storage.get(`leaving:${id}`)) !== undefined;
-    if (back) await this.storage.delete(`leaving:${id}`);
+    // Back within the grace time, or in place of their old connection: no
+    // "left" and no second "joined".
+    const back = !!old || (resumed && leaving !== undefined);
+    if (resumed && leaving !== undefined) await this.storage.delete(`leaving:${id}`);
     this.send(conn, {
       type: "welcome",
       v: PROTOCOL_VERSION,
@@ -210,12 +226,33 @@ export class RoomCore {
       namespace,
       prefix: next.prefix,
       relay: next.relay,
+      resumeToken: next.resumeToken,
       peers: this.people(conn).map(({ state }) => publicPeer(state)),
       chat: await this.recentChat(),
     });
     this.broadcast({ type: "join", peer: publicPeer(next), back }, conn);
     if (!back) await this.say("join", id, next.name);
     await this.schedule();
+  }
+
+  /**
+   * Retires a connection that a reconnect of the same person replaces. Nobody
+   * is told they left: the new connection's join (with back: true) says they
+   * are still here.
+   */
+  replace(conn, state) {
+    state.left = true;
+    state.replaced = true;
+    try {
+      this.host.setState(conn, state);
+    } catch {
+      // A dead socket may refuse it; the flag is only a guard.
+    }
+    try {
+      this.host.close(conn, CloseCodes.REPLACED, "replaced by a new connection");
+    } catch {
+      // Gone already.
+    }
   }
 
   update(conn, state, m) {
@@ -263,7 +300,7 @@ export class RoomCore {
     }
     this.broadcast({ type: "leave", id: state.id }, conn);
     const now = this.now();
-    await this.storage.put(`leaving:${state.id}`, { name: state.name, at: now });
+    await this.storage.put(`leaving:${state.id}`, { name: state.name, at: now, token: state.resumeToken ?? null });
     if (this.people(conn).length === 0) await this.storage.put("meta:used", now);
     await this.schedule();
   }

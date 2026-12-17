@@ -18,7 +18,7 @@ async function client(grid: HTMLElement) {
   });
   room.on("message", (m: ChatMessage) => console.log(m.kind === "text" ? m.text : m.name));
   room.on("disconnected", (reason) => {
-    const r: "left" | "not-found" | "forbidden" | "removed" | "full" | "closed-by-server" | "unreachable" = reason;
+    const r: "left" | "not-found" | "forbidden" | "removed" | "full" | "replaced" | "closed-by-server" | "unreachable" = reason;
     void r;
   });
   try {

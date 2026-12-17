@@ -23,7 +23,14 @@ export function socketUrl(url, base = globalThis.location?.href) {
  *   welcome (m)     the server's welcome, after every (re)connect
  *   message (m)     any other server message
  *   ended (reason)  the connection is over for good: "left", "not-found",
- *                   "forbidden", "removed", "full", "closed-by-server" or "unreachable"
+ *                   "forbidden", "removed", "full", "replaced", "closed-by-server"
+ *                   or "unreachable"
+ *
+ * A connection that stops answering pings is treated as dropped, so a
+ * network change (Wi-Fi to mobile data, say) is noticed in about two ping
+ * times rather than whenever the old connection finally times out. This
+ * starts only once the server has answered a ping, so a server that never
+ * answers them is not disconnected. check() asks for an answer sooner.
  */
 export class Signaling extends Emitter {
   constructor({
@@ -48,6 +55,10 @@ export class Signaling extends Emitter {
     this.ended = false;
     this.timer = 0;
     this.pinger = 0;
+    this.checker = 0;
+    this.answers = false; // the server has answered a ping on this connection
+    this.lastHeard = 0;
+    this.now = Date.now;
   }
 
   setState(state) {
@@ -63,12 +74,22 @@ export class Signaling extends Emitter {
     this.ws = ws;
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      this.answers = false;
+      this.lastHeard = this.now();
       ws.send(JSON.stringify(this.hello()));
+      ws.send("ping"); // learns early whether the server answers pings
       clearInterval(this.pinger);
-      this.pinger = setInterval(() => ws.readyState === OPEN && ws.send("ping"), this.pingMs);
+      this.pinger = setInterval(() => this.ping(ws), this.pingMs);
     };
     ws.onmessage = (e) => {
-      if (this.ws !== ws || e.data === "pong") return;
+      if (this.ws !== ws) return;
+      this.lastHeard = this.now();
+      if (e.data === "pong") {
+        this.answers = true;
+        clearTimeout(this.checker);
+        this.checker = 0;
+        return;
+      }
       let m;
       try {
         m = JSON.parse(e.data);
@@ -84,18 +105,62 @@ export class Signaling extends Emitter {
       } else this.emit("message", m);
     };
     ws.onerror = () => {};
-    ws.onclose = (e) => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      clearInterval(this.pinger);
-      if (this.ended) return;
-      const fatal = closeReason(e?.code);
-      if (fatal) return this.end(fatal);
-      this.failures++;
-      if (this.failures > this.maxFailures) return this.end("unreachable");
-      this.setState(this.welcomed ? "reconnecting" : "connecting");
-      this.timer = setTimeout(() => this.connect(), this.backoff(this.failures));
-    };
+    ws.onclose = (e) => this.dropped(ws, e?.code);
+  }
+
+  /** Sends a keep-alive ping, and drops a connection that has stopped answering. */
+  ping(ws) {
+    if (this.ws !== ws || ws.readyState !== OPEN) return;
+    if (this.answers && this.now() - this.lastHeard > this.pingMs * 2) return this.dead(ws);
+    try {
+      ws.send("ping");
+    } catch {
+      this.dead(ws);
+    }
+  }
+
+  /**
+   * Checks the connection now, for when the network may have changed: if no
+   * answer comes within `timeoutMs`, it reconnects.
+   */
+  check(timeoutMs = 4000) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== OPEN || !this.answers || this.checker) return;
+    try {
+      ws.send("ping");
+    } catch {
+      return this.dead(ws);
+    }
+    this.checker = setTimeout(() => {
+      this.checker = 0;
+      if (this.ws === ws) this.dead(ws);
+    }, timeoutMs);
+  }
+
+  /** Gives up on a connection that looks open but is not, and reconnects. */
+  dead(ws) {
+    try {
+      ws.close(4000, "no answer");
+    } catch {
+      // Closed already.
+    }
+    this.dropped(ws, 1006);
+  }
+
+  /** A connection closed or was given up on: reconnects, unless the close says not to. */
+  dropped(ws, code) {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    clearInterval(this.pinger);
+    clearTimeout(this.checker);
+    this.checker = 0;
+    if (this.ended) return;
+    const fatal = closeReason(code);
+    if (fatal) return this.end(fatal);
+    this.failures++;
+    if (this.failures > this.maxFailures) return this.end("unreachable");
+    this.setState(this.welcomed ? "reconnecting" : "connecting");
+    this.timer = setTimeout(() => this.connect(), this.backoff(this.failures));
   }
 
   /** Sends a message; false if not connected right now. */
@@ -110,6 +175,7 @@ export class Signaling extends Emitter {
     this.ended = true;
     clearTimeout(this.timer);
     clearInterval(this.pinger);
+    clearTimeout(this.checker);
     const ws = this.ws;
     this.ws = null;
     try {

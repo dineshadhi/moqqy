@@ -132,3 +132,70 @@ test("closing is a leave and stops reconnecting", async () => {
   await tick(5);
   assert.equal(sockets.length, 1);
 });
+
+test("a connection that stops answering pings is dropped and reconnected", async () => {
+  const { WS, sockets } = scripted();
+  let clock = 0;
+  const s = new Signaling({ url: "wss://a.test/ws", WebSocket: WS, hello: () => ({ type: "hello" }), backoff: () => 1, pingMs: 10_000 });
+  s.now = () => clock;
+  s.connect();
+  sockets[0].open();
+  assert.equal(sockets[0].sent[1], "ping", "a first ping right after hello");
+  sockets[0].receive({ type: "welcome", self: { id: "abcd0123" } });
+  sockets[0].receive("pong");
+  // The network changes: nothing comes back any more.
+  clock = 25_000;
+  s.ping(sockets[0]);
+  assert.equal(s.state, "reconnecting");
+  await until(() => sockets.length === 2, "a new connection");
+  s.close();
+});
+
+test("a server that never answers pings is not dropped for it", () => {
+  const { WS, sockets } = scripted();
+  let clock = 0;
+  const s = new Signaling({ url: "wss://a.test/ws", WebSocket: WS, hello: () => ({ type: "hello" }), pingMs: 10_000 });
+  s.now = () => clock;
+  s.connect();
+  sockets[0].open();
+  sockets[0].receive({ type: "welcome", self: { id: "abcd0123" } });
+  clock = 60_000;
+  s.ping(sockets[0]);
+  assert.equal(s.state, "connected");
+  assert.equal(sockets.length, 1);
+  s.close();
+});
+
+test("check() reconnects at once when the network changed under an open connection", async () => {
+  const { WS, sockets } = scripted();
+  const s = new Signaling({ url: "wss://a.test/ws", WebSocket: WS, hello: () => ({ type: "hello" }), backoff: () => 1 });
+  s.connect();
+  sockets[0].open();
+  sockets[0].receive({ type: "welcome", self: { id: "abcd0123" } });
+  sockets[0].receive("pong");
+  s.check(5);
+  await until(() => sockets.length === 2, "a new connection");
+  // And a connection that answers in time stays.
+  sockets[1].open();
+  sockets[1].receive({ type: "welcome", self: { id: "abcd0123" } });
+  sockets[1].receive("pong");
+  s.check(20);
+  sockets[1].receive("pong");
+  await tick(40);
+  assert.equal(sockets.length, 2);
+  assert.equal(s.state, "connected");
+  s.close();
+});
+
+test("a replaced connection ends for good", () => {
+  const { WS, sockets } = scripted();
+  const s = new Signaling({ url: "wss://a.test/ws", WebSocket: WS, hello: () => ({}) });
+  let ended = null;
+  s.on("ended", (r) => (ended = r));
+  s.connect();
+  sockets[0].open();
+  sockets[0].receive({ type: "welcome", self: { id: "abcd0123" } });
+  sockets[0].drop(CloseCodes.REPLACED);
+  assert.equal(ended, "replaced");
+  assert.equal(sockets.length, 1);
+});
