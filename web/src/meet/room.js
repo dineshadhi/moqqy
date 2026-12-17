@@ -23,6 +23,7 @@
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
+import { withDeadline, connectionTimeout } from "../deadline.js";
 import { Emitter } from "./emitter.js";
 import { AUDIO_ENCODING, CAMERA_ENCODING, SCREEN_ENCODING, defaultMedia, isMediaSupported } from "./media.js";
 import { openCamera, openMicrophone, openScreen } from "./devices.js";
@@ -79,6 +80,11 @@ export class Room extends Emitter {
   #resumeToken = null; // from the welcome; proves a reconnect is this Room
   #unwatchNetwork = null;
   #deviceOps = { audio: 0, video: 0, screen: 0 };
+  #networkTimer = null;
+  #mediaRetry = null;
+  #connectTimeoutMs;
+  #stallTimeoutMs;
+  #mediaWatch = null;
 
   /**
    * @param {object} options
@@ -89,6 +95,8 @@ export class Room extends Emitter {
    * @param {object} [options.screen]  screen encoding, the same fields
    * @param {object} [options.audio]   microphone encoding: bitrate
    * @param {number} [options.maxReconnects]  failed connects in a row before giving up (default 12)
+   * @param {number} [options.mediaConnectTimeoutMs] media startup deadline, default 15000
+   * @param {number} [options.mediaStallTimeoutMs] expected incoming media idle limit, default 15000
    * @param {object} [options.media]  replaces moqqy's media building blocks (see media.js), for tests or custom codecs
    * @param {Function} [options.WebSocket]
    * @param {MediaDevices} [options.mediaDevices]
@@ -97,6 +105,8 @@ export class Room extends Emitter {
     super();
     if (!options.url) throw new TypeError("A Room needs the URL of its server.");
     this.options = options;
+    this.#connectTimeoutMs = connectionTimeout(options.mediaConnectTimeoutMs);
+    this.#stallTimeoutMs = connectionTimeout(options.mediaStallTimeoutMs);
     this.url = options.url;
     this.media = { ...defaultMedia, ...(options.media ?? {}) };
     this.mediaSupported = isMediaSupported() || typeof options.media?.connect === "function";
@@ -145,18 +155,32 @@ export class Room extends Emitter {
 
   /**
    * When the network changes (Wi-Fi to mobile data, say), the WebSocket can
-   * look open for minutes after it stopped working. Checks it at once instead.
+   * look open after it stops working. Probe signaling and replace media on
+   * network changes or returning to the foreground, coalescing notifications.
    */
   #watchNetwork() {
     this.#unwatchNetwork?.();
-    const check = () => this.#signaling?.check();
+    const check = () => {
+      this.#signaling?.check();
+      // Coalesce online + NetworkInformation.change for the same switch.
+      clearTimeout(this.#networkTimer);
+      this.#networkTimer = setTimeout(() => {
+        this.#networkTimer = null;
+        if (!this.#leaving) this.#restartMedia();
+      }, 250);
+    };
+    const visible = () => { if (globalThis.document?.visibilityState === "visible") check(); };
     const targets = [
       [globalThis.addEventListener ? globalThis : null, "online"],
       [globalThis.navigator?.connection, "change"],
     ].filter(([t]) => typeof t?.addEventListener === "function");
     for (const [t, name] of targets) t.addEventListener(name, check);
+    globalThis.document?.addEventListener?.("visibilitychange", visible);
     this.#unwatchNetwork = () => {
       for (const [t, name] of targets) t.removeEventListener(name, check);
+      globalThis.document?.removeEventListener?.("visibilitychange", visible);
+      clearTimeout(this.#networkTimer);
+      this.#networkTimer = null;
       this.#unwatchNetwork = null;
     };
   }
@@ -231,8 +255,8 @@ export class Room extends Emitter {
     this.messages = [...(m.chat ?? [])];
     if (changed.length) self.emit("updated", changed);
     for (const w of this.#joinWaiters.splice(0)) w.resolve();
-    // A new id means a new namespace: publish again under it.
-    if (previous && previous !== self.id) this.#restartMedia();
+    // A recovered WebSocket does not prove the old media path still works.
+    if (previous) this.#restartMedia();
     else this.#startMedia();
     // What changed while away (a mute, say) goes up again.
     this.#send({ type: "update", mic: this.#micOn(), cam: this.#camOn(), hand: self.handRaised, media: this.#currentMedia() });
@@ -473,73 +497,125 @@ export class Room extends Emitter {
   }
 
   async #startMedia() {
-    if (!this.mediaSupported || !this.relay || !this.prefix) return;
+    if (!this.mediaSupported || !this.relay || !this.prefix || this.connectionState !== "connected") return;
     const moq = this.#moq;
     if (moq.session || moq.starting || this.#leaving) return;
-    this.#setMediaState(this.mediaState === "off" ? "connecting" : "reconnecting");
-    let connectedSession;
-    const attempt = (async () => {
-      const session = connectedSession = await this.media.connect(this.relay, { implementation: "moqqy-meet/1" });
-      if (this.#leaving) return session.close(0, "left");
-      // Your namespace inside the room's, held for the whole session.
-      moq.announced = await session.publishNamespace(this.prefix);
-      if (this.#leaving) return session.close(0, "left");
-      moq.session = session;
-      session.closed?.then((reason) => this.#mediaLost(session, reason));
-      this.#setMediaState("connected");
-      const jobs = [...this.localParticipant.tracks.values()].map((t) => this.#publish(t.kind, t));
-      for (const p of this.participants.values()) this.#syncSubscriptions(p);
-      await Promise.all(jobs);
-    })();
+    clearTimeout(this.#mediaRetry);
+    this.#mediaRetry = null;
+    const attempt = { controller: new AbortController(), session: null };
     moq.starting = attempt;
+    const current = () => moq.starting === attempt && !this.#leaving && !attempt.controller.signal.aborted;
+    this.#setMediaState(this.mediaState === "off" ? "connecting" : "reconnecting");
     try {
-      await attempt;
+      await withDeadline(async () => {
+        const session = await this.media.connect(this.relay, {
+          implementation: "moqqy-meet/1", signal: attempt.controller.signal, timeoutMs: this.#connectTimeoutMs,
+        });
+        // Custom media implementations may ignore cancellation and finish late.
+        if (!current()) { session.close(0, "obsolete connection"); return; }
+        attempt.session = session;
+        session.closed?.then(reason => this.#mediaLost(session, reason), error => this.#mediaLost(session, String(error)));
+        const announced = await session.publishNamespace(this.prefix);
+        if (!current()) { session.close(0, "obsolete connection"); return; }
+        moq.announced = announced;
+        moq.session = session;
+        this.#setMediaState("connected");
+        if (!current()) return; // a state listener may have left the room
+        this.#watchMedia(session);
+        const jobs = [...this.localParticipant.tracks.values()].map(t => this.#publish(t.kind, t));
+        for (const p of this.participants.values()) this.#syncSubscriptions(p);
+        await Promise.all(jobs);
+      }, { signal: attempt.controller.signal, timeoutMs: this.#connectTimeoutMs, onCancel: () => attempt.controller.abort() });
     } catch (e) {
-      connectedSession?.close(0, "startup failed");
-      if (moq.starting !== attempt) return;
-      moq.session?.close(0, "retry");
-      moq.session = null;
-      moq.starting = null;
+      if (moq.starting !== attempt || this.#leaving) return;
+      this.#dropMedia();
+      this.#sendMedia();
       if (this.#leaving) return;
       this.emit("error", new MeetError("media", `The media connection failed: ${e?.message ?? e}. Trying again.`, e));
+      if (this.#leaving) return;
       this.#setMediaState("reconnecting");
-      await sleep(4000);
-      return this.#startMedia();
+      this.#retryMedia();
     } finally {
       if (moq.starting === attempt) moq.starting = null;
     }
   }
 
-  /** Drops the media session's publishers and subscriptions. */
-  #dropMedia() {
-    const moq = this.#moq;
-    moq.session = null;
-    moq.announced = null;
-    moq.starting = null;
-    for (const kind of [...this.#pubs.keys()]) this.#retire(kind, { quiet: true });
-    for (const p of this.participants.values()) for (const kind of TRACKS) this.#stopSub(p, kind);
+  #watchMedia(session) {
+    clearInterval(this.#mediaWatch);
+    let previous = null, changedAt = performance.now();
+    this.#mediaWatch = setInterval(() => {
+      if (this.#moq.session !== session || this.#leaving) return;
+      // Camera and audio send continuously. Screen-only streams can be idle;
+      // a room with no remote media must not reconnect just for being quiet.
+      const progress = [];
+      for (const p of this.participants.values()) for (const kind of ["audio", "video"]) {
+        const track = p.tracks.get(kind);
+        if (!track.run) continue;
+        const stats = track.player?.stats;
+        const count = stats?.received ?? stats?.frames;
+        if (track.player && !Number.isFinite(count)) continue; // custom player without counters
+        progress.push([p.id, kind, track.run, count ?? -1]);
+      }
+      const current = JSON.stringify(progress);
+      const now = performance.now();
+      if (!progress.length || current !== previous) { previous = current; changedAt = now; return; }
+      if (now - changedAt >= this.#stallTimeoutMs) {
+        this.emit("error", new MeetError("media", "Media stopped arriving. Reconnecting."));
+        this.#restartMedia();
+      }
+    }, Math.min(2000, this.#stallTimeoutMs / 2));
   }
 
-  #stopMedia(reason) {
-    const session = this.#moq.session;
+  #retryMedia() {
+    if (this.#leaving) return;
+    clearTimeout(this.#mediaRetry);
+    this.#mediaRetry = setTimeout(() => {
+      this.#mediaRetry = null;
+      this.#startMedia();
+    }, 1500);
+  }
+
+  /** Cancels both startup and established media, retaining device tracks. */
+  #dropMedia() {
+    const moq = this.#moq;
+    const attempt = moq.starting;
+    const session = moq.session;
+    clearTimeout(this.#mediaRetry);
+    clearInterval(this.#mediaWatch);
+    this.#mediaWatch = null;
+    this.#mediaRetry = null;
+    moq.session = null;
+    moq.announced = null;
+    moq.starting = null; // invalidate before abort/close callbacks run
+    // Retire producers before closing their transport: teardown errors must
+    // not be mistaken for capture failures that release the user's devices.
+    for (const kind of [...this.#pubs.keys()]) this.#retire(kind, { quiet: true });
+    for (const p of this.participants.values()) for (const kind of TRACKS) this.#stopSub(p, kind);
+    attempt?.controller.abort();
+    session?.close(0, "media reset");
+    if (attempt?.session && attempt.session !== session) attempt.session.close(0, "media reset");
+  }
+
+  #stopMedia() {
     this.#dropMedia();
-    session?.close(0, reason);
     this.#setMediaState("off");
   }
 
   #mediaLost(session, reason) {
-    if (this.#moq.session !== session || this.#leaving) return;
+    if ((this.#moq.session !== session && this.#moq.starting?.session !== session) || this.#leaving) return;
     this.#dropMedia();
     this.#sendMedia();
     this.emit("error", new MeetError("media", `The media connection closed (${reason || "no reason given"}). Reconnecting.`));
+    if (this.#leaving) return;
     this.#setMediaState("reconnecting");
-    setTimeout(() => this.#startMedia(), 1500);
+    this.#retryMedia();
   }
 
   async #restartMedia() {
-    const session = this.#moq.session;
+    if (this.#leaving) return;
     this.#dropMedia();
-    session?.close(0, "restart");
+    this.#sendMedia();
+    if (this.mediaSupported && this.relay) this.#setMediaState("reconnecting");
     await this.#startMedia();
   }
 
@@ -562,13 +638,14 @@ export class Room extends Emitter {
     try {
       await pub.start(track.mediaStreamTrack);
     } catch (e) {
-      if (this.#pubs.get(kind) === entry) this.#pubs.delete(kind);
+      if (this.#pubs.get(kind) !== entry) { pub.stop().catch(() => {}); return; }
+      this.#pubs.delete(kind);
       track.publisher = null;
       pub.stop().catch(() => {});
       this.emit("error", new MeetError("track", `Could not send your ${track.source}: ${e?.message ?? e}`, e));
       return;
     }
-    if (this.#pubs.get(kind) !== entry) return; // switched off or replaced while starting
+    if (this.#pubs.get(kind) !== entry) { pub.stop().catch(() => {}); return; } // retired while starting
     entry.live = true;
     track.run = run;
     track.published = true;

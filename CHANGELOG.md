@@ -9,6 +9,12 @@ break the API).
 
 ### Fixed
 
+- Meet replaces media connections after network changes, signaling recovery,
+  or returning to the foreground, and redials when expected remote audio/video
+  stops arriving. Camera and microphone tracks survive these reconnects.
+- Media startup and WebTransport/SETUP have cancellable 15-second deadlines;
+  obsolete attempts cannot overwrite a newer connection or retain resources.
+
 - Meet serializes room events and chat storage writes, enforces concurrent
   participant limits, releases cancelled device requests, respects microphone
   device selection, closes failed media startups, and retries interrupted tracks.

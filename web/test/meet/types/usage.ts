@@ -7,7 +7,7 @@ import { MeetRoom, createMeetHandler, createMeetRoom, verifyTurnstile } from "..
 
 async function client(grid: HTMLElement) {
   const code = parseCode("https://example.com/meet/KFR-TMB-WAD");
-  const room = new Room({ url: `/api/meet/${code}/ws`, name: "Ada", metadata: { role: "host" }, camera: { bitrate: 600_000 } });
+  const room = new Room({ url: `/api/meet/${code}/ws`, name: "Ada", metadata: { role: "host" }, camera: { bitrate: 600_000 }, mediaConnectTimeoutMs: 15000, mediaStallTimeoutMs: 15000 });
   const off = room.on("trackPublished", (track: RemoteTrack, p: RemoteParticipant) => {
     if (track.kind !== "audio") grid.append(track.attach());
     const name: string = p.name;

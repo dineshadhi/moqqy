@@ -83,6 +83,9 @@ interface SessionOptions {
 export class MoqSession {
   constructor(transport: WebTransport, options?: SessionOptions);
   static connect(url: string, options?: SessionOptions & {
+    signal?: AbortSignal;
+    /** Deadline for WebTransport readiness and MoQ SETUP (default 15000 ms). */
+    timeoutMs?: number;
     WebTransport?: typeof WebTransport;
     webTransportOptions?: WebTransportOptions & { protocols?: string[] };
   }): Promise<MoqSession>;

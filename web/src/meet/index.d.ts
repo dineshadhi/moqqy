@@ -232,6 +232,10 @@ export interface RoomOptions {
   audio?: Partial<AudioEncoding>;
   /** Failed connects in a row before giving up (default 12). */
   maxReconnects?: number;
+  /** Deadline for media connect/namespace/publisher startup (default 15000 ms). */
+  mediaConnectTimeoutMs?: number;
+  /** Restart if expected remote audio/camera media stops arriving (default 15000 ms). */
+  mediaStallTimeoutMs?: number;
   media?: Partial<MediaBlocks>;
   WebSocket?: typeof WebSocket;
   mediaDevices?: MediaDevices;
