@@ -130,8 +130,8 @@ jobs:
       - run: npm run typecheck
 
   site:
-    # moqqy.com in site/: the Worker, Meet's room, the local server and every
-    # page in a real browser.
+    # moqqy.com in site/: the Worker, the local server and every page in a
+    # real browser.
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -151,14 +151,4 @@ jobs:
         with:
           name: site-screenshots
           path: site/screenshots/
-          retention-days: 14
-      # Meet: two people in one meeting in headless Chrome, through the real
-      # Durable Object under wrangler dev. No relay token here, so the call
-      # has chat and presence only; the Live relay workflow adds media.
-      - run: node e2e/meet.mjs meet-screenshots
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: meet-screenshots
-          path: site/meet-screenshots/
           retention-days: 14

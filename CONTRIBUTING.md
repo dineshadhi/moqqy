@@ -18,7 +18,7 @@ should cite the section of the draft they implement.
 | `crates/moqqy-relay` | The relay program | CI's Relay step, which runs both client examples through it |
 | `interop/` | The interop runner's test client (`interop/test-client`), Docker images and report script | The Interop workflow |
 | `web/` | The browser library: plain JavaScript, no build step | `cd web && node --test` |
-| `site/` | moqqy.com: pages, Worker, Meet, browser tests | `cd site && node --test` |
+| `site/` | moqqy.com: pages, Worker, browser tests | `cd site && node --test` |
 | `docs/` | Design notes | |
 
 The Rust crates are one Cargo workspace, so run `cargo` from the repository

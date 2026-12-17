@@ -6,9 +6,9 @@ players. It is plain JavaScript modules with no dependencies and no build
 step. It speaks the same wire format as the Rust crate in `crates/moqqy`;
 both check themselves against the same test vectors.
 
-moqqy.com (`site/`) serves it at `/js/moqqy/`, and its demo and Meet pages
-are built on it. [moqqy-meet](https://github.com/dineshadhi/moqqy-meet)
-keeps a copy of `src/`.
+moqqy.com (`site/`) serves it at `/js/moqqy/`, and its demo is built on it.
+[moqqy-meet](https://github.com/dineshadhi/moqqy-meet), the video call app at
+meet.moqqy.com, keeps a copy of `src/`.
 
 | Path | What it is |
 | --- | --- |
@@ -31,9 +31,8 @@ page. Video-call building blocks go in `src/meet/`, with their tests in
 ## The meet library
 
 `src/meet/` is a library for building video calls on moqqy. It has no UI
-and no styles. moqqy.com's Meet page and the
-[moqqy-meet](https://github.com/dineshadhi/moqqy-meet) app can both be built
-on it, and so can anyone else's call app.
+and no styles. The [moqqy-meet](https://github.com/dineshadhi/moqqy-meet)
+app at meet.moqqy.com is built on it, and so can anyone else's call app.
 
 In the browser, one `Room` is one call from one person's side:
 
@@ -85,9 +84,6 @@ export const MeetRoom = createMeetRoom((env) => ({ maxParticipants: Number(env.M
 const meet = createMeetHandler({ relayUrl: (env) => env.MOQ_RELAY_URL });
 export default { fetch: async (request, env, ctx) => (await meet(request, env, ctx)) ?? env.ASSETS.fetch(request) };
 ```
-
-moqqy.com's own Meet (`site/worker/meet.js`, `site/public/meet/`) still has
-its own code; moving it onto this library is a separate change.
 
 ## Test it
 

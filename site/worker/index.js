@@ -4,14 +4,14 @@
 //   GET  /api/relay    the relay, a watch URL and whether open publishing is on
 //   POST /api/publish  a publish URL and a stream name, after a Turnstile check
 //
-// Meet (moqqy.com/meet, video calls) is in ./meet.js; its Durable Object
-// class is exported from here so Cloudflare can find it.
+// Meet, the video call app that used to be at moqqy.com/meet, is now its
+// own app at meet.moqqy.com (github.com/dineshadhi/moqqy-meet). Old /meet
+// links are sent there.
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
-import { CREATE_ACTION, meetFetch } from "./meet.js";
-
-export { MeetRoom } from "./meet.js";
+/** Where Meet lives now. */
+export const MEET_URL = "https://meet.moqqy.com";
 
 const DEFAULT_RELAY = "https://draft-18.cloudflare.mediaoverquic.com";
 const TURNSTILE = "https://challenges.cloudflare.com";
@@ -169,24 +169,16 @@ async function publish(request, env) {
 }
 
 /**
- * The relay URL Meet hands to everyone in a call, for publishing and
- * subscribing. MOQQY_MEET_RELAY_TOKEN, if set, keeps Meet on its own token,
- * so it can be revoked without touching the demo.
+ * Where an old moqqy.com/meet link goes on meet.moqqy.com, or null for any
+ * other path. A meeting link /meet/<code> becomes /r/<code>, meet.moqqy.com's
+ * address for a call, which tidies the code itself; anything else under
+ * /meet goes to meet.moqqy.com's home page.
  */
-export function meetRelayUrl(env) {
-  const token = relayToken(env.MOQQY_MEET_RELAY_TOKEN) || relayToken(env.MOQQY_RELAY_PUB_SUB_TOKEN);
-  return token ? `${relayBase(env)}/${encodeURIComponent(token)}` : null;
-}
-
-function meetTools(env) {
-  return {
-    json,
-    page: (response) => withHeaders(response),
-    relayUrl: () => meetRelayUrl(env),
-    // Creating a meeting needs the Turnstile keys; joining one never does.
-    createCheck: () => (env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY ? String(env.TURNSTILE_SITE_KEY).trim() : null),
-    verify: (token, ip) => verifyTurnstile(env, token, ip, CREATE_ACTION),
-  };
+export function meetRedirect(url) {
+  if (url.pathname !== "/meet" && !url.pathname.startsWith("/meet/")) return null;
+  const parts = url.pathname.split("/").filter(Boolean);
+  const code = parts.length === 2 && /^[A-Za-z0-9-]{1,32}$/.test(parts[1]) ? parts[1] : "";
+  return code ? `${MEET_URL}/r/${code}` : `${MEET_URL}/`;
 }
 
 export default {
@@ -201,8 +193,9 @@ export default {
       return json(relayInfo(env));
     }
     if (url.pathname === "/api/publish") return publish(request, env);
-    const meet = await meetFetch(request, env, url, meetTools(env));
-    if (meet) return meet;
+    const meet = meetRedirect(url);
+    // 302, not 301, so browsers don't keep it if the move is ever undone.
+    if (meet) return withHeaders(Response.redirect(meet, 302));
     if (url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
     const response = await env.ASSETS.fetch(request);
     const extra = url.pathname.startsWith("/js/") ? { "Cache-Control": "public, max-age=300" } : {};

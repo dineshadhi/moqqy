@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { relayInfo, relayToken, streamName, OPEN_LIMITS } from "../worker/index.js";
+import worker, { relayInfo, relayToken, streamName, meetRedirect, MEET_URL, OPEN_LIMITS } from "../worker/index.js";
 
 const assets = { fetch: async (req) => new Response(`asset ${new URL(req.url).pathname}`, { headers: { "Content-Type": "text/html" } }) };
 
@@ -31,6 +31,28 @@ test("/api/relay shares a watch URL only when a subscribe token is set", async (
   const r = await worker.fetch(new Request("https://moqqy.com/api/relay"), { ASSETS: assets });
   assert.equal(r.headers.get("Cache-Control"), "no-store");
   assert.equal((await r.json()).watchUrl, null);
+});
+
+test("old Meet links go to meet.moqqy.com, meeting links to the same call code", async () => {
+  const to = (path) => meetRedirect(new URL(`https://moqqy.com${path}`));
+  assert.equal(MEET_URL, "https://meet.moqqy.com");
+  assert.equal(to("/meet"), "https://meet.moqqy.com/");
+  assert.equal(to("/meet/"), "https://meet.moqqy.com/");
+  assert.equal(to("/meet/kfr-tmb-wad"), "https://meet.moqqy.com/r/kfr-tmb-wad");
+  assert.equal(to("/meet/KFRTMBWAD/"), "https://meet.moqqy.com/r/KFRTMBWAD");
+  assert.equal(to("/meet/meet.js"), "https://meet.moqqy.com/");
+  assert.equal(to("/meet/a/b"), "https://meet.moqqy.com/");
+  assert.equal(to("/meeting"), null);
+  assert.equal(to("/demo/"), null);
+  const r = await worker.fetch(new Request("https://moqqy.com/meet/kfr-tmb-wad?x=1"), { ASSETS: assets });
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("Location"), "https://meet.moqqy.com/r/kfr-tmb-wad");
+  assert.equal(r.headers.get("X-Content-Type-Options"), "nosniff");
+});
+
+test("Meet's old API is gone", async () => {
+  const r = await worker.fetch(new Request("https://moqqy.com/api/meet", { method: "POST" }), { ASSETS: assets });
+  assert.equal(r.status, 404);
 });
 
 test("unknown API paths are 404s", async () => {
