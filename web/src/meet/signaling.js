@@ -39,6 +39,8 @@ export class Signaling extends Emitter {
     WebSocket = globalThis.WebSocket,
     maxFailures = 12,
     pingMs = 25_000,
+    welcomeTimeoutMs = 10_000,
+    reconnectTimeoutMs = 4_000,
     backoff = (failures) => Math.min(500 * 2 ** failures, 8000),
   }) {
     super();
@@ -47,6 +49,9 @@ export class Signaling extends Emitter {
     this.WebSocket = WebSocket;
     this.maxFailures = maxFailures;
     this.pingMs = pingMs;
+    this.welcomeTimeoutMs = welcomeTimeoutMs;
+    this.reconnectTimeoutMs = reconnectTimeoutMs;
+    this.welcomeTimer = 0;
     this.backoff = backoff;
     this.ws = null;
     this.state = "idle";
@@ -72,6 +77,10 @@ export class Signaling extends Emitter {
     this.setState(this.welcomed ? "reconnecting" : "connecting");
     const ws = new this.WebSocket(this.url);
     this.ws = ws;
+    // A browser can leave a socket connecting, or open without a welcome,
+    // after a network handover. Pongs alone do not complete the room join.
+    const timeout = this.welcomed ? this.reconnectTimeoutMs : this.welcomeTimeoutMs;
+    this.welcomeTimer = setTimeout(() => this.dead(ws), timeout);
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.answers = false;
@@ -98,6 +107,7 @@ export class Signaling extends Emitter {
       }
       if (!m || typeof m !== "object") return;
       if (m.type === "welcome") {
+        clearTimeout(this.welcomeTimer);
         this.welcomed = true;
         this.failures = 0;
         this.setState("connected");
@@ -139,12 +149,14 @@ export class Signaling extends Emitter {
 
   /** Gives up on a connection that looks open but is not, and reconnects. */
   dead(ws) {
+    if (this.ws !== ws) return;
+    // Detach first so our own close cannot be mistaken for a server refusal.
+    this.dropped(ws, 1006);
     try {
       ws.close(4000, "no answer");
     } catch {
       // Closed already.
     }
-    this.dropped(ws, 1006);
   }
 
   /** A connection closed or was given up on: reconnects, unless the close says not to. */
@@ -152,6 +164,7 @@ export class Signaling extends Emitter {
     if (this.ws !== ws) return;
     this.ws = null;
     clearInterval(this.pinger);
+    clearTimeout(this.welcomeTimer);
     clearTimeout(this.checker);
     this.checker = 0;
     if (this.ended) return;
@@ -175,6 +188,7 @@ export class Signaling extends Emitter {
     this.ended = true;
     clearTimeout(this.timer);
     clearInterval(this.pinger);
+    clearTimeout(this.welcomeTimer);
     clearTimeout(this.checker);
     const ws = this.ws;
     this.ws = null;
