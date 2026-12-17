@@ -675,6 +675,9 @@ impl Publisher {
             Err(_) => return reject(request_error::INVALID_RANGE, "bad filter"),
         };
         let current = track.group;
+        if current == Some(u64::MAX) && matches!(filter, Some(SubscriptionFilter::NextGroupStart)) {
+            return reject(request_error::INVALID_RANGE, "group id space exhausted");
+        }
         let next_group = current
             .unwrap_or(0)
             .saturating_add(u64::from(current.is_some()));

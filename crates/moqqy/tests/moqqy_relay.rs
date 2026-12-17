@@ -837,12 +837,14 @@ fn relay_tells_namespace_subscribers_what_is_published() {
                 _ => None,
             });
             // Announced by two publishers: gone only when both withdraw.
-            let a = announce(&mut all, 0, "meet/shared");
-            wait_for(&mut all, 2, |e| match e {
-                SessionEvent::NamespaceAdded { suffix: s, .. } if *s == suffix("shared") => {
-                    Some(())
-                }
-                _ => None,
+            let (s, ep) = all[0].session();
+            let a = s
+                .publish_namespace(ep, TrackNamespace::from_path("meet/shared"), Kvps::new())
+                .unwrap();
+            wait_each(&mut all, &[0, 2], |i, e| match (i, e) {
+                (0, SessionEvent::RequestOk { request_id, .. }) => *request_id == a,
+                (2, SessionEvent::NamespaceAdded { suffix: s, .. }) => *s == suffix("shared"),
+                _ => false,
             });
             let b = announce(&mut all, 1, "meet/shared");
             {

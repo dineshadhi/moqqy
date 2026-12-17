@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 enum Cmd {
+    StartMax(mpsc::Sender<()>),
     Write { new_group: bool, text: &'static str },
     End,
     Stop,
@@ -40,6 +41,12 @@ fn serve(server: Server, cmds: mpsc::Receiver<Cmd>, events: mpsc::Sender<Publish
         }
         while let Ok(cmd) = cmds.try_recv() {
             match cmd {
+                Cmd::StartMax(ack) => {
+                    publisher
+                        .start_group(&mut server, b"video", u64::MAX)
+                        .unwrap();
+                    ack.send(()).unwrap();
+                }
                 Cmd::Write { new_group, text } => {
                     publisher
                         .write(
@@ -348,5 +355,46 @@ impl moqqy::pubsub::SessionSet for NoSessions {
         _: moqqy::pubsub::SessionId,
     ) -> Option<(&mut moqqy::session::Session, &mut moqqy::quic::Endpoint)> {
         None
+    }
+}
+
+#[test]
+fn next_group_subscription_is_refused_after_group_id_exhaustion() {
+    for (cb, sb) in backend_pairs() {
+        let pki = pki();
+        let mut options = ServerOptions::new(pki.chain, pki.key);
+        options.backend = Some(sb);
+        let server = Server::bind("127.0.0.1:0".parse().unwrap(), options).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (ev_tx, _ev_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || serve(server, cmd_rx, ev_tx));
+        let (ack_tx, ack_rx) = mpsc::channel();
+        cmd_tx.send(Cmd::StartMax(ack_tx)).unwrap();
+        ack_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        for wt in [false, true] {
+            let mut c = connect(cb, port, &pki.ca, wt);
+            let mut sub = Subscriber::new();
+            let id = subscribe(
+                &mut c,
+                &mut sub,
+                "video",
+                SubscriptionFilter::NextGroupStart,
+            );
+            match next(&mut c, &mut sub) {
+                SubscriberEvent::Refused {
+                    id: request_id,
+                    code,
+                    ..
+                } => {
+                    assert_eq!(request_id, id);
+                    assert_eq!(code, request_error::INVALID_RANGE);
+                }
+                e => panic!("unexpected event: {e:?}"),
+            }
+            c.close(0, "done").unwrap();
+        }
+        cmd_tx.send(Cmd::Stop).unwrap();
+        handle.join().unwrap();
     }
 }
