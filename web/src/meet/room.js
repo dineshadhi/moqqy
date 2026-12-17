@@ -350,16 +350,16 @@ export class Room extends Emitter {
       track.stop();
       return null;
     }
-    return track;
+    return { track, operation };
   }
 
   async _setMicrophone(enabled, { deviceId, track } = {}) {
     const current = this.localParticipant.tracks.get("audio");
     if (!enabled) this.#deviceOps.audio++;
     if (enabled && (track || deviceId || !current)) {
-      const mst = track ?? (await this.#acquire("audio", () => this.#open("audio", deviceId)));
-      if (!mst) return;
-      await this._publishTrack("audio", mst, { owned: !track });
+      const acquired = track ? { track } : await this.#acquire("audio", () => this.#open("audio", deviceId));
+      if (!acquired) return;
+      await this._publishTrack("audio", acquired.track, { owned: !track, operation: acquired.operation });
     } else if (current) {
       this.#deviceOps.audio++;
       current.mediaStreamTrack.enabled = !!enabled;
@@ -371,27 +371,27 @@ export class Room extends Emitter {
   async _setCamera(enabled, { deviceId, track } = {}) {
     if (!enabled) return this._unpublishTrack("video");
     if (this.localParticipant.tracks.has("video") && !track && !deviceId) return;
-    const mst = track ?? (await this.#acquire("video", () => this.#open("video", deviceId)));
-    if (!mst) return;
-    await this._publishTrack("video", mst, { owned: !track });
+    const acquired = track ? { track } : await this.#acquire("video", () => this.#open("video", deviceId));
+    if (!acquired) return;
+    await this._publishTrack("video", acquired.track, { owned: !track, operation: acquired.operation });
   }
 
   async _setScreen(enabled, { track } = {}) {
     if (!enabled) return this._unpublishTrack("screen");
     if (this.localParticipant.tracks.has("screen") && !track) return;
-    const mst = track ?? (await this.#acquire("screen", () => openScreen({ mediaDevices: this.options.mediaDevices })));
-    if (!mst) return;
-    await this._publishTrack("screen", mst, { owned: !track });
+    const acquired = track ? { track } : await this.#acquire("screen", () => openScreen({ mediaDevices: this.options.mediaDevices }));
+    if (!acquired) return;
+    await this._publishTrack("screen", acquired.track, { owned: !track, operation: acquired.operation });
   }
 
   async _switchDevice(kind, deviceId) {
     const current = this.localParticipant.tracks.get(kind);
     if (!current) return kind === "audio" ? this._setMicrophone(true, { deviceId }) : this._setCamera(true, { deviceId });
     const enabled = current.mediaStreamTrack.enabled;
-    const mst = await this.#acquire(kind, () => this.#open(kind, deviceId));
-    if (!mst) return;
-    mst.enabled = enabled;
-    await this._publishTrack(kind, mst, { owned: true });
+    const acquired = await this.#acquire(kind, () => this.#open(kind, deviceId));
+    if (!acquired) return;
+    acquired.track.enabled = enabled;
+    await this._publishTrack(kind, acquired.track, { owned: true, operation: acquired.operation });
   }
 
   async #open(kind, deviceId) {
@@ -406,10 +406,16 @@ export class Room extends Emitter {
   }
 
   /** Puts a MediaStreamTrack in as `kind`, replacing any there, and publishes it if media is up. */
-  async _publishTrack(kind, mediaStreamTrack, { owned = false } = {}) {
+  async _publishTrack(kind, mediaStreamTrack, { owned = false, operation } = {}) {
     if (!TRACKS.includes(kind)) throw new TypeError(`Unknown track kind: ${kind}`);
     if (!mediaStreamTrack) throw new TypeError("publishTrack needs a MediaStreamTrack.");
     if ((kind === "audio") !== (mediaStreamTrack.kind === "audio")) throw new TypeError(`A ${mediaStreamTrack.kind} track cannot be published as ${kind}.`);
+    // Acquisition and its caller are separated by an await. Validate again at
+    // installation, without yielding between this check and storing the track.
+    if (operation !== undefined && operation !== this.#deviceOps[kind]) {
+      if (owned) mediaStreamTrack.stop();
+      return null;
+    }
     this.#deviceOps[kind]++;
     const self = this.localParticipant;
     const old = self.tracks.get(kind);

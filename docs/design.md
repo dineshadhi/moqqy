@@ -251,7 +251,8 @@ subscribes with both.
 A `Publisher` retains at most `MAX_CACHED_BYTES` (32 MiB of payload) and
 `MAX_CACHED_OBJECTS` (4096 objects, including empty markers) in its current
 group. A write exceeding either returns `PublishError::CacheFull`; start a
-new group before retrying. The relay ends a track whose upstream exceeds
+new group before retrying. An oversized write is rejected before changing the
+active group, cached objects, or subscriptions. The relay ends a track whose upstream exceeds
 these limits, rather than silently forwarding an incomplete group. Exhausted
 object or group counters return `PublishError::IdExhausted`; object ID
 `u64::MAX` is reserved for exhaustion in the publisher.
@@ -265,3 +266,7 @@ that subscriber's subgroup on failure and can resume at the next group;
 other subscribers continue. Applications writing directly can drain the
 transport and retry the same object ID. `write_object_bytes` retains shared
 `Bytes` payloads; `write_object` keeps its slice-based interface.
+
+Session output accounting is maintained as writes are queued, accepted by the
+transport, or discarded on cancellation or errors. `Session::buffered_total`
+returns this total without scanning the queued streams.

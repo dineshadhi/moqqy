@@ -1157,8 +1157,75 @@ fn stalled_subgroup_streams_have_bounded_backlogs() {
                 !payload.is_unique(),
                 "queued subscribers should share payload storage"
             );
+            assert_eq!(m.c.buffered_total(), total);
             assert!(total <= MAX_SESSION_BACKLOG);
             assert!(total > MAX_SESSION_BACKLOG - 2 * payload.len());
         }
     }
+}
+
+#[test]
+fn total_backlog_decreases_as_partial_writes_drain() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        assert_eq!(m.c.buffered_total(), 0);
+        let payload = Bytes::from(vec![1; 1024 * 1024]);
+        let st =
+            m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(1, 0, 0, 128))
+                .unwrap();
+        for id in 0..8 {
+            m.c.write_object_bytes(&mut m.lo.a, st, id, &Kvps::new(), payload.clone())
+                .unwrap();
+        }
+        let queued = m.c.buffered(st);
+        assert!(queued > 0);
+        assert_eq!(m.c.buffered_total(), queued);
+        m.c.close_subgroup(&mut m.lo.a, st).unwrap();
+        m.run(|m| m.c.buffered_total() == 0);
+        assert_eq!(m.c.buffered(st), 0);
+        // A new stream must still have its full budget after the FIN cleanup.
+        let next =
+            m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(1, 1, 0, 128))
+                .unwrap();
+        m.c.write_object_bytes(&mut m.lo.a, next, 0, &Kvps::new(), payload)
+            .unwrap();
+        assert_eq!(m.c.buffered_total(), m.c.buffered(next));
+    });
+}
+
+#[test]
+fn peer_stop_releases_only_the_stopped_streams_backlog() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        let st =
+            m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(1, 0, 0, 128))
+                .unwrap();
+        m.c.write_object(&mut m.lo.a, st, 0, &Kvps::new(), b"start")
+            .unwrap();
+        let payload = Bytes::from(vec![1; 1024 * 1024]);
+        for id in 1..9 {
+            m.c.write_object_bytes(&mut m.lo.a, st, id, &Kvps::new(), payload.clone())
+                .unwrap();
+        }
+        let other =
+            m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(1, 1, 0, 128))
+                .unwrap();
+        m.c.write_object_bytes(&mut m.lo.a, other, 0, &Kvps::new(), payload)
+            .unwrap();
+        m.run(|m| {
+            m.sev.iter().any(
+                |e| matches!(e, SessionEvent::Object(o) if o.group_id == 0 && o.object_id == 0),
+            )
+        });
+        assert!(m.c.buffered(st) > 0);
+        let peer = m.s.as_ref().unwrap().connection();
+        m.lo.b.stop(peer, st, 1).unwrap();
+        m.run(|m| m.c.buffered(st) == 0);
+        assert_eq!(m.c.buffered_total(), m.c.buffered(other));
+        assert_eq!(
+            m.c.write_object(&mut m.lo.a, st, 9, &Kvps::new(), b"stopped"),
+            Err(moqqy::session::SessionError::UnknownStream)
+        );
+        m.run(|m| m.c.buffered_total() == 0);
+    });
 }

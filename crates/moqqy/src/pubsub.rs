@@ -746,28 +746,33 @@ impl Publisher {
         properties: Kvps,
         payload: impl Into<Bytes>,
     ) -> Result<Location, PublishError> {
-        let t = self
-            .tracks
-            .get_mut(track)
-            .ok_or(PublishError::UnknownTrack)?;
-        if new_group || t.group.is_none() {
-            let group = match t.group {
+        let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
+        let starts_group = new_group || t.group.is_none();
+        let group = if starts_group {
+            match t.group {
                 Some(g) => g.checked_add(1).ok_or(PublishError::IdExhausted)?,
                 None => 0,
-            };
-            self.begin_group(sessions, track, group, false);
-        }
-        let t = self.tracks.get(track).expect("checked above");
-        let at = Location::new(t.group.expect("a group was started"), t.next_object);
+            }
+        } else {
+            t.group.expect("existing group")
+        };
+        let at = Location::new(group, if starts_group { 0 } else { t.next_object });
         if at.object == u64::MAX {
             return Err(PublishError::IdExhausted);
         }
-        let t = self.tracks.get(track).expect("known track");
         let payload = payload.into();
-        if t.cache.len() >= MAX_CACHED_OBJECTS
-            || payload.len() > MAX_CACHED_BYTES.saturating_sub(t.cache_bytes)
-        {
+        let (count, bytes) = if starts_group {
+            (0, 0)
+        } else {
+            (t.cache.len(), t.cache_bytes)
+        };
+        if count >= MAX_CACHED_OBJECTS || payload.len() > MAX_CACHED_BYTES.saturating_sub(bytes) {
             return Err(PublishError::CacheFull);
+        }
+        // Do not clear the old cache, close streams, or end ranged subscriptions
+        // until all checks on the proposed write have succeeded.
+        if starts_group {
+            self.begin_group(sessions, track, group, false);
         }
         self.advance(sessions, track, at, 0)?;
         self.emit(
@@ -1489,6 +1494,49 @@ mod regression_tests {
         .unwrap();
         assert_eq!(p.tracks[b"video".as_slice()].cache.len(), 1);
     }
+    #[test]
+    fn rejected_new_group_does_not_discard_the_current_group() {
+        let mut p = publisher();
+        let too_large = Bytes::from(vec![0; MAX_CACHED_BYTES + 1]);
+        assert_eq!(
+            p.write(&mut Empty, b"video", true, Kvps::new(), too_large.clone()),
+            Err(PublishError::CacheFull)
+        );
+        assert_eq!(p.position(b"video"), None);
+        p.write(
+            &mut Empty,
+            b"video",
+            false,
+            Kvps::new(),
+            Bytes::from_static(b"keyframe"),
+        )
+        .unwrap();
+        let position = p.position(b"video");
+        let largest = p.largest(b"video");
+        assert_eq!(
+            p.write(&mut Empty, b"video", true, Kvps::new(), too_large),
+            Err(PublishError::CacheFull)
+        );
+        assert_eq!(p.position(b"video"), position);
+        assert_eq!(p.largest(b"video"), largest);
+        let track = &p.tracks[b"video".as_slice()];
+        assert_eq!(track.cache.len(), 1);
+        assert_eq!(track.cache[0].payload, Bytes::from_static(b"keyframe"));
+        assert_eq!(track.cache_bytes, 8);
+        // Retrying in the original group keeps the next object contiguous.
+        assert_eq!(
+            p.write(
+                &mut Empty,
+                b"video",
+                false,
+                Kvps::new(),
+                Bytes::from_static(b"delta")
+            )
+            .unwrap(),
+            Location::new(0, 1)
+        );
+    }
+
     #[test]
     fn subscriber_index_tracks_replacement_and_session_cleanup() {
         let mut p = publisher();

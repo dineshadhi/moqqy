@@ -405,3 +405,46 @@ test("an interrupted subscription retries the same advertised run", async () => 
     assert.equal(track.run, run);
   } finally { await t.done(); }
 });
+
+for (const kind of ["video", "audio", "screen"]) {
+  for (const cancel of ["leave", "disable", "replace"]) {
+    test(`${kind} installation rechecks cancellation across acquisition continuations (${cancel})`, async () => {
+      // Sweep each microtask boundary, including the gap after acquisition's
+      // check but before its caller installs the track.
+      for (let boundary = 0; boundary < 12; boundary++) {
+        let grant;
+        const owned = new FakeTrack(kind === "audio" ? "audio" : "video");
+        const replacement = new FakeTrack(owned.kind);
+        const request = () => new Promise(resolve => { grant = () => resolve({getVideoTracks: () => [owned], getAudioTracks: () => [owned]}); });
+        const room = new Room({url: "https://meet.test/room", mediaDevices: {getUserMedia: request, getDisplayMedia: request}});
+        const toggle = kind === "audio" ? "setMicrophoneEnabled" : kind === "video" ? "setCameraEnabled" : "setScreenShareEnabled";
+        const pending = room.localParticipant[toggle](true);
+        grant();
+        let remaining = boundary;
+        let cancelled, wasInstalled;
+        const schedule = () => {
+          if (remaining-- > 0) return queueMicrotask(schedule);
+          wasInstalled = room.localParticipant.tracks.has(kind);
+          cancelled = cancel === "leave" ? room.leave() : cancel === "disable" ? room.localParticipant[toggle](false) : room.localParticipant.publishTrack(kind, replacement);
+        };
+        queueMicrotask(schedule);
+        await pending;
+        await tick();
+        await cancelled;
+        if (kind === "audio" && cancel === "disable" && wasInstalled) {
+          // Muting an installed microphone intentionally retains the device.
+          assert.equal(owned.enabled, false);
+          assert.equal(room.localParticipant.audioTrack.mediaStreamTrack, owned);
+          await room.leave();
+          continue;
+        }
+        assert.equal(owned.readyState, "ended", `owned ${kind} survived boundary ${boundary}`);
+        if (cancel === "replace") {
+          assert.equal(room.localParticipant.tracks.get(kind).mediaStreamTrack, replacement);
+          assert.equal(replacement.readyState, "live");
+        } else assert.equal(room.localParticipant.tracks.size, 0);
+        await room.leave();
+      }
+    });
+  }
+}
