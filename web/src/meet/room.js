@@ -155,8 +155,8 @@ export class Room extends Emitter {
 
   /**
    * When the network changes (Wi-Fi to mobile data, say), the WebSocket can
-   * look open after it stops working. Probe signaling and replace media on
-   * network changes or returning to the foreground, coalescing notifications.
+   * look open after it stops working. Probe signaling on foreground return
+   * and replace media when the browser comes back online or changes interfaces.
    */
   #watchNetwork() {
     this.#unwatchNetwork?.();
@@ -169,15 +169,24 @@ export class Room extends Emitter {
         if (!this.#leaving) this.#restartMedia();
       }, 250);
     };
-    const visible = () => { if (globalThis.document?.visibilityState === "visible") check(); };
+    const connection = globalThis.navigator?.connection;
+    let interfaceType = connection?.type;
+    const changed = () => {
+      const next = connection.type;
+      if (next && next !== "unknown" && next !== "none" && next !== interfaceType) check();
+      interfaceType = next;
+    };
+    const visible = () => {
+      if (globalThis.document?.visibilityState === "visible") this.#signaling?.check();
+    };
     const targets = [
-      [globalThis.addEventListener ? globalThis : null, "online"],
-      [globalThis.navigator?.connection, "change"],
+      [globalThis.addEventListener ? globalThis : null, "online", check],
+      [connection, "change", changed],
     ].filter(([t]) => typeof t?.addEventListener === "function");
-    for (const [t, name] of targets) t.addEventListener(name, check);
+    for (const [t, name, listener] of targets) t.addEventListener(name, listener);
     globalThis.document?.addEventListener?.("visibilitychange", visible);
     this.#unwatchNetwork = () => {
-      for (const [t, name] of targets) t.removeEventListener(name, check);
+      for (const [t, name, listener] of targets) t.removeEventListener(name, listener);
       globalThis.document?.removeEventListener?.("visibilitychange", visible);
       clearTimeout(this.#networkTimer);
       this.#networkTimer = null;
@@ -558,7 +567,11 @@ export class Room extends Emitter {
       }
       const current = JSON.stringify(progress);
       const now = performance.now();
-      if (!progress.length || current !== previous) { previous = current; changedAt = now; return; }
+      if (globalThis.document?.visibilityState === "hidden" || !progress.length || current !== previous) {
+        previous = current;
+        changedAt = now;
+        return;
+      }
       if (now - changedAt >= this.#stallTimeoutMs) {
         this.emit("error", new MeetError("media", "Media stopped arriving. Reconnecting."));
         this.#restartMedia();

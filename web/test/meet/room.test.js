@@ -601,7 +601,7 @@ test("leaving from a media state listener does not install watchdogs or schedule
   await t.done();
 });
 
-test("returning to the foreground replaces media when browser network notifications are absent", async () => {
+test("returning to the foreground preserves a healthy media session", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "document");
   const doc = new EventTarget(); doc.visibilityState = "hidden";
   Object.defineProperty(globalThis, "document", { value: doc, configurable: true });
@@ -613,8 +613,9 @@ test("returning to the foreground replaces media when browser network notificati
     await tick(300); assert.equal(t.moq.sessions.length, 1);
     doc.visibilityState = "visible";
     doc.dispatchEvent(new Event("visibilitychange"));
-    await until(() => t.moq.sessions.length === 2 && a.mediaState === "connected");
-    assert.equal(first.open, false);
+    await tick(350);
+    assert.equal(t.moq.sessions.length, 1);
+    assert.equal(first.open, true);
   } finally {
     await t.done();
     if (original) Object.defineProperty(globalThis, "document", original);
@@ -646,4 +647,30 @@ test("a timed-out publisher cannot clear a replacement publisher when it fails l
     assert.equal(a.localParticipant.videoTrack.published, true);
     assert.equal(device.readyState, "live");
   } finally { await t.done(); }
+});
+
+test("network estimate changes preserve media but interface changes replace it", async () => {
+  const connection = new EventTarget();
+  connection.type = "wifi";
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, "connection");
+  Object.defineProperty(navigator, "connection", { value: connection, configurable: true });
+  const t = await setup();
+  const a = t.make("Ada");
+  try {
+    await a.join();
+    await until(() => a.mediaState === "connected");
+    const first = t.moq.sessions[0];
+    connection.dispatchEvent(new Event("change"));
+    await tick(350);
+    assert.equal(t.moq.sessions.length, 1);
+    assert.equal(first.open, true);
+    connection.type = "cellular";
+    connection.dispatchEvent(new Event("change"));
+    await until(() => t.moq.sessions.length === 2 && a.mediaState === "connected");
+    assert.equal(first.open, false);
+  } finally {
+    await t.done();
+    if (descriptor) Object.defineProperty(navigator, "connection", descriptor);
+    else delete navigator.connection;
+  }
 });
