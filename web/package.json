@@ -1,16 +1,19 @@
 {
   "name": "moqqy-web",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "moqqy.com: the project site and a browser MoQ video demo, served by a Cloudflare Worker",
+  "description": "moqqy in the browser: a Media over QUIC (draft-18) client over WebTransport, with WebCodecs video and audio publishers and players",
   "license": "MIT OR Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/dineshadhi/moqqy", "directory": "web" },
+  "homepage": "https://moqqy.com",
+  "exports": {
+    ".": "./src/index.js",
+    "./*.js": "./src/*.js"
+  },
+  "files": ["src"],
   "scripts": {
-    "test": "node --test",
-    "start": "node serve.js",
-    "e2e": "node e2e/browser.mjs",
-    "screenshots": "node e2e/screenshots.mjs",
-    "dev": "npx wrangler dev",
-    "deploy": "npx wrangler deploy"
+    "test": "node --test"
   },
   "engines": {
     "node": ">=20"

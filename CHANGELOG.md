@@ -98,6 +98,13 @@ break the API).
 
 ### Changed
 
+- The repository is laid out by area: the library is in `crates/moqqy` and
+  the relay program in `crates/moqqy-relay`, under one Cargo workspace at
+  the root; the interop runner's test client, images and report script are
+  in `interop/`; the browser library is in `web/` on its own; and moqqy.com
+  (the site, the demo, Meet and the Worker) is in `site/`. The crate, its
+  API and what moqqy.com serves are unchanged.
+
 - The examples are now `client`, `server`, `tokio_client` and
   `tokio_server`. `client` is the old `clock` example under a new name
   (`cargo run --example client -- pub|sub <url>`), and `tokio_client` is

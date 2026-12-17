@@ -1,13 +1,14 @@
-//! Test vectors shared with the browser library in `web/`.
+//! Test vectors shared with the browser library in `web/` at the repository
+//! root.
 //!
 //! This test encodes a set of draft-18 messages and data streams with the
 //! crate and compares them with `web/test/vectors.json`, which the
-//! JavaScript tests (`node --test web/test`) check against the browser
+//! JavaScript tests (`cd web && node --test`) check against the browser
 //! encoder and decoder. Both sides agreeing on these bytes is what makes
 //! the web client compatible with the crate.
 //!
 //! After changing the wire format on purpose, rewrite the file with
-//! `MOQQY_UPDATE_VECTORS=1 cargo test --test web_vectors`.
+//! `MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy --test web_vectors`.
 
 use moqqy::coding::{
     param, property, setup_option, Encode, Kvps, Location, Reason, TrackNamespace, Value,
@@ -372,7 +373,7 @@ fn cases() -> Vec<String> {
 #[test]
 fn web_vectors_match() {
     let json = format!("[\n  {}\n]\n", cases().join(",\n  "));
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/web/test/vectors.json");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/test/vectors.json");
     if std::env::var_os("MOQQY_UPDATE_VECTORS").is_some() {
         std::fs::write(path, &json).unwrap();
         return;
@@ -380,6 +381,6 @@ fn web_vectors_match() {
     let on_disk = std::fs::read_to_string(path).unwrap_or_default();
     assert!(
         on_disk == json,
-        "web/test/vectors.json is out of date; run MOQQY_UPDATE_VECTORS=1 cargo test --test web_vectors"
+        "web/test/vectors.json is out of date; run MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy --test web_vectors"
     );
 }

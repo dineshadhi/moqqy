@@ -1,8 +1,9 @@
 name: Deploy moqqy.com
 
-# Deploys web/ (the site, the video demo and its Worker) to Cloudflare on
-# every push to main that changes it. The Worker claims moqqy.com and
-# www.moqqy.com as custom domains (web/wrangler.jsonc), so Cloudflare creates
+# Deploys site/ (the site, the video demo, Meet and their Worker) to
+# Cloudflare on every push to main that changes it or the browser library in
+# web/, which the site serves at /js/moqqy/. The Worker claims moqqy.com and
+# www.moqqy.com as custom domains (site/wrangler.jsonc), so Cloudflare creates
 # their DNS records and certificates on the first deploy.
 #
 # Needs two repository secrets:
@@ -11,16 +12,18 @@ name: Deploy moqqy.com
 #                          Workers Routes: Edit on the moqqy.com zone
 #   CLOUDFLARE_ACCOUNT_ID  the ID of the Cloudflare account that holds moqqy.com
 #
-# Pull requests that touch web/ get a dry run, which needs no secrets.
+# Pull requests that touch site/ or web/ get a dry run, which needs no secrets.
 
 on:
   push:
     branches: [main]
     paths:
+      - "site/**"
       - "web/**"
       - ".github/workflows/deploy.yml"
   pull_request:
     paths:
+      - "site/**"
       - "web/**"
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
@@ -38,13 +41,18 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: web
+        working-directory: site
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: node --test
+      - name: Test the browser library
+        run: node --test
+        working-directory: web
+      - name: Test the site
+        run: node --test
+      # Also runs the build step in wrangler.jsonc, which copies web/src in.
       - name: Bundle the Worker without deploying
         run: npx -y wrangler@4 deploy --dry-run
         env:
@@ -61,7 +69,7 @@ jobs:
       - name: Check the Cloudflare secrets
         if: env.HAS_SECRETS != 'true'
         run: |
-          echo "::warning::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not both set, so moqqy.com was not deployed. See web/README.md."
+          echo "::warning::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not both set, so moqqy.com was not deployed. See site/README.md."
       - uses: actions/checkout@v7
         if: env.HAS_SECRETS == 'true'
       - name: Check the Worker's variables
@@ -70,18 +78,20 @@ jobs:
         # plain-text value and stops the job, before wrangler runs, if a key
         # was added as Text rather than Secret.
         if: env.HAS_SECRETS == 'true'
-        working-directory: web
+        working-directory: site
         run: node scripts/check-worker-vars.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy the Worker
+        # wrangler runs the build step in wrangler.jsonc first, which copies
+        # the browser library from web/src into public/js/moqqy/.
         if: env.HAS_SECRETS == 'true'
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: web
+          workingDirectory: site
           wranglerVersion: "4"
           command: deploy
         env:

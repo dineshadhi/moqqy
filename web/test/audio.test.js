@@ -3,9 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Playout, AUDIO_TRACK, AUDIO_PRIORITY } from "../public/js/moqqy/audio.js";
-import { DEFAULT_PRIORITY } from "../public/js/moqqy/data.js";
-import { packFrame, unpackFrame } from "../public/js/moqqy/media.js";
+import { Playout, AUDIO_TRACK, AUDIO_PRIORITY } from "../src/audio.js";
+import { DEFAULT_PRIORITY } from "../src/data.js";
+import { packFrame, unpackFrame } from "../src/media.js";
 
 function clock(start = 1_000_000_000) {
   const c = { t: start };

@@ -1,0 +1,19 @@
+{
+  "name": "moqqy-site",
+  "private": true,
+  "type": "module",
+  "description": "moqqy.com: the project site, the live video demo and Meet, served by one Cloudflare Worker",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "test": "node --test",
+    "build": "node scripts/copy-web.mjs",
+    "start": "node serve.js",
+    "e2e": "node e2e/browser.mjs",
+    "screenshots": "node e2e/screenshots.mjs",
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

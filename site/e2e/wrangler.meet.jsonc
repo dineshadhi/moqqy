@@ -5,6 +5,8 @@
   "name": "moqqy-meet-test",
   "main": "meet-worker.js",
   "compatibility_date": "2026-12-01",
+  // The browser library, from web/src, as ../wrangler.jsonc does it.
+  "build": { "command": "node ../scripts/copy-web.mjs" },
   "assets": {
     "directory": "../public",
     "binding": "ASSETS",

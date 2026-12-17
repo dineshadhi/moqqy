@@ -49,7 +49,7 @@ jobs:
         run: cargo test --workspace --features quinn,quiche,tokio
 
       - name: Package
-        run: cargo publish --dry-run
+        run: cargo publish -p moqqy --dry-run
 
       - name: Publish to crates.io
         if: github.event_name == 'push' || !inputs.dry_run
@@ -60,7 +60,7 @@ jobs:
             echo "::error::The CARGO_REGISTRY_TOKEN secret is not set."
             exit 1
           fi
-          cargo publish
+          cargo publish -p moqqy
 
       - name: Create the GitHub release
         if: github.event_name == 'push'

@@ -1,12 +1,12 @@
 [package]
 name = "moqqy-test-client"
-version = "0.2.0"
-edition = "2021"
-rust-version = "1.88"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "moqqy's test client for the MoQ interop runner (draft-18)"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/dineshadhi/moqqy"
-homepage = "https://moqqy.com"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish = false
 
 [features]
@@ -15,5 +15,5 @@ quinn = ["moqqy/quinn"]
 quiche = ["moqqy/quiche"]
 
 [dependencies]
-moqqy = { path = "..", default-features = false }
+moqqy.workspace = true
 rand = "0.10"
