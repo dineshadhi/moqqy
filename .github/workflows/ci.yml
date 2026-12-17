@@ -125,6 +125,9 @@ jobs:
         with:
           node-version: 22
       - run: node --test
+      # The meet library's .d.ts files, checked by compiling a program that
+      # uses every type.
+      - run: npm run typecheck
 
   site:
     # moqqy.com in site/: the Worker, Meet's room, the local server and every
