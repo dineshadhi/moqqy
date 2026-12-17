@@ -199,3 +199,32 @@ test("a replaced connection ends for good", () => {
   assert.equal(ended, "replaced");
   assert.equal(sockets.length, 1);
 });
+
+test("recovery retries a stalled socket and an open socket without a welcome", async () => {
+  const { WS, sockets } = scripted();
+  const s = new Signaling({
+    url: "wss://a.test/ws", WebSocket: WS, hello: () => ({ type: "hello" }),
+    welcomeTimeoutMs: 80, backoff: () => 1,
+  });
+  try {
+    s.connect();
+    sockets[0].open();
+    sockets[0].receive({ type: "welcome" });
+    sockets[0].drop();
+    await until(() => sockets.length === 2);
+    await until(() => sockets.length === 3);
+    assert.equal(sockets[1].readyState, 3);
+    sockets[2].open();
+    sockets[2].receive("pong");
+    await until(() => sockets.length === 4);
+    sockets[2].receive({ type: "welcome" });
+    assert.equal(s.state, "reconnecting");
+    sockets[3].open();
+    sockets[3].receive({ type: "welcome" });
+    await tick(100);
+    assert.equal(s.state, "connected");
+    assert.equal(sockets.length, 4);
+  } finally {
+    s.close();
+  }
+});
