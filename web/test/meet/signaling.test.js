@@ -204,7 +204,7 @@ test("recovery retries a stalled socket and an open socket without a welcome", a
   const { WS, sockets } = scripted();
   const s = new Signaling({
     url: "wss://a.test/ws", WebSocket: WS, hello: () => ({ type: "hello" }),
-    welcomeTimeoutMs: 80, backoff: () => 1,
+    reconnectTimeoutMs: 80, backoff: () => 1,
   });
   try {
     s.connect();

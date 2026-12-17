@@ -40,6 +40,7 @@ export class Signaling extends Emitter {
     maxFailures = 12,
     pingMs = 25_000,
     welcomeTimeoutMs = 10_000,
+    reconnectTimeoutMs = 4_000,
     backoff = (failures) => Math.min(500 * 2 ** failures, 8000),
   }) {
     super();
@@ -49,6 +50,7 @@ export class Signaling extends Emitter {
     this.maxFailures = maxFailures;
     this.pingMs = pingMs;
     this.welcomeTimeoutMs = welcomeTimeoutMs;
+    this.reconnectTimeoutMs = reconnectTimeoutMs;
     this.welcomeTimer = 0;
     this.backoff = backoff;
     this.ws = null;
@@ -77,7 +79,8 @@ export class Signaling extends Emitter {
     this.ws = ws;
     // A browser can leave a socket connecting, or open without a welcome,
     // after a network handover. Pongs alone do not complete the room join.
-    this.welcomeTimer = setTimeout(() => this.dead(ws), this.welcomeTimeoutMs);
+    const timeout = this.welcomed ? this.reconnectTimeoutMs : this.welcomeTimeoutMs;
+    this.welcomeTimer = setTimeout(() => this.dead(ws), timeout);
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.answers = false;
