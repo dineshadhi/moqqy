@@ -1,0 +1,325 @@
+// Rooms end to end in Node: real Room clients and the real room logic,
+// with WebSockets in memory and a pretend MoQ relay.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MeetError, Room } from "../../src/meet/index.js";
+import { FakeRelay, FakeTrack, fakeDevices, fakeMedia, memoryServer, tick, until } from "./fakes.js";
+
+async function setup({ relay = "https://relay.test/token" } = {}) {
+  const server = memoryServer({ relay });
+  const moq = new FakeRelay();
+  const id = await server.create();
+  const rooms = [];
+  const make = (name, extra = {}) => {
+    const devices = fakeDevices();
+    const room = new Room({
+      url: `wss://meet.test/api/meet/${id}/ws`,
+      name,
+      WebSocket: server.WebSocket,
+      media: fakeMedia(moq),
+      mediaDevices: devices,
+      ...extra,
+    });
+    room.devices = devices;
+    rooms.push(room);
+    return room;
+  };
+  return { server, moq, id, make, done: () => Promise.all(rooms.map((r) => r.leave())) };
+}
+
+/** Records a room's events by name. */
+function record(room) {
+  const events = [];
+  const names = ["participantJoined", "participantLeft", "participantUpdated", "trackPublished", "trackStarted", "trackUnpublished", "message", "signal", "disconnected", "mediaStateChanged", "localTrackPublished", "localTrackUnpublished", "error"];
+  for (const name of names) room.on(name, (...args) => events.push({ name, args }));
+  events.of = (name) => events.filter((e) => e.name === name);
+  return events;
+}
+
+test("two people join, see each other and chat", async () => {
+  const t = await setup();
+  const ada = t.make("Ada", { metadata: { color: "red" } });
+  const bob = t.make("Bob");
+  const adaEvents = record(ada);
+  await ada.join();
+  assert.equal(ada.connectionState, "connected");
+  assert.equal(ada.roomId, t.id);
+  assert.match(ada.localParticipant.id, /^[0-9a-f]{8}$/);
+  await bob.join();
+  await until(() => ada.participants.size === 1, "Ada to see Bob");
+  const seen = [...ada.participants.values()][0];
+  assert.equal(seen.name, "Bob");
+  assert.equal(adaEvents.of("participantJoined").length, 1);
+  assert.equal([...bob.participants.values()][0].name, "Ada");
+  assert.deepEqual([...bob.participants.values()][0].metadata, { color: "red" });
+
+  assert.equal(bob.sendMessage("  hello Ada "), true);
+  assert.equal(bob.sendMessage("   "), false);
+  await until(() => adaEvents.of("message").some((e) => e.args[0].text === "hello Ada"), "the chat line");
+  const line = adaEvents.of("message").find((e) => e.args[0].text === "hello Ada").args[0];
+  assert.equal(line.name, "Bob");
+  assert.equal(line.from, bob.localParticipant.id);
+  assert.ok(ada.messages.some((m) => m.text === "hello Ada"));
+  await t.done();
+});
+
+test("signals reach everyone else, or one person", async () => {
+  const t = await setup();
+  const [ada, bob, cy] = ["Ada", "Bob", "Cy"].map((n) => t.make(n));
+  const bobEvents = record(bob);
+  const cyEvents = record(cy);
+  for (const r of [ada, bob, cy]) await r.join();
+  await until(() => ada.participants.size === 2, "everyone");
+  ada.sendSignal({ reaction: "🎉" });
+  await until(() => bobEvents.of("signal").length && cyEvents.of("signal").length, "both signals");
+  assert.deepEqual(bobEvents.of("signal")[0].args[0], { reaction: "🎉" });
+  assert.equal(bobEvents.of("signal")[0].args[1].name, "Ada");
+  ada.sendSignal("just bob", { to: [...ada.participants.values()].find((p) => p.name === "Bob") });
+  await until(() => bobEvents.of("signal").length === 2, "the direct signal");
+  await tick(10);
+  assert.equal(cyEvents.of("signal").length, 1);
+  await t.done();
+});
+
+test("a camera turned on is published, subscribed to and drawn; off unpublishes it", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  const adaEvents = record(ada);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.mediaState === "connected" && bob.mediaState === "connected", "media");
+  assert.equal(t.moq.sessions[0].url, "https://relay.test/token");
+  assert.deepEqual(t.moq.sessions[0].announced, [ada.localParticipant.id ? `moqqy/meet/${t.id}/${ada.localParticipant.id}` : ""]);
+
+  await ada.localParticipant.setCameraEnabled(true);
+  const camera = ada.localParticipant.videoTrack;
+  assert.equal(camera.published, true);
+  assert.ok(camera.run > 0);
+  assert.equal(camera.owned, true);
+  assert.equal(ada.localParticipant.isCameraEnabled, true);
+  assert.equal(adaEvents.of("localTrackPublished").length, 1);
+  assert.ok(t.moq.publishing(`moqqy/meet/${t.id}/${ada.localParticipant.id}/video`));
+
+  await until(() => bobEvents.of("trackStarted").length === 1, "Bob to draw Ada's camera");
+  const [track, participant] = bobEvents.of("trackPublished")[0].args;
+  assert.equal(track.kind, "video");
+  assert.equal(participant.name, "Ada");
+  assert.equal(track.state, "live");
+  assert.equal(track.run, camera.run);
+  assert.equal(participant.isCameraEnabled, true);
+  const canvas = track.attach();
+  assert.equal(canvas.tag, "canvas");
+
+  await ada.localParticipant.setCameraEnabled(false);
+  assert.equal(camera.mediaStreamTrack.readyState, "ended", "the camera light goes off");
+  assert.equal(ada.localParticipant.videoTrack, null);
+  await until(() => bobEvents.of("trackUnpublished").length === 1, "Bob to see it go");
+  assert.equal(track.state, "off");
+  assert.equal(participant.isCameraEnabled, false);
+
+  // On again: a new run into the same track object and canvas.
+  await ada.localParticipant.setCameraEnabled(true);
+  await until(() => bobEvents.of("trackStarted").length === 2, "the second run");
+  assert.equal(bobEvents.of("trackPublished")[1].args[0], track);
+  assert.ok(track.run > camera.run);
+  assert.equal(track.attach(), canvas);
+  await t.done();
+});
+
+test("a muted microphone stays published and sends silence", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.mediaState === "connected" && bob.mediaState === "connected", "media");
+  await ada.localParticipant.setMicrophoneEnabled(true);
+  await until(() => bobEvents.of("trackStarted").some((e) => e.args[0].kind === "audio"), "Bob to hear Ada");
+  const remote = [...bob.participants.values()][0];
+  assert.equal(remote.isMicrophoneEnabled, true);
+  await ada.localParticipant.setMicrophoneEnabled(false);
+  const mic = ada.localParticipant.audioTrack;
+  assert.equal(mic.mediaStreamTrack.enabled, false);
+  assert.equal(mic.published, true);
+  await until(() => remote.isMicrophoneEnabled === false, "Bob to see the mute");
+  assert.equal(remote.audioTrack.state, "live");
+  assert.equal(bobEvents.of("trackUnpublished").length, 0);
+  const update = bobEvents.of("participantUpdated").find((e) => e.args[1].includes("isMicrophoneEnabled"));
+  assert.ok(update);
+  // Muting someone on your side only.
+  remote.audioTrack.volume = 0.5;
+  assert.equal(remote.audioTrack.player.gain.gain.value, 0.5);
+  remote.audioTrack.muted = true;
+  assert.equal(remote.audioTrack.player.gain.gain.value, 0);
+  await t.done();
+});
+
+test("devices opened before joining are published once media connects", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  await ada.localParticipant.setCameraEnabled(true);
+  await ada.localParticipant.setMicrophoneEnabled(true);
+  assert.equal(ada.localParticipant.videoTrack.published, false);
+  assert.equal(ada.localParticipant.isCameraEnabled, true);
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  await bob.join();
+  await ada.join();
+  await until(() => bobEvents.of("trackStarted").length === 2, "both of Ada's tracks");
+  assert.deepEqual(bobEvents.of("trackStarted").map((e) => e.args[0].kind).sort(), ["audio", "video"]);
+  await t.done();
+});
+
+test("screen sharing ends when the browser's Stop sharing is pressed", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.mediaState === "connected", "media");
+  await ada.localParticipant.setScreenShareEnabled(true);
+  await until(() => bobEvents.of("trackStarted").some((e) => e.args[0].kind === "screen"), "the screen");
+  assert.equal([...bob.participants.values()][0].isScreenShareEnabled, true);
+  ada.localParticipant.screenTrack.mediaStreamTrack.end();
+  await until(() => bobEvents.of("trackUnpublished").some((e) => e.args[0].kind === "screen"), "the screen to stop");
+  assert.equal(ada.localParticipant.isScreenShareEnabled, false);
+  await t.done();
+});
+
+test("your own tracks can be published, and switching devices makes a new run", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.mediaState === "connected", "media");
+  const mine = new FakeTrack("video", "canvas capture");
+  const local = await ada.localParticipant.publishTrack("video", mine);
+  assert.equal(local.owned, false);
+  await until(() => bobEvents.of("trackStarted").length === 1, "the track");
+  await ada.localParticipant.switchCamera("cam2");
+  assert.equal(mine.readyState, "live", "your own track is not stopped");
+  assert.equal(ada.localParticipant.videoTrack.mediaStreamTrack.label, "cam2");
+  await until(() => bobEvents.of("trackStarted").length === 2, "the new run");
+  await assert.rejects(ada.localParticipant.publishTrack("audio", new FakeTrack("video")), /cannot be published as audio/);
+  await assert.rejects(ada.localParticipant.publishTrack("hologram", mine), /Unknown track kind/);
+  await t.done();
+});
+
+test("name, hand and metadata changes reach everyone", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  await ada.join();
+  await bob.join();
+  await until(() => bob.participants.size === 1, "Bob to see Ada");
+  const remote = [...bob.participants.values()][0];
+  const changes = [];
+  remote.on("updated", (c) => changes.push(...c));
+  ada.localParticipant.setName("Ada L");
+  ada.localParticipant.setHandRaised(true);
+  ada.localParticipant.setMetadata({ status: "presenting" });
+  await until(() => remote.name === "Ada L" && remote.handRaised && remote.metadata.status === "presenting", "the changes");
+  assert.ok(changes.includes("name") && changes.includes("handRaised") && changes.includes("metadata"));
+  await t.done();
+});
+
+test("leaving tells the others, stops the devices and ends media", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  const adaEvents = record(ada);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.mediaState === "connected", "media");
+  await ada.localParticipant.setCameraEnabled(true);
+  const camera = ada.localParticipant.videoTrack.mediaStreamTrack;
+  await until(() => bobEvents.of("trackStarted").length === 1, "the camera");
+  await ada.leave();
+  await until(() => bobEvents.of("participantLeft").length === 1, "Bob to see Ada leave");
+  assert.equal(bobEvents.of("trackUnpublished").length, 1);
+  assert.equal(camera.readyState, "ended");
+  assert.equal(ada.connectionState, "disconnected");
+  assert.equal(ada.mediaState, "off");
+  assert.deepEqual(adaEvents.of("disconnected")[0].args, ["left"]);
+  assert.equal(t.moq.sessions.find((s) => s.announced[0]?.endsWith(ada.localParticipant.id)).open, false);
+  await t.done();
+});
+
+test("joining a room that does not exist rejects with not-found", async () => {
+  const server = memoryServer();
+  const room = new Room({ url: "wss://meet.test/api/meet/zzz-zzz-zzz/ws", WebSocket: server.WebSocket, media: fakeMedia(new FakeRelay()) });
+  const events = record(room);
+  await assert.rejects(room.join(), (e) => e instanceof MeetError && e.reason === "not-found");
+  assert.deepEqual(events.of("disconnected")[0].args, ["not-found"]);
+});
+
+test("a dropped connection comes back as the same person, without a leave", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.mediaState === "connected", "media");
+  await ada.localParticipant.setCameraEnabled(true);
+  await until(() => bobEvents.of("trackStarted").length === 1, "the camera");
+  const id = ada.localParticipant.id;
+  const socket = [...t.server.sockets].find((s) => s.room === t.server.room(t.id) && s.sent.some((m) => m.includes('"Ada"')));
+  socket.drop();
+  await until(() => ada.connectionState === "reconnecting", "reconnecting");
+  await until(() => ada.connectionState === "connected", "connected again", 5000);
+  assert.equal(ada.localParticipant.id, id);
+  await tick(20);
+  assert.equal([...bob.participants.values()][0].id, id);
+  // Bob saw a leave and a join of the same person, and the chat says neither.
+  assert.ok(!bob.messages.some((m) => m.kind === "leave"));
+  await t.done();
+});
+
+test("a media session that drops is reconnected and tracks published again", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  const bob = t.make("Bob");
+  const bobEvents = record(bob);
+  const adaEvents = record(ada);
+  await ada.join();
+  await bob.join();
+  await until(() => ada.mediaState === "connected", "media");
+  await ada.localParticipant.setCameraEnabled(true);
+  await until(() => bobEvents.of("trackStarted").length === 1, "the camera");
+  const first = t.moq.sessions.find((s) => s.announced[0]?.endsWith(ada.localParticipant.id));
+  first.close(0, "network");
+  await until(() => adaEvents.of("mediaStateChanged").some((e) => e.args[0] === "reconnecting"), "reconnecting");
+  await until(() => bobEvents.of("trackStarted").length === 2, "the camera again", 5000);
+  assert.equal(ada.mediaState, "connected");
+  await t.done();
+});
+
+test("without a relay the call has chat only", async () => {
+  const t = await setup({ relay: null });
+  const ada = t.make("Ada");
+  await ada.join();
+  await ada.localParticipant.setCameraEnabled(true);
+  assert.equal(ada.mediaState, "off");
+  assert.equal(t.moq.sessions.length, 0);
+  assert.equal(ada.localParticipant.videoTrack.published, false);
+  await t.done();
+});
+
+test("a device that cannot be opened is an error event and a rejection", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  ada.options.mediaDevices = fakeDevices({ deny: ["video"] });
+  const events = record(ada);
+  await assert.rejects(ada.localParticipant.setCameraEnabled(true), (e) => e.reason === "device");
+  assert.equal(events.of("error")[0].args[0].reason, "device");
+  assert.equal(ada.localParticipant.isCameraEnabled, false);
+});

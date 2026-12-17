@@ -13,7 +13,8 @@
   },
   "files": ["src"],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "typecheck": "npx -y -p typescript@5 tsc -p test/meet/types"
   },
   "engines": {
     "node": ">=20"

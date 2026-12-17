@@ -18,7 +18,9 @@ keeps a copy of `src/`.
 | `src/media.js` | `VideoPublisher` and `VideoPlayer` on WebCodecs |
 | `src/audio.js` | `AudioPublisher`, `AudioPlayer` and `Playout` (Opus, pictures and sound in step); `capture-worklet.js` is its microphone capture |
 | `src/index.js` | Everything above, from one import |
-| `test/` | Unit tests (`node --test`), with a fake WebTransport (`fake-webtransport.js`) and the wire vectors shared with Rust (`vectors.json`) |
+| `src/meet/` | The meet library: a `Room` for video calls in the browser, and in `server/` the room server's logic with no I/O of its own, plus in-memory and Cloudflare Durable Object adapters. `index.d.ts` and `server/*.d.ts` declare it |
+| `meet-protocol.md` | The meet library's signalling messages and how calls are laid out on the relay |
+| `test/` | Unit tests (`node --test`), with a fake WebTransport (`fake-webtransport.js`) and the wire vectors shared with Rust (`vectors.json`); the meet library's tests are in `test/meet/`, with a TypeScript program in `test/meet/types/` that uses every type |
 
 Code that does no I/O (message and stream formats, and in time the state of
 a call) belongs in its own module beside `wire.js` and `data.js`, so it can
@@ -26,11 +28,73 @@ be tested in Node without a browser and used on a server as well as in a
 page. Video-call building blocks go in `src/meet/`, with their tests in
 `test/meet/`.
 
+## The meet library
+
+`src/meet/` is a library for building video calls on moqqy. It has no UI
+and no styles. moqqy.com's Meet page and the
+[moqqy-meet](https://github.com/dineshadhi/moqqy-meet) app can both be built
+on it, and so can anyone else's call app.
+
+In the browser, one `Room` is one call from one person's side:
+
+```js
+import { Room } from "/js/moqqy/meet/index.js";
+
+const room = new Room({ url: "/api/meet/kfr-tmb-wad/ws", name: "Asha" });
+room.on("participantJoined", (person) => console.log(person.name, "joined"));
+room.on("trackPublished", (track) => track.kind !== "audio" && grid.append(track.attach()));
+room.on("message", (line) => console.log(line.name, line.text));
+await room.join();
+await room.localParticipant.setCameraEnabled(true);
+await room.localParticipant.setMicrophoneEnabled(true);
+room.sendMessage("hello");
+```
+
+Signalling goes over one WebSocket to the room's server: who is in the
+call, their name, camera, microphone and raised hand, which tracks they
+publish, and the chat. Pictures and sound go person to person over MoQ
+through a relay, whose URL the room server hands out: each person publishes
+`audio`, `video` and `screen` tracks under `<prefix>/<room>/<person>`.
+Turning a camera off ends its track; turning it on publishes a new run,
+whose group ids start at the clock time so they are always above an old
+run's. [`meet-protocol.md`](meet-protocol.md) has every message. Every
+outside thing (the WebSocket, the media classes from `src/`,
+`navigator.mediaDevices`) can be passed in, so the tests run the whole
+`Room` under Node with fakes.
+
+The server side is sans-io. `server/core.js` has `RoomCore`, all the rules
+of a room (who is in it, names, camera and microphone state, raised hands,
+track runs, chat, signals, removing someone), driven by plain calls and
+talking to the world only through a small storage interface and a host
+interface it is given. Two adapters wrap it:
+
+- `server/memory.js`: `MemoryServer` and `MemoryRoom`, in memory, for tests
+  and for running on any WebSocket server.
+- `server/cloudflare.js`: `createMeetRoom(options)` makes the Durable Object
+  class (SQLite storage, WebSocket Hibernation), and `createMeetHandler`
+  answers the routes: `POST /api/meet` makes a room, `GET
+  /api/meet/<room>` looks one up, `GET /api/meet/<room>/ws` joins. `options`
+  can be a function of the Worker's `env`, so a deployment can set limits
+  like the most people in a call from its variables. `verifyTurnstile`
+  checks a Turnstile token for a create check.
+
+```js
+import { createMeetHandler, createMeetRoom } from "moqqy-web/meet/server/cloudflare.js";
+
+export const MeetRoom = createMeetRoom((env) => ({ maxParticipants: Number(env.MAX_PEOPLE) || 0 }));
+const meet = createMeetHandler({ relayUrl: (env) => env.MOQ_RELAY_URL });
+export default { fetch: async (request, env, ctx) => (await meet(request, env, ctx)) ?? env.ASSETS.fetch(request) };
+```
+
+moqqy.com's own Meet (`site/worker/meet.js`, `site/public/meet/`) still has
+its own code; moving it onto this library is a separate change.
+
 ## Test it
 
 ```sh
 cd web
-node --test
+node --test          # everything, the meet library included
+npm run typecheck    # the meet library's .d.ts files
 ```
 
 The vectors in `test/vectors.json` are written by the Rust crate. After a

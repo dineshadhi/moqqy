@@ -1,0 +1,633 @@
+// A Room: one video call, from one person's side.
+//
+//   const room = new Room({ url: "/api/meet/kfr-tmb-wad/ws", name: "Ada" });
+//   room.on("participantJoined", (p) => ...);
+//   room.on("trackPublished", (track, p) => track.kind !== "audio" && grid.append(track.attach()));
+//   await room.join();
+//   await room.localParticipant.setCameraEnabled(true);
+//
+// How a call works: signalling goes over one WebSocket to the room's server
+// (who is in the call, their name, camera, microphone and raised hand,
+// which tracks they publish, the chat). Pictures and sound go over Media
+// over QUIC through a relay, under these names:
+//
+//   room namespace          <prefix>/<room>, given by the server
+//   each person's namespace <prefix>/<room>/<person>
+//   their tracks            audio (Opus), video (camera), screen
+//
+// Each person opens one MoQ session, announces their own namespace and
+// publishes the tracks that are on; everyone subscribes to the others'
+// tracks as the room lists them. Turning a camera off ends the video track
+// (the camera light goes off); turning it on publishes it again as a new
+// run whose group ids start at the clock time, above any earlier run's.
+//
+// Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
+
+import { Emitter } from "./emitter.js";
+import { AUDIO_ENCODING, CAMERA_ENCODING, SCREEN_ENCODING, defaultMedia, isMediaSupported } from "./media.js";
+import { openCamera, openMicrophone, openScreen } from "./devices.js";
+import { LocalParticipant, RemoteParticipant } from "./participant.js";
+import { LIMITS, PROTOCOL_VERSION, TRACKS, cleanText } from "./protocol.js";
+import { LocalTrack } from "./tracks.js";
+import { Signaling } from "./signaling.js";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** An error with a machine-readable reason, from join() and the error event. */
+export class MeetError extends Error {
+  constructor(reason, message, cause) {
+    super(message, cause ? { cause } : undefined);
+    this.name = "MeetError";
+    this.reason = reason;
+  }
+}
+
+const ENDED_TEXT = {
+  "not-found": "This room does not exist.",
+  forbidden: "The server did not allow joining this room.",
+  removed: "You were removed from the room.",
+  full: "The room is full.",
+  "closed-by-server": "The server ended the connection.",
+  unreachable: "Could not reach the room's server.",
+  left: "You left the room.",
+};
+
+/**
+ * Events (listener arguments in brackets):
+ *   connectionStateChanged (state)       "idle", "connecting", "connected", "reconnecting", "disconnected"
+ *   disconnected (reason)                 the call is over: left, not-found, forbidden, removed, full, closed-by-server, unreachable
+ *   mediaStateChanged (state)             "off", "connecting", "connected", "reconnecting", "unsupported"
+ *   participantJoined (participant)
+ *   participantLeft (participant)
+ *   participantUpdated (participant, changed)   changed: names of fields, like ["isCameraEnabled"]
+ *   trackPublished (track, participant)   someone's track has a new run; it is being subscribed to
+ *   trackStarted (track, participant)     the first picture was drawn, or the sound is playing
+ *   trackUnpublished (track, participant) the run ended (camera off, left, connection lost)
+ *   localTrackPublished (track)           your track is live for others
+ *   localTrackUnpublished (track)
+ *   message (message)                     a chat line: { id, at, kind: "text"|"join"|"leave", from, name, text }
+ *   signal (data, participant)            app data sent with sendSignal()
+ *   error (error)                         something failed that the Room got past (a device, a track, the media connection)
+ */
+export class Room extends Emitter {
+  #signaling = null;
+  #moq = { session: null, starting: null, lastRun: 0, announced: null };
+  #pubs = new Map(); // kind -> { run, pub, live, track }
+  #leaving = false;
+  #joinWaiters = [];
+
+  /**
+   * @param {object} options
+   * @param {string|URL} options.url  the room's WebSocket URL (ws, wss, http or https; relative to the page is fine)
+   * @param {string} [options.name]
+   * @param {object} [options.metadata]  app data shown to everyone (JSON, at most 1 KB)
+   * @param {object} [options.camera]  camera encoding: maxWidth, maxHeight, fps, bitrate, keyframeInterval
+   * @param {object} [options.screen]  screen encoding, the same fields
+   * @param {object} [options.audio]   microphone encoding: bitrate
+   * @param {number} [options.maxReconnects]  failed connects in a row before giving up (default 12)
+   * @param {object} [options.media]  replaces moqqy's media building blocks (see media.js), for tests or custom codecs
+   * @param {Function} [options.WebSocket]
+   * @param {MediaDevices} [options.mediaDevices]
+   */
+  constructor(options = {}) {
+    super();
+    if (!options.url) throw new TypeError("A Room needs the URL of its server.");
+    this.options = options;
+    this.url = options.url;
+    this.media = { ...defaultMedia, ...(options.media ?? {}) };
+    this.mediaSupported = isMediaSupported() || typeof options.media?.connect === "function";
+    this.encoding = {
+      video: { ...CAMERA_ENCODING, ...(options.camera ?? {}) },
+      screen: { ...SCREEN_ENCODING, ...(options.screen ?? {}) },
+      audio: { ...AUDIO_ENCODING, ...(options.audio ?? {}) },
+    };
+    this.localParticipant = new LocalParticipant(this, { name: options.name ?? "", metadata: options.metadata ?? {} });
+    /** id -> RemoteParticipant */
+    this.participants = new Map();
+    /** The chat, oldest first (the last 200 lines when you joined, and every line since). */
+    this.messages = [];
+    this.roomId = null;
+    this.namespace = null;
+    this.connectionState = "idle";
+    this.mediaState = this.mediaSupported ? "off" : "unsupported";
+    this.relay = null;
+    this.prefix = null;
+  }
+
+  // --- Joining and leaving -----------------------------------------------
+
+  /** Joins the room. Resolves once in; rejects with a MeetError if the room cannot be joined. */
+  join() {
+    if (this.connectionState === "connected") return Promise.resolve();
+    const joined = new Promise((resolve, reject) => this.#joinWaiters.push({ resolve, reject }));
+    if (!this.#signaling) {
+      this.#leaving = false;
+      const s = new Signaling({
+        url: this.url,
+        WebSocket: this.options.WebSocket,
+        maxFailures: this.options.maxReconnects ?? 12,
+        hello: () => this.#hello(),
+      });
+      this.#signaling = s;
+      s.on("state", (state) => this.#setConnectionState(state));
+      s.on("welcome", (m) => this.#onWelcome(m));
+      s.on("message", (m) => this.#onMessage(m));
+      s.on("ended", (reason) => this.#onEnded(reason));
+      s.connect();
+    }
+    return joined;
+  }
+
+  /** Leaves the room and releases the devices the Room opened. */
+  async leave() {
+    if (this.#leaving) return;
+    this.#leaving = true;
+    const signaling = this.#signaling;
+    this.#stopMedia("left");
+    for (const track of [...this.localParticipant.tracks.values()]) track.stop();
+    this.localParticipant.tracks.clear();
+    signaling?.close();
+  }
+
+  #hello() {
+    const self = this.localParticipant;
+    return {
+      type: "hello",
+      v: PROTOCOL_VERSION,
+      name: self.name,
+      mic: this.#micOn(),
+      cam: this.#camOn(),
+      hand: self.handRaised,
+      metadata: self.metadata,
+      resume: self.id ?? undefined,
+      joinedAt: self.joinedAt ?? undefined,
+      media: this.#currentMedia(),
+    };
+  }
+
+  #setConnectionState(state) {
+    if (this.connectionState === state) return;
+    this.connectionState = state;
+    this.emit("connectionStateChanged", state);
+  }
+
+  #onEnded(reason) {
+    this.#leaving = true;
+    this.#stopMedia(reason);
+    for (const track of [...this.localParticipant.tracks.values()]) track.stop();
+    this.localParticipant.tracks.clear();
+    for (const p of [...this.participants.values()]) this.#removeParticipant(p.id);
+    this.#signaling = null;
+    const error = new MeetError(reason, ENDED_TEXT[reason] ?? "The call ended.");
+    for (const w of this.#joinWaiters.splice(0)) w.reject(error);
+    this.emit("disconnected", reason);
+  }
+
+  // --- Room messages -----------------------------------------------------
+
+  #onWelcome(m) {
+    const self = this.localParticipant;
+    const previous = self.id;
+    const changed = self.apply({ ...m.self, mic: undefined, cam: undefined, media: undefined });
+    this.roomId = m.room ?? this.roomId;
+    this.namespace = m.namespace;
+    this.prefix = m.prefix;
+    this.relay = m.relay || null;
+    const present = new Set(m.peers.map((p) => p.id));
+    for (const id of [...this.participants.keys()]) if (!present.has(id)) this.#removeParticipant(id);
+    for (const info of m.peers) this.#upsertParticipant(info);
+    this.messages = [...(m.chat ?? [])];
+    if (changed.length) self.emit("updated", changed);
+    for (const w of this.#joinWaiters.splice(0)) w.resolve();
+    // A new id means a new namespace: publish again under it.
+    if (previous && previous !== self.id) this.#restartMedia();
+    else this.#startMedia();
+    // What changed while away (a mute, say) goes up again.
+    this.#send({ type: "update", mic: this.#micOn(), cam: this.#camOn(), hand: self.handRaised, media: this.#currentMedia() });
+  }
+
+  #onMessage(m) {
+    switch (m.type) {
+      case "join":
+        this.#upsertParticipant(m.peer);
+        break;
+      case "update":
+        if (m.peer?.id === this.localParticipant.id) {
+          const changed = this.localParticipant.apply({ name: m.peer.name, metadata: m.peer.metadata, hand: m.peer.hand });
+          if (changed.length) this.localParticipant.emit("updated", changed);
+          return;
+        }
+        this.#upsertParticipant(m.peer);
+        break;
+      case "leave":
+        this.#removeParticipant(m.id);
+        break;
+      case "chat":
+        if (m.message && !this.messages.some((x) => x.id === m.message.id)) {
+          this.messages.push(m.message);
+          if (this.messages.length > LIMITS.keepChat) this.messages.splice(0, this.messages.length - LIMITS.keepChat);
+          this.emit("message", m.message);
+        }
+        break;
+      case "signal":
+        this.emit("signal", m.data, this.participants.get(m.from) ?? null);
+        break;
+      case "error":
+        this.emit("error", new MeetError(m.code ?? "server", `The room's server said: ${m.message}`));
+        break;
+    }
+  }
+
+  #upsertParticipant(info) {
+    if (!info?.id) return;
+    let p = this.participants.get(info.id);
+    if (!p) {
+      p = new RemoteParticipant(info, this.media);
+      this.participants.set(info.id, p);
+      this.emit("participantJoined", p);
+    } else {
+      const changed = p.apply(info);
+      if (changed.length) {
+        p.emit("updated", changed);
+        this.emit("participantUpdated", p, changed);
+      }
+    }
+    this.#syncSubscriptions(p);
+  }
+
+  #removeParticipant(id) {
+    const p = this.participants.get(id);
+    if (!p) return;
+    this.participants.delete(id);
+    for (const kind of TRACKS) this.#stopSub(p, kind);
+    this.emit("participantLeft", p);
+  }
+
+  #send(message) {
+    return this.#signaling?.send(message) ?? false;
+  }
+
+  // --- Chat and signals --------------------------------------------------
+
+  /** Sends a chat line to everyone, kept by the room. Returns false if not connected right now. */
+  sendMessage(text) {
+    const clean = cleanText(text);
+    if (!clean) return false;
+    return this.#send({ type: "chat", text: clean });
+  }
+
+  /**
+   * Sends app data (any JSON, at most 4 KB) to everyone else, or to one
+   * participant (`to`: an id or a RemoteParticipant). Not kept by the room.
+   * For reactions, cursors, "please unmute" and the like.
+   */
+  sendSignal(data, { to } = {}) {
+    const target = typeof to === "string" ? to : to?.id;
+    return this.#send({ type: "signal", data, ...(target ? { to: target } : {}) });
+  }
+
+  // --- Your own state ----------------------------------------------------
+
+  #micOn() {
+    const t = this.localParticipant.tracks.get("audio");
+    return !!t && t.mediaStreamTrack.enabled;
+  }
+
+  #camOn() {
+    return this.localParticipant.tracks.has("video");
+  }
+
+  #syncSelf() {
+    const self = this.localParticipant;
+    const changed = self.apply({ mic: this.#micOn(), cam: this.#camOn(), media: this.#currentMedia() });
+    if (changed.length) self.emit("updated", changed);
+  }
+
+  /** Name, metadata and hand go to the room; the room's answer confirms them. */
+  _updateSelf(patch) {
+    const changed = this.localParticipant.apply(patch);
+    if (changed.length) this.localParticipant.emit("updated", changed);
+    this.#send({ type: "update", ...patch });
+  }
+
+  async _setMicrophone(enabled, { deviceId, track } = {}) {
+    const current = this.localParticipant.tracks.get("audio");
+    if (enabled && (track || !current)) {
+      const mst = track ?? (await this.#open("audio", deviceId));
+      await this._publishTrack("audio", mst, { owned: !track });
+    } else if (current) {
+      current.mediaStreamTrack.enabled = !!enabled;
+    }
+    this.#syncSelf();
+    this.#send({ type: "update", mic: this.#micOn() });
+  }
+
+  async _setCamera(enabled, { deviceId, track } = {}) {
+    if (!enabled) return this._unpublishTrack("video");
+    if (this.localParticipant.tracks.has("video") && !track && !deviceId) return;
+    const mst = track ?? (await this.#open("video", deviceId));
+    await this._publishTrack("video", mst, { owned: !track });
+  }
+
+  async _setScreen(enabled, { track } = {}) {
+    if (!enabled) return this._unpublishTrack("screen");
+    if (this.localParticipant.tracks.has("screen") && !track) return;
+    const mst = track ?? (await openScreen({ mediaDevices: this.options.mediaDevices }));
+    await this._publishTrack("screen", mst, { owned: !track });
+  }
+
+  async _switchDevice(kind, deviceId) {
+    const current = this.localParticipant.tracks.get(kind);
+    if (!current) return kind === "audio" ? this._setMicrophone(true, { deviceId }) : this._setCamera(true, { deviceId });
+    const enabled = current.mediaStreamTrack.enabled;
+    const mst = await this.#open(kind, deviceId);
+    mst.enabled = enabled;
+    await this._publishTrack(kind, mst, { owned: true });
+  }
+
+  async #open(kind, deviceId) {
+    const mediaDevices = this.options.mediaDevices;
+    try {
+      return kind === "audio" ? await openMicrophone({ deviceId, mediaDevices }) : await openCamera({ deviceId, mediaDevices });
+    } catch (e) {
+      const error = new MeetError("device", `Could not open the ${kind === "audio" ? "microphone" : "camera"}: ${e?.message ?? e}`, e);
+      this.emit("error", error);
+      throw error;
+    }
+  }
+
+  /** Puts a MediaStreamTrack in as `kind`, replacing any there, and publishes it if media is up. */
+  async _publishTrack(kind, mediaStreamTrack, { owned = false } = {}) {
+    if (!TRACKS.includes(kind)) throw new TypeError(`Unknown track kind: ${kind}`);
+    if (!mediaStreamTrack) throw new TypeError("publishTrack needs a MediaStreamTrack.");
+    if ((kind === "audio") !== (mediaStreamTrack.kind === "audio")) throw new TypeError(`A ${mediaStreamTrack.kind} track cannot be published as ${kind}.`);
+    const self = this.localParticipant;
+    const old = self.tracks.get(kind);
+    const track = new LocalTrack(kind, mediaStreamTrack, { owned, media: this.media });
+    if (old?.element && kind !== "audio") track.attach(old.element);
+    self.tracks.set(kind, track);
+    mediaStreamTrack.addEventListener?.("ended", () => {
+      if (self.tracks.get(kind) === track) this._unpublishTrack(kind);
+    });
+    if (old) {
+      this.#retire(kind);
+      old.element = null;
+      old.stop();
+    }
+    this.#syncSelf();
+    this.#send({ type: "update", mic: this.#micOn(), cam: this.#camOn() });
+    if (this.#moq.session) await this.#publish(kind, track);
+    return track;
+  }
+
+  async _unpublishTrack(kind) {
+    const track = this.localParticipant.tracks.get(kind);
+    if (!track) return;
+    this.localParticipant.tracks.delete(kind);
+    this.#retire(kind);
+    track.stop();
+    this.#syncSelf();
+    this.#send({ type: "update", mic: this.#micOn(), cam: this.#camOn(), media: this.#currentMedia() });
+  }
+
+  // --- Media over MoQ ----------------------------------------------------
+
+  #setMediaState(state) {
+    if (this.mediaState === state || this.mediaState === "unsupported") return;
+    this.mediaState = state;
+    this.emit("mediaStateChanged", state);
+  }
+
+  /** A run number for a track: the clock time in ms, always above the last. */
+  #newRun() {
+    this.#moq.lastRun = Math.max(Date.now(), this.#moq.lastRun + 1);
+    return this.#moq.lastRun;
+  }
+
+  #currentMedia() {
+    const out = {};
+    for (const [kind, entry] of this.#pubs) if (entry.live) out[kind] = entry.run;
+    return out;
+  }
+
+  #sendMedia() {
+    this.#syncSelf();
+    this.#send({ type: "update", media: this.#currentMedia() });
+  }
+
+  async #startMedia() {
+    if (!this.mediaSupported || !this.relay || !this.prefix) return;
+    const moq = this.#moq;
+    if (moq.session || moq.starting || this.#leaving) return;
+    this.#setMediaState(this.mediaState === "off" ? "connecting" : "reconnecting");
+    const attempt = (async () => {
+      const session = await this.media.connect(this.relay, { implementation: "moqqy-meet/1" });
+      if (this.#leaving) return session.close(0, "left");
+      // Your namespace inside the room's, held for the whole session.
+      moq.announced = await session.publishNamespace(this.prefix);
+      if (this.#leaving) return session.close(0, "left");
+      moq.session = session;
+      session.closed?.then((reason) => this.#mediaLost(session, reason));
+      this.#setMediaState("connected");
+      const jobs = [...this.localParticipant.tracks.values()].map((t) => this.#publish(t.kind, t));
+      for (const p of this.participants.values()) this.#syncSubscriptions(p);
+      await Promise.all(jobs);
+    })();
+    moq.starting = attempt;
+    try {
+      await attempt;
+    } catch (e) {
+      if (moq.starting !== attempt) return;
+      moq.session?.close(0, "retry");
+      moq.session = null;
+      moq.starting = null;
+      if (this.#leaving) return;
+      this.emit("error", new MeetError("media", `The media connection failed: ${e?.message ?? e}. Trying again.`, e));
+      this.#setMediaState("reconnecting");
+      await sleep(4000);
+      return this.#startMedia();
+    } finally {
+      if (moq.starting === attempt) moq.starting = null;
+    }
+  }
+
+  /** Drops the media session's publishers and subscriptions. */
+  #dropMedia() {
+    const moq = this.#moq;
+    moq.session = null;
+    moq.announced = null;
+    moq.starting = null;
+    for (const kind of [...this.#pubs.keys()]) this.#retire(kind, { quiet: true });
+    for (const p of this.participants.values()) for (const kind of TRACKS) this.#stopSub(p, kind);
+  }
+
+  #stopMedia(reason) {
+    const session = this.#moq.session;
+    this.#dropMedia();
+    session?.close(0, reason);
+    this.#setMediaState("off");
+  }
+
+  #mediaLost(session, reason) {
+    if (this.#moq.session !== session || this.#leaving) return;
+    this.#dropMedia();
+    this.#sendMedia();
+    this.emit("error", new MeetError("media", `The media connection closed (${reason || "no reason given"}). Reconnecting.`));
+    this.#setMediaState("reconnecting");
+    setTimeout(() => this.#startMedia(), 1500);
+  }
+
+  async #restartMedia() {
+    const session = this.#moq.session;
+    this.#dropMedia();
+    session?.close(0, "restart");
+    await this.#startMedia();
+  }
+
+  async #publish(kind, track) {
+    const session = this.#moq.session;
+    if (!session || this.localParticipant.tracks.get(kind) !== track) return;
+    // The same track name again: ending the old run frees the name at once.
+    this.#retire(kind, { quiet: true });
+    const run = this.#newRun();
+    const options = { ...this.encoding[kind], track: kind, firstGroup: run };
+    const pub = kind === "audio" ? new this.media.AudioPublisher(session, this.prefix, options) : new this.media.VideoPublisher(session, this.prefix, options);
+    const entry = { run, pub, live: false, track };
+    this.#pubs.set(kind, entry);
+    track.publisher = pub;
+    pub.onerror = (e) => {
+      if (this.#pubs.get(kind) !== entry) return;
+      this.emit("error", new MeetError("track", `Your ${track.source} stopped sending: ${e?.message ?? e}`, e));
+      this._unpublishTrack(kind);
+    };
+    try {
+      await pub.start(track.mediaStreamTrack);
+    } catch (e) {
+      if (this.#pubs.get(kind) === entry) this.#pubs.delete(kind);
+      track.publisher = null;
+      pub.stop().catch(() => {});
+      this.emit("error", new MeetError("track", `Could not send your ${track.source}: ${e?.message ?? e}`, e));
+      return;
+    }
+    if (this.#pubs.get(kind) !== entry) return; // switched off or replaced while starting
+    entry.live = true;
+    track.run = run;
+    track.published = true;
+    this.#sendMedia();
+    this.emit("localTrackPublished", track);
+  }
+
+  /** Ends a kind's current run, if any. */
+  #retire(kind, { quiet = false } = {}) {
+    const entry = this.#pubs.get(kind);
+    if (!entry) return;
+    this.#pubs.delete(kind);
+    entry.pub.stop().catch(() => {});
+    const { track } = entry;
+    const wasLive = entry.live;
+    track.publisher = null;
+    track.run = null;
+    track.published = false;
+    if (wasLive) {
+      if (!quiet) this.#sendMedia();
+      this.emit("localTrackUnpublished", track);
+    }
+  }
+
+  /** Subscribes to the tracks a person publishes now, and drops the ones they stopped. */
+  #syncSubscriptions(p) {
+    for (const kind of TRACKS) {
+      const want = this.#moq.session ? (p.media?.[kind] ?? null) : null;
+      const track = p.tracks.get(kind);
+      if (track.run === want) continue;
+      if (track.run !== null) this.#stopSub(p, kind);
+      if (want) this.#startSub(p, kind, want);
+    }
+  }
+
+  async #startSub(p, kind, run) {
+    const track = p.tracks.get(kind);
+    const session = this.#moq.session;
+    const namespace = `${this.namespace}/${p.id}`;
+    track.run = run;
+    track.setState("subscribing");
+    track.emit("published", run);
+    this.emit("trackPublished", track, p);
+    const current = () => !this.#leaving && this.#moq.session === session && track.run === run && this.participants.get(p.id) === p;
+    for (let attempt = 0; ; attempt++) {
+      if (!current()) return;
+      let player;
+      try {
+        if (kind === "audio") {
+          player = new this.media.AudioPlayer({ playout: p.playout });
+        } else {
+          player = new this.media.VideoPlayer(track.attach(), { playout: kind === "video" ? p.playout : null });
+          player.onframe = () => {
+            if (track.player === player && track.state !== "live") {
+              track.setState("live");
+              this.emit("trackStarted", track, p);
+            }
+          };
+        }
+        const sub = await player.play(session, namespace, kind);
+        if (!current()) {
+          player.stop().catch(() => {});
+          return;
+        }
+        track.player = player;
+        track.applyVolume();
+        if (kind === "audio") {
+          track.setState("live");
+          this.emit("trackStarted", track, p);
+        }
+        sub?.done?.then(() => {
+          player.stop().catch(() => {});
+          if (track.player !== player) return;
+          track.player = null;
+          if (track.run === run) track.setState("subscribing");
+        });
+        return;
+      } catch (e) {
+        player?.stop().catch(() => {});
+        // The relay may not have the track yet: try again for a while.
+        if (attempt >= 14) {
+          if (current()) this.emit("error", new MeetError("subscribe", `Could not get ${p.name}'s ${track.source}: ${e?.message ?? e}`, e));
+          return;
+        }
+        await sleep(Math.min(250 * 2 ** attempt, 3000));
+      }
+    }
+  }
+
+  #stopSub(p, kind) {
+    const track = p.tracks.get(kind);
+    if (track.run === null) return;
+    track.run = null;
+    const player = track.player;
+    track.player = null;
+    player?.stop().catch(() => {});
+    track.setState("off");
+    track.emit("unpublished");
+    this.emit("trackUnpublished", track, p);
+  }
+
+  /**
+   * Starts everyone's sound after a click or key press, where the browser
+   * held it back (autoplay rules). Call it from a click handler, like the
+   * Join button's.
+   */
+  async startAudio() {
+    const jobs = [];
+    for (const p of this.participants.values()) {
+      const player = p.audioTrack.player;
+      if (player?.resume) jobs.push(Promise.resolve(player.resume()).catch(() => {}));
+    }
+    await Promise.all(jobs);
+  }
+
+  /** Whether some sound is held back until startAudio() is called from a click. */
+  get audioBlocked() {
+    for (const p of this.participants.values()) if (p.audioTrack.player?.state === "suspended") return true;
+    return false;
+  }
+}
