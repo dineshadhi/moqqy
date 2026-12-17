@@ -7,7 +7,8 @@
   "compatibility_date": "2026-12-01",
   // The pages load the browser library from /js/moqqy/. It lives in web/src
   // at the repository root; this copies it into ./public/js/moqqy/ before
-  // every deploy and `wrangler dev`.
+  // every deploy and `wrangler dev`. Wrangler runs it in the folder wrangler
+  // was started in, so run wrangler in site/.
   "build": { "command": "node scripts/copy-web.mjs" },
   "assets": {
     "directory": "./public",
