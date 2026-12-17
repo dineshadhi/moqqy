@@ -244,3 +244,24 @@ It sits in its own crate so the library does not depend on `rcgen`.
 WebTransport subscriber through it on every backend pair, and the Relay CI
 step publishes through the program with both client examples and
 subscribes with both.
+
+
+## Resource limits
+
+A `Publisher` retains at most `MAX_CACHED_BYTES` (32 MiB of payload) and
+`MAX_CACHED_OBJECTS` (4096 objects, including empty markers) in its current
+group. A write exceeding either returns `PublishError::CacheFull`; start a
+new group before retrying. The relay ends a track whose upstream exceeds
+these limits, rather than silently forwarding an incomplete group. Exhausted
+object or group counters return `PublishError::IdExhausted`; object ID
+`u64::MAX` is reserved for exhaustion in the publisher.
+
+Subgroup writes return `SessionError::Backpressure` before changing the
+encoder or queuing any part of the object when the application backlog would
+exceed `MAX_STREAM_BACKLOG` (32 MiB) or `MAX_SESSION_BACKLOG` (128 MiB).
+These budgets cover subgroup object writes waiting in the session, in addition
+to the QUIC backend's own flow-control buffers. A publisher skips the rest of
+that subscriber's subgroup on failure and can resume at the next group;
+other subscribers continue. Applications writing directly can drain the
+transport and retry the same object ID. `write_object_bytes` retains shared
+`Bytes` payloads; `write_object` keeps its slice-based interface.

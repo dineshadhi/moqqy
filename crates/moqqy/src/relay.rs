@@ -384,7 +384,14 @@ impl Relay {
                 if let Some(p) = self.downstream.get_mut(&key.0) {
                     // Objects from too far back, or that go backwards
                     // within their subgroup, are dropped.
-                    p.forward(sessions, &key.1, o).ok();
+                    if matches!(
+                        p.forward(sessions, &key.1, o),
+                        Err(crate::pubsub::PublishError::CacheFull
+                            | crate::pubsub::PublishError::IdExhausted)
+                    ) {
+                        self.close_track(sessions, &key, "publisher exceeded group limits", true);
+                        return true;
+                    }
                 }
                 // A new group ends the subscriptions whose range is over;
                 // if that was the last one, stop pulling the track.

@@ -57,6 +57,10 @@ impl SessionSet for One<'_> {
 /// streams of its own, and a later group's stream can overtake the end of
 /// an earlier one.
 pub const LATE_GROUPS: u64 = 4;
+/// Maximum retained payload bytes in one current group.
+pub const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum retained objects (including empty markers) in one current group.
+pub const MAX_CACHED_OBJECTS: usize = 4096;
 
 /// Where a new subscriber starts when it asks for the largest object or
 /// gives no filter.
@@ -166,6 +170,7 @@ struct Track {
     progress: BTreeMap<(u64, u64), Progress>,
     /// The objects of the group in progress, for late joiners.
     cache: Vec<Cached>,
+    cache_bytes: usize,
     /// The largest object written, or told of with
     /// [`Publisher::set_largest`].
     largest: Option<Location>,
@@ -217,6 +222,7 @@ pub struct Publisher {
     join_at: JoinAt,
     tracks: BTreeMap<Vec<u8>, Track>,
     subs: BTreeMap<(SessionId, u64), Sub>,
+    by_track: BTreeMap<Vec<u8>, BTreeSet<(SessionId, u64)>>,
     /// PUBLISH_NAMESPACE requests in flight: session -> request id.
     announcing: BTreeMap<SessionId, u64>,
 }
@@ -228,8 +234,29 @@ impl Publisher {
             join_at: JoinAt::default(),
             tracks: BTreeMap::new(),
             subs: BTreeMap::new(),
+            by_track: BTreeMap::new(),
             announcing: BTreeMap::new(),
         }
+    }
+
+    fn insert_sub(&mut self, key: (SessionId, u64), sub: Sub) {
+        self.remove_sub(&key);
+        self.by_track
+            .entry(sub.track.clone())
+            .or_default()
+            .insert(key);
+        self.subs.insert(key, sub);
+    }
+
+    fn remove_sub(&mut self, key: &(SessionId, u64)) -> Option<Sub> {
+        let sub = self.subs.remove(key)?;
+        if let Some(keys) = self.by_track.get_mut(&sub.track) {
+            keys.remove(key);
+            if keys.is_empty() {
+                self.by_track.remove(&sub.track);
+            }
+        }
+        Some(sub)
     }
 
     /// Where new subscribers start (see [`JoinAt`]).
@@ -252,6 +279,7 @@ impl Publisher {
             next_object: 0,
             progress: BTreeMap::new(),
             cache: Vec::new(),
+            cache_bytes: 0,
             largest: None,
             before: None,
         });
@@ -260,7 +288,7 @@ impl Publisher {
 
     /// How many subscribers a track has.
     pub fn subscribers(&self, track: &[u8]) -> usize {
-        self.subs.values().filter(|s| s.track == track).count()
+        self.by_track.get(track).map_or(0, BTreeSet::len)
     }
 
     /// Where the next object of a track will go, as (group, object), or
@@ -311,7 +339,7 @@ impl Publisher {
                 Some(self.on_subscribe(sessions, session, *request_id, name, params))
             }
             SessionEvent::Unsubscribed { request_id } => {
-                let sub = self.subs.remove(&(session, *request_id))?;
+                let sub = self.remove_sub(&(session, *request_id))?;
                 if let Some((s, ep)) = sessions.session(session) {
                     for st in sub.open.values() {
                         s.close_subgroup(ep, *st).ok();
@@ -337,7 +365,7 @@ impl Publisher {
                     .get(&(session, *request_id))
                     .is_some_and(|s| s.awaiting_ok.is_some()) =>
             {
-                let sub = self.subs.remove(&(session, *request_id))?;
+                let sub = self.remove_sub(&(session, *request_id))?;
                 Some(PublisherEvent::Unsubscribed {
                     session,
                     request_id: *request_id,
@@ -422,7 +450,7 @@ impl Publisher {
         let rid = s
             .publish(ep, self.namespace.clone(), track.to_vec(), alias, params)
             .map_err(PushError::Session)?;
-        self.subs.insert(
+        self.insert_sub(
             (session, rid),
             Sub {
                 track: track.to_vec(),
@@ -605,7 +633,15 @@ impl Publisher {
 
     /// Drops every subscriber on a session that has gone.
     pub fn forget_session(&mut self, session: SessionId) {
-        self.subs.retain(|(id, _), _| *id != session);
+        let keys: Vec<_> = self
+            .subs
+            .keys()
+            .filter(|(id, _)| *id == session)
+            .copied()
+            .collect();
+        for key in keys {
+            self.remove_sub(&key);
+        }
         self.announcing.remove(&session);
     }
 
@@ -639,7 +675,9 @@ impl Publisher {
             Err(_) => return reject(request_error::INVALID_RANGE, "bad filter"),
         };
         let current = track.group;
-        let next_group = current.map_or(0, |g| g + 1);
+        let next_group = current
+            .unwrap_or(0)
+            .saturating_add(u64::from(current.is_some()));
         let largest = current
             .and_then(|g| (track.next_object > 0).then(|| Location::new(g, track.next_object - 1)));
         let at_current = |object: u64| current.map_or((0, 0), |g| (g, object));
@@ -684,7 +722,7 @@ impl Publisher {
                 send(s, ep, &mut sub, track.priority, start_group, o);
             }
         }
-        self.subs.insert((session, request_id), sub);
+        self.insert_sub((session, request_id), sub);
         PublisherEvent::Subscribed {
             session,
             request_id,
@@ -710,11 +748,24 @@ impl Publisher {
             .get_mut(track)
             .ok_or(PublishError::UnknownTrack)?;
         if new_group || t.group.is_none() {
-            let group = t.group.map_or(0, |g| g + 1);
+            let group = match t.group {
+                Some(g) => g.checked_add(1).ok_or(PublishError::IdExhausted)?,
+                None => 0,
+            };
             self.begin_group(sessions, track, group, false);
         }
         let t = self.tracks.get(track).expect("checked above");
         let at = Location::new(t.group.expect("a group was started"), t.next_object);
+        if at.object == u64::MAX {
+            return Err(PublishError::IdExhausted);
+        }
+        let t = self.tracks.get(track).expect("known track");
+        let payload = payload.into();
+        if t.cache.len() >= MAX_CACHED_OBJECTS
+            || payload.len() > MAX_CACHED_BYTES.saturating_sub(t.cache_bytes)
+        {
+            return Err(PublishError::CacheFull);
+        }
         self.advance(sessions, track, at, 0)?;
         self.emit(
             sessions,
@@ -724,7 +775,7 @@ impl Publisher {
                 id: at.object,
                 subgroup: 0,
                 properties,
-                payload: payload.into(),
+                payload,
                 status: None,
                 datagram: false,
                 end_of_group: false,
@@ -853,6 +904,22 @@ impl Publisher {
         group: u64,
         c: Cached,
     ) -> Result<(), PublishError> {
+        if c.id == u64::MAX {
+            return Err(PublishError::IdExhausted);
+        }
+        let t = self.tracks.get(track).ok_or(PublishError::UnknownTrack)?;
+        if t.group.is_none_or(|g| group >= g) {
+            let (count, bytes) = if t.group == Some(group) {
+                (t.cache.len(), t.cache_bytes)
+            } else {
+                (0, 0)
+            };
+            if count >= MAX_CACHED_OBJECTS
+                || c.payload.len() > MAX_CACHED_BYTES.saturating_sub(bytes)
+            {
+                return Err(PublishError::CacheFull);
+            }
+        }
         let at = Location::new(group, c.id);
         if c.datagram {
             // Datagrams may come in any order within their group.
@@ -926,7 +993,11 @@ impl Publisher {
     fn emit(&mut self, sessions: &mut impl SessionSet, track: &[u8], group: u64, o: Cached) {
         let t = self.tracks.get_mut(track).expect("caller checked");
         let priority = t.priority;
-        for (&(session, _), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
+        for &(session, rid) in self.by_track.get(track).into_iter().flatten() {
+            let sub = self
+                .subs
+                .get_mut(&(session, rid))
+                .expect("indexed subscriber");
             if sub.paused
                 || sub.start_group > group
                 || (sub.start_group == group && o.id < sub.start_object)
@@ -940,6 +1011,7 @@ impl Publisher {
         let at = Some(Location::new(group, o.id));
         t.largest = t.largest.max(at);
         if t.group == Some(group) {
+            t.cache_bytes += o.payload.len();
             t.cache.push(o);
         } else {
             t.before = t.before.max(at);
@@ -1007,6 +1079,7 @@ impl Publisher {
         t.group = Some(group);
         t.next_object = 0;
         t.cache.clear();
+        t.cache_bytes = 0;
         t.before = t.largest.filter(|l| l.group < group).max(t.before);
         t.progress.retain(|&(g, _), _| g >= oldest);
         let mut ended = Vec::new();
@@ -1037,7 +1110,7 @@ impl Publisher {
             }
         }
         for k in ended {
-            self.subs.remove(&k);
+            self.remove_sub(&k);
         }
     }
 
@@ -1051,7 +1124,7 @@ impl Publisher {
             .map(|(k, _)| *k)
             .collect();
         for (session, rid) in keys {
-            let sub = self.subs.remove(&(session, rid)).expect("listed above");
+            let sub = self.remove_sub(&(session, rid)).expect("listed above");
             if let Some((s, ep)) = sessions.session(session) {
                 for st in sub.open.values() {
                     s.close_subgroup(ep, *st).ok();
@@ -1147,7 +1220,7 @@ fn send(s: &mut Session, ep: &mut Endpoint, sub: &mut Sub, priority: u8, group: 
             }
         }
     };
-    if s.write_object(ep, st, o.id, &o.properties, &o.payload)
+    if s.write_object_bytes(ep, st, o.id, &o.properties, o.payload.clone())
         .is_err()
     {
         // Finish the stream rather than leave it open with nothing to come.
@@ -1171,6 +1244,10 @@ pub enum PushError {
 /// [`Publisher::write`] failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PublishError {
+    #[error("the current group cache is full; start a new group")]
+    CacheFull,
+    #[error("the object or group id space is exhausted")]
+    IdExhausted,
     #[error("no such track; add it with add_track first")]
     UnknownTrack,
     #[error("a new group must come after the group in progress")]
@@ -1327,5 +1404,114 @@ impl Subscriber {
             self.subs.remove(&(session, *id));
         }
         ids
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    struct Empty;
+    impl SessionSet for Empty {
+        fn session(&mut self, _: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
+            None
+        }
+    }
+    fn publisher() -> Publisher {
+        let mut p = Publisher::new(TrackNamespace::from_path("test"));
+        p.add_track("video", 128);
+        p
+    }
+    #[test]
+    fn exhausted_ids_return_errors_without_advancing() {
+        let mut p = publisher();
+        assert_eq!(
+            p.write_at(
+                &mut Empty,
+                b"video",
+                Location::new(0, u64::MAX),
+                Kvps::new(),
+                Bytes::new()
+            ),
+            Err(PublishError::IdExhausted)
+        );
+        assert_eq!(p.position(b"video"), None);
+        p.write_at(
+            &mut Empty,
+            b"video",
+            Location::new(u64::MAX, 0),
+            Kvps::new(),
+            Bytes::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            p.write(&mut Empty, b"video", true, Kvps::new(), Bytes::new()),
+            Err(PublishError::IdExhausted)
+        );
+    }
+    #[test]
+    fn cache_limits_bound_empty_objects_and_payloads_and_reset_per_group() {
+        let mut p = publisher();
+        for _ in 0..MAX_CACHED_OBJECTS {
+            p.write(&mut Empty, b"video", false, Kvps::new(), Bytes::new())
+                .unwrap();
+        }
+        let position = p.position(b"video");
+        assert_eq!(
+            p.write(&mut Empty, b"video", false, Kvps::new(), Bytes::new()),
+            Err(PublishError::CacheFull)
+        );
+        assert_eq!(p.position(b"video"), position);
+        let data = Bytes::from(vec![0; MAX_CACHED_BYTES / 2]);
+        p.write(&mut Empty, b"video", true, Kvps::new(), data.clone())
+            .unwrap();
+        p.write(&mut Empty, b"video", false, Kvps::new(), data)
+            .unwrap();
+        assert_eq!(
+            p.write(
+                &mut Empty,
+                b"video",
+                false,
+                Kvps::new(),
+                Bytes::from_static(b"x")
+            ),
+            Err(PublishError::CacheFull)
+        );
+        p.write(
+            &mut Empty,
+            b"video",
+            true,
+            Kvps::new(),
+            Bytes::from_static(b"new group"),
+        )
+        .unwrap();
+        assert_eq!(p.tracks[b"video".as_slice()].cache.len(), 1);
+    }
+    #[test]
+    fn subscriber_index_tracks_replacement_and_session_cleanup() {
+        let mut p = publisher();
+        let make = |track: &[u8]| Sub {
+            track: track.to_vec(),
+            alias: 1,
+            start_group: 0,
+            start_object: 0,
+            end_group: None,
+            paused: false,
+            joining: None,
+            awaiting_ok: None,
+            open: BTreeMap::new(),
+            skip: BTreeSet::new(),
+            streams: 0,
+        };
+        let key = (crate::quic::ConnectionHandle(1), 0);
+        p.insert_sub(key, make(b"video"));
+        p.insert_sub((crate::quic::ConnectionHandle(2), 0), make(b"video"));
+        assert_eq!(p.subscribers(b"video"), 2);
+        p.insert_sub(key, make(b"audio"));
+        assert_eq!(p.subscribers(b"video"), 1);
+        assert_eq!(p.subscribers(b"audio"), 1);
+        p.forget_session(crate::quic::ConnectionHandle(1));
+        assert!(!p.by_track.contains_key(b"audio".as_slice()));
+        p.remove_sub(&(crate::quic::ConnectionHandle(2), 0));
+        assert!(p.by_track.is_empty());
     }
 }

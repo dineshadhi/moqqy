@@ -927,6 +927,25 @@ fn relay_holds_a_subscribe_for_its_rendezvous_timeout() {
     }
 }
 
+fn wait_each(
+    clients: &mut [&mut Client],
+    which: &[usize],
+    mut matches: impl FnMut(usize, &SessionEvent) -> bool,
+) {
+    let mut pending = which.to_vec();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pending.is_empty() {
+        assert!(Instant::now() < deadline, "waiting for clients {pending:?}");
+        for (i, c) in clients.iter_mut().enumerate() {
+            if let Some(e) = c.poll(Duration::from_millis(2)).unwrap() {
+                if pending.contains(&i) && matches(i, &e) {
+                    pending.retain(|n| *n != i);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn relay_serves_a_track_pushed_with_publish() {
     for (cb, sb) in backend_pairs() {
@@ -954,13 +973,10 @@ fn relay_serves_a_track_pushed_with_publish() {
                 .publish(ep, ns.clone(), b"video".to_vec(), alias, Kvps::new())
                 .unwrap();
             let mut clients = [&mut p, &mut early, &mut late, &mut other];
-            wait_for(&mut clients, 0, |e| match e {
-                SessionEvent::PublishOk { request_id, .. } if *request_id == pid => Some(()),
-                _ => None,
-            });
-            wait_for(&mut clients, 1, |e| match e {
-                SessionEvent::SubscribeOk { request_id, .. } if *request_id == early_id => Some(()),
-                _ => None,
+            wait_each(&mut clients, &[0, 1], |i, e| match (i, e) {
+                (0, SessionEvent::PublishOk { request_id, .. }) => *request_id == pid,
+                (1, SessionEvent::SubscribeOk { request_id, .. }) => *request_id == early_id,
+                _ => false,
             });
 
             // A subscriber that comes after the PUBLISH is served at once.
@@ -995,22 +1011,21 @@ fn relay_serves_a_track_pushed_with_publish() {
                 .unwrap();
             s.write_object(ep, g, 0, &Kvps::new(), b"frame").unwrap();
             s.close_subgroup(ep, g).unwrap();
-            for which in [1, 2] {
-                let payload = wait_for(&mut clients, which, |e| match e {
-                    SessionEvent::Object(o) => Some(o.payload.clone()),
-                    _ => None,
-                });
-                assert_eq!(&payload[..], b"frame");
-            }
+            wait_each(&mut clients, &[1, 2], |_, e| {
+                if let SessionEvent::Object(o) = e {
+                    assert_eq!(&o.payload[..], b"frame");
+                    true
+                } else {
+                    false
+                }
+            });
 
             // When the publisher ends it, the subscribers hear PUBLISH_DONE.
             let (s, ep) = clients[0].session();
             s.publish_done(ep, pid, 0x2, 1, "done").unwrap();
-            for which in [1, 2] {
-                wait_for(&mut clients, which, |e| {
-                    matches!(e, SessionEvent::PublishDone { .. }).then_some(())
-                });
-            }
+            wait_each(&mut clients, &[1, 2], |_, e| {
+                matches!(e, SessionEvent::PublishDone { .. })
+            });
             for c in [p, early, late, other] {
                 c.close(0, "bye").unwrap();
             }
@@ -1561,5 +1576,38 @@ fn publisher_answers_a_fetch_through_the_relay_from_the_group_it_keeps() {
         c.close(0, "bye").unwrap();
         p.c.close(0, "bye").unwrap();
         stop();
+    }
+}
+
+#[test]
+fn relay_cancels_an_upstream_that_exceeds_the_group_cache_limit() {
+    for (cb, sb) in backend_pairs() {
+        for wt in [false, true] {
+            let (port, ca, stop) = start_relay(sb);
+            let mut p = connect(cb, port, &ca, wt);
+            let ns = TrackNamespace::from_path("limited");
+            let (s, ep) = p.session();
+            let rid = s
+                .publish(ep, ns, b"video".to_vec(), 7, Kvps::new())
+                .unwrap();
+            wait_for(&mut [&mut p], 0, |e| {
+                matches!(e, SessionEvent::PublishOk { request_id, .. } if *request_id == rid)
+                    .then_some(())
+            });
+            let (s, ep) = p.session();
+            let stream = s
+                .open_subgroup(ep, &SubgroupHeader::new(7, 0, 0, 128))
+                .unwrap();
+            for id in 0..=moqqy::pubsub::MAX_CACHED_OBJECTS as u64 {
+                s.write_object(ep, stream, id, &Kvps::new(), &[]).unwrap();
+            }
+            s.close_subgroup(ep, stream).unwrap();
+            wait_for(&mut [&mut p], 0, |e| {
+                matches!(e, SessionEvent::Unsubscribed { request_id } if *request_id == rid)
+                    .then_some(())
+            });
+            p.close(0, "done").unwrap();
+            stop();
+        }
     }
 }

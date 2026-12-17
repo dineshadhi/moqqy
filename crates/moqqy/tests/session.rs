@@ -1116,3 +1116,49 @@ fn fetch_round_trip_in_descending_order_and_cancel() {
         assert!(m.c.is_ready() && m.s.as_ref().unwrap().is_ready());
     });
 }
+
+#[test]
+fn stalled_subgroup_streams_have_bounded_backlogs() {
+    use moqqy::session::{SessionError, MAX_SESSION_BACKLOG, MAX_STREAM_BACKLOG};
+    for (cb, sb) in backend_pairs() {
+        for mode in [Mode::Quic, Mode::WebTransport] {
+            let mut m = Moq::new(cb, sb, mode);
+            let payload = Bytes::from(vec![0; 1024 * 1024]);
+            let mut total = 0;
+            for group in 0..6 {
+                let st =
+                    m.c.open_subgroup(&mut m.lo.a, &SubgroupHeader::new(1, group, 0, 128))
+                        .unwrap();
+                let oversized = Bytes::from(vec![0; MAX_STREAM_BACKLOG + 1]);
+                assert_eq!(
+                    m.c.write_object_bytes(&mut m.lo.a, st, 0, &Kvps::new(), oversized),
+                    Err(SessionError::Backpressure)
+                );
+                // The rejected write must not consume object id zero.
+                let mut blocked = false;
+                for id in 0..40 {
+                    match m
+                        .c
+                        .write_object_bytes(&mut m.lo.a, st, id, &Kvps::new(), payload.clone())
+                    {
+                        Ok(()) => {}
+                        Err(SessionError::Backpressure) => {
+                            blocked = true;
+                            break;
+                        }
+                        Err(e) => panic!("unexpected error: {e}"),
+                    }
+                }
+                assert!(blocked);
+                assert!(m.c.buffered(st) <= MAX_STREAM_BACKLOG);
+                total += m.c.buffered(st);
+            }
+            assert!(
+                !payload.is_unique(),
+                "queued subscribers should share payload storage"
+            );
+            assert!(total <= MAX_SESSION_BACKLOG);
+            assert!(total > MAX_SESSION_BACKLOG - 2 * payload.len());
+        }
+    }
+}

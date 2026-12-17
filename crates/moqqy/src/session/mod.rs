@@ -53,6 +53,10 @@ pub mod close_code {
 
 /// The largest object this session will assemble in memory.
 pub const MAX_OBJECT: usize = 16 * 1024 * 1024;
+/// Maximum application data waiting for transport on one subgroup stream.
+pub const MAX_STREAM_BACKLOG: usize = 32 * 1024 * 1024;
+/// Maximum application data waiting across a session's streams.
+pub const MAX_SESSION_BACKLOG: usize = 128 * 1024 * 1024;
 /// The largest control message buffered on one stream.
 const MAX_CONTROL: usize = 64 * 1024;
 /// How much one stream read asks the transport for.
@@ -299,6 +303,8 @@ pub enum SessionEvent {
 /// A session call failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
+    #[error("the subscriber output backlog is full")]
+    Backpressure,
     #[error("the session is not ready")]
     NotReady,
     #[error("no such request {0}")]
@@ -2168,14 +2174,47 @@ impl Session {
         properties: &Kvps,
         payload: &[u8],
     ) -> Result<(), SessionError> {
-        let enc = self
+        self.write_object_bytes(
+            ep,
+            stream,
+            object_id,
+            properties,
+            Bytes::copy_from_slice(payload),
+        )
+    }
+
+    /// Writes an object without copying its shared payload into each subscriber's queue.
+    /// Returns Backpressure before modifying the encoder when a backlog budget is full.
+    pub fn write_object_bytes(
+        &mut self,
+        ep: &mut Endpoint,
+        stream: StreamId,
+        object_id: u64,
+        properties: &Kvps,
+        payload: Bytes,
+    ) -> Result<(), SessionError> {
+        let mut enc = self
             .subgroups_out
-            .get_mut(&stream)
-            .ok_or(SessionError::UnknownStream)?;
-        let mut buf = Vec::with_capacity(payload.len() + 16);
+            .get(&stream)
+            .ok_or(SessionError::UnknownStream)?
+            .clone();
+        let mut buf = Vec::new();
         enc.object(object_id, properties, payload.len() as u64, &mut buf)?;
-        buf.extend_from_slice(payload);
-        self.send(ep, stream, buf, false);
+        let size = payload.len().saturating_add(buf.len());
+        if size > MAX_STREAM_BACKLOG.saturating_sub(self.buffered(stream))
+            || size > MAX_SESSION_BACKLOG.saturating_sub(self.out.values().map(|o| o.len).sum())
+        {
+            return Err(SessionError::Backpressure);
+        }
+        self.subgroups_out.insert(stream, enc);
+        // Queue header and payload together, then flush, preserving their order.
+        let out = self.out.entry(stream).or_default();
+        out.len += buf.len() + payload.len();
+        out.chunks.push_back(Bytes::from(buf));
+        if !payload.is_empty() {
+            out.chunks.push_back(payload);
+        }
+        self.flush(ep, stream);
         Ok(())
     }
 
