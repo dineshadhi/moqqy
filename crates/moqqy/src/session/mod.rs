@@ -53,6 +53,10 @@ pub mod close_code {
 
 /// The largest object this session will assemble in memory.
 pub const MAX_OBJECT: usize = 16 * 1024 * 1024;
+/// Maximum application data waiting for transport on one subgroup stream.
+pub const MAX_STREAM_BACKLOG: usize = 32 * 1024 * 1024;
+/// Maximum application data waiting across a session's streams.
+pub const MAX_SESSION_BACKLOG: usize = 128 * 1024 * 1024;
 /// The largest control message buffered on one stream.
 const MAX_CONTROL: usize = 64 * 1024;
 /// How much one stream read asks the transport for.
@@ -299,6 +303,8 @@ pub enum SessionEvent {
 /// A session call failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
+    #[error("the subscriber output backlog is full")]
+    Backpressure,
     #[error("the session is not ready")]
     NotReady,
     #[error("no such request {0}")]
@@ -430,6 +436,7 @@ pub struct Session {
     pending_uni: HashMap<StreamId, Vec<u8>>,
     control_buf: Vec<u8>,
     out: HashMap<StreamId, OutBuf>,
+    out_bytes: usize,
     requests: HashMap<StreamId, ReqStream>,
     by_request: HashMap<u64, StreamId>,
     /// Track alias to the request it arrived under.
@@ -504,6 +511,7 @@ impl Session {
             pending_uni: HashMap::new(),
             control_buf: Vec::new(),
             out: HashMap::new(),
+            out_bytes: 0,
             requests: HashMap::new(),
             by_request: HashMap::new(),
             aliases: HashMap::new(),
@@ -629,7 +637,7 @@ impl Session {
             TransportEvent::Readable(id) => self.on_readable(ep, id)?,
             TransportEvent::Writable(id) => self.flush(ep, id),
             TransportEvent::StreamStopped { id, .. } => {
-                self.out.remove(&id);
+                self.discard_output(id);
                 self.subgroups_out.remove(&id);
                 if Some(id) == self.control_out {
                     return Err("peer stopped our control stream".into());
@@ -1197,12 +1205,12 @@ impl Session {
         let Some(rid) = rid else { return };
         if r.kind == ReqKind::Fetched {
             if let Some((stream, _)) = self.fetches_out.remove(&rid) {
-                self.out.remove(&stream);
+                self.discard_output(stream);
                 let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
             }
         }
         self.by_request.remove(&rid);
-        self.out.remove(&id);
+        self.discard_output(id);
         self.transport.forget(id);
         let ev = match r.kind {
             ReqKind::Subscribed | ReqKind::Publish => {
@@ -1538,14 +1546,24 @@ impl Session {
     // Output plumbing
     // ---------------------------------------------------------------
 
-    fn send(&mut self, ep: &mut Endpoint, id: StreamId, data: impl Into<Bytes>, fin: bool) {
-        let data = data.into();
+    fn queue_output(&mut self, id: StreamId, data: Bytes, fin: bool) {
         let o = self.out.entry(id).or_default();
         if !data.is_empty() {
+            self.out_bytes += data.len();
             o.len += data.len();
             o.chunks.push_back(data);
         }
         o.fin |= fin;
+    }
+
+    fn discard_output(&mut self, id: StreamId) {
+        if let Some(o) = self.out.remove(&id) {
+            self.out_bytes -= o.len;
+        }
+    }
+
+    fn send(&mut self, ep: &mut Endpoint, id: StreamId, data: impl Into<Bytes>, fin: bool) {
+        self.queue_output(id, data.into(), fin);
         self.flush(ep, id);
     }
 
@@ -1566,6 +1584,7 @@ impl Session {
             match self.transport.write(ep, id, chunk, fin) {
                 Ok(0) => return,
                 Ok(n) => {
+                    self.out_bytes -= n;
                     o.len -= n;
                     if n < chunk.len() {
                         chunk.advance(n);
@@ -1573,20 +1592,20 @@ impl Session {
                     }
                     o.chunks.pop_front();
                     if fin {
-                        self.out.remove(&id);
+                        self.discard_output(id);
                         self.transport.forget_writer(id);
                         return;
                     }
                 }
                 Err(_) => {
-                    self.out.remove(&id);
+                    self.discard_output(id);
                     return;
                 }
             }
         }
         if o.fin {
             let _ = self.transport.finish(ep, id);
-            self.out.remove(&id);
+            self.discard_output(id);
             self.transport.forget_writer(id);
         }
     }
@@ -1594,6 +1613,11 @@ impl Session {
     /// Bytes queued on a stream and not yet accepted by the transport.
     pub fn buffered(&self, id: StreamId) -> usize {
         self.out.get(&id).map_or(0, |o| o.len)
+    }
+
+    /// Total bytes queued across all streams and not yet accepted by the transport.
+    pub fn buffered_total(&self) -> usize {
+        self.out_bytes
     }
 
     fn ready(&self) -> Result<(), SessionError> {
@@ -1714,7 +1738,7 @@ impl Session {
         let id = self.request_stream(request_id)?;
         self.requests.remove(&id);
         self.by_request.remove(&request_id);
-        self.out.remove(&id);
+        self.discard_output(id);
         // Either direction may already be over; that is not an error.
         let _ = self.transport.reset(ep, id, reset_code::CANCELLED);
         let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
@@ -1732,7 +1756,7 @@ impl Session {
             }
         }
         if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
-            self.out.remove(&stream);
+            self.discard_output(stream);
             let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
         }
         self.pending_done.retain(|p| p.request_id != request_id);
@@ -2135,7 +2159,7 @@ impl Session {
         }
         // A FETCH refused partway: its response stream ends without a FIN.
         if let Some((stream, _)) = self.fetches_out.remove(&rid) {
-            self.out.remove(&stream);
+            self.discard_output(stream);
             let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
         }
     }
@@ -2168,14 +2192,43 @@ impl Session {
         properties: &Kvps,
         payload: &[u8],
     ) -> Result<(), SessionError> {
-        let enc = self
+        self.write_object_bytes(
+            ep,
+            stream,
+            object_id,
+            properties,
+            Bytes::copy_from_slice(payload),
+        )
+    }
+
+    /// Writes an object without copying its shared payload into each subscriber's queue.
+    /// Returns Backpressure before modifying the encoder when a backlog budget is full.
+    pub fn write_object_bytes(
+        &mut self,
+        ep: &mut Endpoint,
+        stream: StreamId,
+        object_id: u64,
+        properties: &Kvps,
+        payload: Bytes,
+    ) -> Result<(), SessionError> {
+        let mut enc = self
             .subgroups_out
-            .get_mut(&stream)
-            .ok_or(SessionError::UnknownStream)?;
-        let mut buf = Vec::with_capacity(payload.len() + 16);
+            .get(&stream)
+            .ok_or(SessionError::UnknownStream)?
+            .clone();
+        let mut buf = Vec::new();
         enc.object(object_id, properties, payload.len() as u64, &mut buf)?;
-        buf.extend_from_slice(payload);
-        self.send(ep, stream, buf, false);
+        let size = payload.len().saturating_add(buf.len());
+        if size > MAX_STREAM_BACKLOG.saturating_sub(self.buffered(stream))
+            || size > MAX_SESSION_BACKLOG.saturating_sub(self.out_bytes)
+        {
+            return Err(SessionError::Backpressure);
+        }
+        self.subgroups_out.insert(stream, enc);
+        // Queue header and payload together, then flush, preserving their order.
+        self.queue_output(stream, Bytes::from(buf), false);
+        self.queue_output(stream, payload, false);
+        self.flush(ep, stream);
         Ok(())
     }
 
@@ -2238,5 +2291,41 @@ impl Session {
         }
         self.transport.close(ep, now, code, reason);
         self.closed(format!("closed locally: {reason}"));
+    }
+}
+
+#[cfg(test)]
+mod output_accounting_tests {
+    use super::*;
+    use crate::quic::{Backend, ClientConfig, ConnectionHandle};
+
+    #[test]
+    fn queued_totals_cover_shared_payloads_empty_fin_discard_and_write_errors() {
+        for backend in Backend::all() {
+            let mut ep = Endpoint::client(
+                backend,
+                "127.0.0.1:0".parse().unwrap(),
+                ClientConfig::new(vec![ALPN.to_vec()]),
+            )
+            .unwrap();
+            let mut session = Session::server(Transport::quic(ConnectionHandle(999)));
+            let first = StreamId(2);
+            let other = StreamId(6);
+            session.queue_output(first, Bytes::from_static(b"header"), false);
+            session.queue_output(first, Bytes::from_static(b"payload"), false);
+            session.queue_output(other, Bytes::from_static(b"other"), false);
+            session.queue_output(first, Bytes::new(), true);
+            assert_eq!(session.buffered_total(), 18);
+            assert_eq!(session.buffered(first), 13);
+            // The endpoint has no such connection: a write error must release
+            // exactly this stream's queued bytes, retaining the other stream.
+            session.flush(&mut ep, first);
+            assert_eq!(session.buffered_total(), 5);
+            assert_eq!(session.buffered(first), 0);
+            session.discard_output(first); // a duplicate stop/reset is harmless
+            assert_eq!(session.buffered_total(), 5);
+            session.discard_output(other);
+            assert_eq!(session.buffered_total(), 0);
+        }
     }
 }

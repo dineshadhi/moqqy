@@ -7,6 +7,27 @@ break the API).
 
 ## [Unreleased]
 
+### Fixed
+
+- Meet serializes room events and chat storage writes, enforces concurrent
+  participant limits, releases cancelled device requests, respects microphone
+  device selection, closes failed media startups, and retries interrupted tracks.
+- Cancelled Meet device operations are rechecked when installing their track,
+  including cancellation between asynchronous acquisition continuations.
+- Rejected oversized publisher writes preserve the active group and its cache.
+- Publisher ID exhaustion returns an error instead of overflowing. Relay tests
+  collect concurrent responses together so they cannot discard a peer's event.
+
+### Performance
+
+- Publisher fan-out indexes subscribers by track and shares queued payloads.
+  Session backlog checks use a maintained byte total instead of scanning streams.
+- Current-group caches are capped at 32 MiB of payload and 4096 objects;
+  subgroup output backlogs are capped at 32 MiB per stream and 128 MiB per
+  session. See `docs/design.md` for overflow behavior.
+- Browser control framing grows its buffer geometrically and consumes frames
+  through views while preserving the lifetime of previously parsed fields.
+
 ### Changed
 
 - Meet moved from moqqy.com/meet to its own app at meet.moqqy.com

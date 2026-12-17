@@ -78,6 +78,7 @@ export class Room extends Emitter {
   #joinWaiters = [];
   #resumeToken = null; // from the welcome; proves a reconnect is this Room
   #unwatchNetwork = null;
+  #deviceOps = { audio: 0, video: 0, screen: 0 };
 
   /**
    * @param {object} options
@@ -164,6 +165,7 @@ export class Room extends Emitter {
   async leave() {
     if (this.#leaving) return;
     this.#leaving = true;
+    for (const kind of TRACKS) this.#deviceOps[kind]++;
     const signaling = this.#signaling;
     this.#stopMedia("left");
     for (const track of [...this.localParticipant.tracks.values()]) track.stop();
@@ -197,6 +199,7 @@ export class Room extends Emitter {
 
   #onEnded(reason) {
     this.#leaving = true;
+    for (const kind of TRACKS) this.#deviceOps[kind]++;
     this.#stopMedia(reason);
     for (const track of [...this.localParticipant.tracks.values()]) track.stop();
     this.localParticipant.tracks.clear();
@@ -340,12 +343,25 @@ export class Room extends Emitter {
     this.#send({ type: "update", ...patch });
   }
 
+  async #acquire(kind, open) {
+    const operation = ++this.#deviceOps[kind];
+    const track = await open();
+    if (operation !== this.#deviceOps[kind]) {
+      track.stop();
+      return null;
+    }
+    return { track, operation };
+  }
+
   async _setMicrophone(enabled, { deviceId, track } = {}) {
     const current = this.localParticipant.tracks.get("audio");
-    if (enabled && (track || !current)) {
-      const mst = track ?? (await this.#open("audio", deviceId));
-      await this._publishTrack("audio", mst, { owned: !track });
+    if (!enabled) this.#deviceOps.audio++;
+    if (enabled && (track || deviceId || !current)) {
+      const acquired = track ? { track } : await this.#acquire("audio", () => this.#open("audio", deviceId));
+      if (!acquired) return;
+      await this._publishTrack("audio", acquired.track, { owned: !track, operation: acquired.operation });
     } else if (current) {
+      this.#deviceOps.audio++;
       current.mediaStreamTrack.enabled = !!enabled;
     }
     this.#syncSelf();
@@ -355,24 +371,27 @@ export class Room extends Emitter {
   async _setCamera(enabled, { deviceId, track } = {}) {
     if (!enabled) return this._unpublishTrack("video");
     if (this.localParticipant.tracks.has("video") && !track && !deviceId) return;
-    const mst = track ?? (await this.#open("video", deviceId));
-    await this._publishTrack("video", mst, { owned: !track });
+    const acquired = track ? { track } : await this.#acquire("video", () => this.#open("video", deviceId));
+    if (!acquired) return;
+    await this._publishTrack("video", acquired.track, { owned: !track, operation: acquired.operation });
   }
 
   async _setScreen(enabled, { track } = {}) {
     if (!enabled) return this._unpublishTrack("screen");
     if (this.localParticipant.tracks.has("screen") && !track) return;
-    const mst = track ?? (await openScreen({ mediaDevices: this.options.mediaDevices }));
-    await this._publishTrack("screen", mst, { owned: !track });
+    const acquired = track ? { track } : await this.#acquire("screen", () => openScreen({ mediaDevices: this.options.mediaDevices }));
+    if (!acquired) return;
+    await this._publishTrack("screen", acquired.track, { owned: !track, operation: acquired.operation });
   }
 
   async _switchDevice(kind, deviceId) {
     const current = this.localParticipant.tracks.get(kind);
     if (!current) return kind === "audio" ? this._setMicrophone(true, { deviceId }) : this._setCamera(true, { deviceId });
     const enabled = current.mediaStreamTrack.enabled;
-    const mst = await this.#open(kind, deviceId);
-    mst.enabled = enabled;
-    await this._publishTrack(kind, mst, { owned: true });
+    const acquired = await this.#acquire(kind, () => this.#open(kind, deviceId));
+    if (!acquired) return;
+    acquired.track.enabled = enabled;
+    await this._publishTrack(kind, acquired.track, { owned: true, operation: acquired.operation });
   }
 
   async #open(kind, deviceId) {
@@ -387,10 +406,17 @@ export class Room extends Emitter {
   }
 
   /** Puts a MediaStreamTrack in as `kind`, replacing any there, and publishes it if media is up. */
-  async _publishTrack(kind, mediaStreamTrack, { owned = false } = {}) {
+  async _publishTrack(kind, mediaStreamTrack, { owned = false, operation } = {}) {
     if (!TRACKS.includes(kind)) throw new TypeError(`Unknown track kind: ${kind}`);
     if (!mediaStreamTrack) throw new TypeError("publishTrack needs a MediaStreamTrack.");
     if ((kind === "audio") !== (mediaStreamTrack.kind === "audio")) throw new TypeError(`A ${mediaStreamTrack.kind} track cannot be published as ${kind}.`);
+    // Acquisition and its caller are separated by an await. Validate again at
+    // installation, without yielding between this check and storing the track.
+    if (operation !== undefined && operation !== this.#deviceOps[kind]) {
+      if (owned) mediaStreamTrack.stop();
+      return null;
+    }
+    this.#deviceOps[kind]++;
     const self = this.localParticipant;
     const old = self.tracks.get(kind);
     const track = new LocalTrack(kind, mediaStreamTrack, { owned, media: this.media });
@@ -411,6 +437,7 @@ export class Room extends Emitter {
   }
 
   async _unpublishTrack(kind) {
+    this.#deviceOps[kind]++;
     const track = this.localParticipant.tracks.get(kind);
     if (!track) return;
     this.localParticipant.tracks.delete(kind);
@@ -450,8 +477,9 @@ export class Room extends Emitter {
     const moq = this.#moq;
     if (moq.session || moq.starting || this.#leaving) return;
     this.#setMediaState(this.mediaState === "off" ? "connecting" : "reconnecting");
+    let connectedSession;
     const attempt = (async () => {
-      const session = await this.media.connect(this.relay, { implementation: "moqqy-meet/1" });
+      const session = connectedSession = await this.media.connect(this.relay, { implementation: "moqqy-meet/1" });
       if (this.#leaving) return session.close(0, "left");
       // Your namespace inside the room's, held for the whole session.
       moq.announced = await session.publishNamespace(this.prefix);
@@ -467,6 +495,7 @@ export class Room extends Emitter {
     try {
       await attempt;
     } catch (e) {
+      connectedSession?.close(0, "startup failed");
       if (moq.starting !== attempt) return;
       moq.session?.close(0, "retry");
       moq.session = null;
@@ -610,13 +639,14 @@ export class Room extends Emitter {
           track.setState("live");
           this.emit("trackStarted", track, p);
         }
-        sub?.done?.then(() => {
-          player.stop().catch(() => {});
-          if (track.player !== player) return;
-          track.player = null;
-          if (track.run === run) track.setState("subscribing");
-        });
-        return;
+        if (!sub?.done) return;
+        await sub.done;
+        await player.stop().catch(() => {});
+        if (!current() || track.player !== player) return;
+        track.player = null;
+        track.setState("subscribing");
+        attempt = 0;
+        await sleep(250);
       } catch (e) {
         player?.stop().catch(() => {});
         // The relay may not have the track yet: try again for a while.

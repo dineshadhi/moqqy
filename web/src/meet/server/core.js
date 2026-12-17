@@ -155,7 +155,20 @@ export class RoomCore {
   }
 
   /** A message from a connection, as text. */
-  async message(conn, data) {
+  #mutations = Promise.resolve();
+  #chatWrites = Promise.resolve();
+
+  #serialize(fn) {
+    const result = this.#mutations.then(fn);
+    this.#mutations = result.catch(() => {});
+    return result;
+  }
+
+  message(conn, data) {
+    return this.#serialize(() => this.#message(conn, data));
+  }
+
+  async #message(conn, data) {
     if (data === "ping") return this.host.send(conn, "pong");
     if (typeof data !== "string") return this.send(conn, { type: "error", code: "bad-message", message: "Messages must be text." });
     if (byteLength(data) > LIMITS.message) return this.send(conn, { type: "error", code: "too-long", message: "That message is too long." });
@@ -289,7 +302,11 @@ export class RoomCore {
   }
 
   /** A connection closed or failed. */
-  async closed(conn) {
+  closed(conn) {
+    return this.#serialize(() => this.#closed(conn));
+  }
+
+  async #closed(conn) {
     const state = this.host.getState(conn);
     if (!state?.id || state.left) return;
     state.left = true;
@@ -321,7 +338,13 @@ export class RoomCore {
   }
 
   /** Adds a line to the chat and sends it to everyone. kind: text, join or leave. */
-  async say(kind, from, name, text = "") {
+  say(kind, from, name, text = "") {
+    const result = this.#chatWrites.then(() => this.#say(kind, from, name, text));
+    this.#chatWrites = result.catch(() => {});
+    return result;
+  }
+
+  async #say(kind, from, name, text) {
     const id = ((await this.storage.get("meta:chatSeq")) ?? 0) + 1;
     const line = { at: this.now(), kind, from, name, text };
     await this.storage.put("meta:chatSeq", id);
@@ -363,7 +386,11 @@ export class RoomCore {
   }
 
   /** The storage alarm went off. */
-  async alarm() {
+  alarm() {
+    return this.#serialize(() => this.#alarm());
+  }
+
+  async #alarm() {
     const now = this.now();
     await this.flushLeaving(now);
     const leaving = await this.storage.list({ prefix: "leaving:", limit: 1 });

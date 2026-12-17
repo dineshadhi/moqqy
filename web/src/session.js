@@ -30,6 +30,8 @@ import {
 } from "./wire.js";
 import { DataStreamDecoder, DEFAULT_PRIORITY, ObjectStatus, SubgroupEncoder, encodeSubgroupHeader, subgroupHeader } from "./data.js";
 
+import { StreamReader } from "./stream-reader.js";
+
 /** The WebTransport subprotocol for this draft. */
 export const MOQT_PROTOCOL = "moqt-18";
 
@@ -59,55 +61,6 @@ const asNamespace = (ns) =>
   typeof ns === "string" ? namespaceFromPath(ns) : ns.map((f) => (typeof f === "string" ? utf8(f) : f));
 const asName = (n) => (typeof n === "string" ? utf8(n) : n);
 const trackKey = (ns, name) => `${namespaceToPath(ns)}\u0000${fromUtf8(name)}`;
-
-/** Buffers a readable byte stream and parses frames from it. */
-class StreamReader {
-  constructor(readable) {
-    this.reader = readable.getReader();
-    this.buf = new Uint8Array(0);
-    this.ended = false;
-  }
-
-  async fill() {
-    const { value, done } = await this.reader.read();
-    if (done) {
-      this.ended = true;
-      return false;
-    }
-    const next = new Uint8Array(this.buf.length + value.length);
-    next.set(this.buf);
-    next.set(value, this.buf.length);
-    this.buf = next;
-    return true;
-  }
-
-  /** The next frame `parse` accepts, or null at a clean end of stream. */
-  async next(parse) {
-    for (;;) {
-      if (this.buf.length) {
-        const r = parse(this.buf);
-        if (r) {
-          this.buf = this.buf.slice(r.used);
-          return r;
-        }
-      }
-      if (this.ended || !(await this.fill())) {
-        if (this.buf.length) throw new ProtocolError("stream ended mid-message");
-        return null;
-      }
-    }
-  }
-
-  take() {
-    const b = this.buf;
-    this.buf = new Uint8Array(0);
-    return b;
-  }
-
-  cancel(reason) {
-    this.reader.cancel(reason).catch(() => {});
-  }
-}
 
 /** Stream reset code for a cancelled request (draft-18 §3.3.3). */
 const CANCELLED = 0x1;

@@ -1,0 +1,30 @@
+# The interop job runs PR code with a read-only token. This separate workflow
+# reads its data artifact and posts from default-branch code, including for forks.
+name: Interop PR comment
+on:
+  workflow_run:
+    workflows: [Interop]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+concurrency:
+  group: interop-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Never check out the PR or execute anything from its artifact here.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const { postComment } = require('./interop/post-comment.cjs');
+            await postComment({ github, context, core });

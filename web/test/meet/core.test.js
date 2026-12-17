@@ -290,6 +290,7 @@ test("the app can remove someone", async () => {
   const ada = await join(r, { name: "Ada" });
   const bob = await join(r, { name: "Bob" });
   assert.equal(r.core.remove(bob.last("welcome").self.id), true);
+  await r.closed(bob);
   assert.equal(bob.closedWith.code, CloseCodes.REMOVED);
   assert.equal(ada.last("leave").id, bob.last("welcome").self.id);
   assert.equal(r.core.remove("00000000"), false);
@@ -318,4 +319,18 @@ test("a room in use keeps no alarm", async () => {
   const r = await room();
   await join(r);
   assert.equal(r.storage.alarmAt, null);
+});
+
+
+test("simultaneous hellos enforce capacity and chat writes keep distinct ids", async () => {
+  const r = await room({ options: { maxParticipants: 1 } });
+  const a = conn(), b = conn();
+  await r.open(a); await r.open(b);
+  await Promise.all([r.message(a, JSON.stringify({type: "hello"})), r.message(b, JSON.stringify({type: "hello"}))]);
+  assert.equal(r.core.people().length, 1);
+  assert.equal(b.closedWith.code, CloseCodes.FULL);
+  await Promise.all([r.core.say("text", "a", "A", "first"), r.core.say("text", "b", "B", "second")]);
+  const lines = (await r.core.recentChat()).filter(x => x.kind === "text");
+  assert.deepEqual(lines.map(x => x.text), ["first", "second"]);
+  assert.notEqual(lines[0].id, lines[1].id);
 });
