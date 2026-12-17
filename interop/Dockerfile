@@ -6,6 +6,9 @@
 #   docker build -f interop/Dockerfile --target client -t moqqy-test-client .
 #   docker build -f interop/Dockerfile --target relay  -t moqqy-relay .
 #
+# The client is built from interop/test-client and the relay from
+# crates/moqqy-relay.
+#
 # Both are built with quinn and quiche. The client uses quinn unless
 # MOQQY_BACKEND=quiche; the relay uses quinn.
 

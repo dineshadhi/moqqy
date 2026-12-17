@@ -51,7 +51,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: relay
-      - run: cargo test --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }}_ -- --nocapture --test-threads=1
+      - run: cargo test -p moqqy --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }}_ -- --nocapture --test-threads=1
 
   browser:
     # The moqqy.com video demo in headless Chrome and Firefox, each way round:
@@ -70,7 +70,7 @@ jobs:
       MOQQY_RELAY_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_SUB_TOKEN }}
     defaults:
       run:
-        working-directory: web
+        working-directory: site
     steps:
       - name: Mask the relay secrets
         working-directory: .
@@ -104,7 +104,7 @@ jobs:
       MOQQY_RELAY_PUB_SUB_TOKEN: ${{ secrets.MOQQY_RELAY_PUB_SUB_TOKEN }}
     defaults:
       run:
-        working-directory: web
+        working-directory: site
     steps:
       - name: Mask the relay secret
         working-directory: .
@@ -120,5 +120,5 @@ jobs:
         if: always()
         with:
           name: meet-call-screenshots
-          path: web/meet-screenshots/
+          path: site/meet-screenshots/
           retention-days: 14

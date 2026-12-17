@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sleep, startChrome, waitFor } from "./chrome.mjs";
+import { copyLibrary } from "../scripts/copy-web.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = resolve(process.argv[2] || "meet-screenshots");
@@ -49,6 +50,10 @@ function log(...args) {
 await mkdir(OUT, { recursive: true });
 
 // --- The Worker, locally ------------------------------------------------
+
+// The pages load the browser library from /js/moqqy/; put it there from
+// web/src, as a deploy does.
+await copyLibrary();
 
 const [cmd, ...cmdArgs] = (process.env.WRANGLER || "npx -y wrangler@4").split(" ");
 // The token goes in through a file that only this run can read, as a secret,

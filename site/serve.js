@@ -1,5 +1,7 @@
 // Serves the site locally through the real Worker, with ./public standing in
-// for the Cloudflare assets binding. No dependencies: `node serve.js [port]`.
+// for the Cloudflare assets binding and the browser library (web/src at the
+// repository root) at /js/moqqy/, where a deploy puts it.
+// No dependencies: `node serve.js [port]`.
 // `npx wrangler dev` does the same with Cloudflare's own runtime.
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
@@ -11,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import worker from "./worker/index.js";
 
 const ROOT = fileURLToPath(new URL("./public/", import.meta.url));
+const LIBRARY = fileURLToPath(new URL("../web/src/", import.meta.url));
+const LIBRARY_PATH = "/js/moqqy/";
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -35,8 +39,9 @@ async function file(path) {
 export const assets = {
   async fetch(request) {
     const { pathname } = new URL(request.url);
-    const path = normalize(join(ROOT, decodeURIComponent(pathname)));
-    if (!path.startsWith(ROOT)) return new Response("bad path", { status: 400 });
+    const [base, rest] = pathname.startsWith(LIBRARY_PATH) ? [LIBRARY, pathname.slice(LIBRARY_PATH.length)] : [ROOT, pathname];
+    const path = normalize(join(base, decodeURIComponent(rest)));
+    if (!path.startsWith(base)) return new Response("bad path", { status: 400 });
     if (pathname.endsWith("/") === false && (await stat(path).catch(() => null))?.isDirectory()) {
       return new Response(null, { status: 307, headers: { Location: `${pathname}/` } });
     }
@@ -72,7 +77,7 @@ export function serve(port = 8787, env = {}, host = "127.0.0.1") {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // The same names as the Worker's vars and secrets. Cloudflare's Turnstile
-  // test keys (see web/README.md) let open publishing run locally.
+  // test keys (see README.md) let open publishing run locally.
   const names = ["MOQQY_RELAY_BASE", "MOQQY_RELAY_SUB_TOKEN", "MOQQY_RELAY_PUB_SUB_TOKEN", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"];
   const env = Object.fromEntries(names.filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
   const { url } = await serve(Number(process.argv[2] ?? 8787), env, process.argv[3]);

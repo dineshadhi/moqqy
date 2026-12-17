@@ -1,5 +1,8 @@
 # moqqy design notes
 
+How the `moqqy` crate is built. Paths such as `tests/io.rs` are inside
+`crates/moqqy/`; the repository layout is in the README.
+
 ## Draft version
 
 moqqy implements **draft-ietf-moq-transport-18**. The newest draft is 23
@@ -234,7 +237,7 @@ like the `pubsub` types.
 Track aliases come from one counter for the process, so the relay's
 publishers (one per namespace) never hand out the same alias on a session.
 
-`moqqy-relay/` is a small program around it: an `io::Server`, a `Relay`,
+`crates/moqqy-relay/` is a small program around it: an `io::Server`, a `Relay`,
 WebTransport requests accepted at any path, and a log line per relay event.
 It sits in its own crate so the library does not depend on `rcgen`.
 `tests/moqqy_relay.rs` runs a publisher, a raw QUIC subscriber and a

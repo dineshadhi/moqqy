@@ -5,6 +5,11 @@
   "name": "moqqy",
   "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
+  // The pages load the browser library from /js/moqqy/. It lives in web/src
+  // at the repository root; this copies it into ./public/js/moqqy/ before
+  // every deploy and `wrangler dev`. Wrangler runs it in the folder wrangler
+  // was started in, so run wrangler in site/.
+  "build": { "command": "node scripts/copy-web.mjs" },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -24,7 +29,7 @@
   },
   // Secrets, set in the dashboard (Workers & Pages > moqqy > Settings >
   // Variables and Secrets) or with `npx wrangler secret put <NAME>`. Deploys
-  // keep them. All are optional; see web/README.md.
+  // keep them. All are optional; see site/README.md.
   //
   //   MOQQY_RELAY_SUB_TOKEN      subscribe-only relay token for viewers, so a
   //                              watch link needs no token in it

@@ -16,8 +16,8 @@ import {
   utf8,
   NeedMore,
   ProtocolError,
-} from "../public/js/moqqy/wire.js";
-import { DataStreamDecoder, SubgroupEncoder, encodeSubgroupHeader } from "../public/js/moqqy/data.js";
+} from "../src/wire.js";
+import { DataStreamDecoder, SubgroupEncoder, encodeSubgroupHeader } from "../src/data.js";
 
 const vectors = JSON.parse(readFileSync(new URL("./vectors.json", import.meta.url), "utf8"));
 const hex = (b) => Buffer.from(b).toString("hex");

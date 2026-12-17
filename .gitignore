@@ -1,7 +1,10 @@
 /target
 Cargo.lock.bak
-/web/screenshots/
+/site/screenshots/
 
-/web/public/examples/clock.js
-/web/meet-screenshots/
+/site/public/examples/clock.js
+/site/meet-screenshots/
 .wrangler/
+# The browser library, copied in from web/src by site/scripts/copy-web.mjs.
+/site/public/js/moqqy/
+node_modules/

@@ -14,7 +14,7 @@ import {
   annexBNalTypes,
   avccParameterSets,
   normalizeAnnexB,
-} from "../public/js/moqqy/media.js";
+} from "../src/media.js";
 
 test("a keyframe with its config round-trips", () => {
   const data = Uint8Array.of(0, 0, 0, 1, 0x67, 0x42);

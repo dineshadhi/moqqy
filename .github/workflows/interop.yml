@@ -17,10 +17,10 @@ on:
     - cron: "0 3 * * 1"
   pull_request:
     paths:
-      - "src/**"
-      - "moqqy-relay/**"
-      - "moqqy-test-client/**"
+      - "crates/**"
       - "interop/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/interop.yml"
 
 permissions:

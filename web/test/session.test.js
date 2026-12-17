@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webTransportPair } from "./fake-webtransport.js";
-import { MoqSession, MoqError, RequestErrorCode, PublishDoneCode, fromUtf8, utf8, getKvp, SetupOption } from "../public/js/moqqy/index.js";
+import { MoqSession, MoqError, RequestErrorCode, PublishDoneCode, fromUtf8, utf8, getKvp, SetupOption } from "../src/index.js";
 
 async function connected() {
   const [a, b] = webTransportPair();

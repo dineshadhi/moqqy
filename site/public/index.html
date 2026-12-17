@@ -275,14 +275,15 @@ moqqy = { version = <span class="s">"0.2"</span>, features = [<span class="s">"q
 <pre><code>cargo run --example client -- pub <span class="s">"$RELAY"</span></code></pre>
         </div>
         <h3>Compile the browser subscriber</h3>
-        <p>Compile the example from the repository root. TypeScript reads <code>session.d.ts</code> alongside the JavaScript client. The browser loads the compiled module directly.</p>
+        <p>Compile the example from the repository root. The first line copies the JavaScript client from <code>web/src</code> next to the example, and TypeScript reads <code>session.d.ts</code> alongside it. The browser loads the compiled module directly.</p>
         <div class="code">
           <div class="code-bar"><span class="file sh">terminal</span><button class="copy" type="button" aria-label="Copy">
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>
-<pre><code>tsc web/public/examples/clock.ts --strict --target <span class="t">ES2022</span> --module <span class="t">ES2022</span>
-node web/serve.js</code></pre>
+<pre><code>node site/scripts/copy-web.mjs
+tsc site/public/examples/clock.ts --strict --target <span class="t">ES2022</span> --module <span class="t">ES2022</span>
+node site/serve.js</code></pre>
         </div>
         <h3>Read the stream</h3>
         <p>Open <code>http://localhost:8787</code> in a WebTransport-enabled browser. In the console, pass an HTTPS relay URL with subscribe access.</p>
@@ -296,7 +297,7 @@ node web/serve.js</code></pre>
         </div>
       </div>
       <div class="code">
-          <div class="code-bar"><span class="file ts">web/public/examples/clock.ts</span><button class="copy" type="button" aria-label="Copy">
+          <div class="code-bar"><span class="file ts">site/public/examples/clock.ts</span><button class="copy" type="button" aria-label="Copy">
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>

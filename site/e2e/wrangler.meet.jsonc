@@ -1,6 +1,7 @@
 // Wrangler settings for the Meet browser test (e2e/meet.mjs): the site's
 // Worker with Meet's Durable Object, run locally by `wrangler dev`. Never
-// deployed; see ../wrangler.jsonc for the real one.
+// deployed; see ../wrangler.jsonc for the real one. e2e/meet.mjs copies the
+// browser library into ../public/js/moqqy/ before it starts wrangler.
 {
   "name": "moqqy-meet-test",
   "main": "meet-worker.js",

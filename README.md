@@ -287,6 +287,24 @@ case passes against `moqqy-relay` and against the relays with a full score.
 | imquic | 6/9 to 8/9 | Refuses the runner's shared `moq-test/interop` namespace as already published |
 | libquicr | 6/9 to 7/9 | Answers SUBSCRIBE_OK where the cases expect SUBSCRIBE_ERROR |
 
+## Repository layout
+
+The repository holds the Rust crates, the interop setup, the browser library
+and moqqy.com, each in its own top-level folder:
+
+| Folder | What it is |
+|--------|------------|
+| [`crates/moqqy`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy) | This crate: the sans-io core, both QUIC backends, `io`, `tokio`, `pubsub` and `relay`, with its tests and examples |
+| [`crates/moqqy-relay`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-relay) | The relay program built on `moqqy::relay` (not published) |
+| [`interop`](https://github.com/dineshadhi/moqqy/tree/main/interop) | Everything for the MoQ interop runner: the test client it drives, the Docker images and the report script |
+| [`web`](https://github.com/dineshadhi/moqqy/tree/main/web) | moqqy in the browser: the JavaScript MoQ client over WebTransport and the WebCodecs video and audio publishers and players |
+| [`site`](https://github.com/dineshadhi/moqqy/tree/main/site) | moqqy.com, its live demo and Meet, as one Cloudflare Worker built on `web` |
+| [`docs`](https://github.com/dineshadhi/moqqy/tree/main/docs) | Design notes |
+
+The Rust crates share one Cargo workspace (the `Cargo.toml` at the root), so
+`cargo build`, `cargo test` and `cargo run --example client` all work from
+the root.
+
 ## Contributing
 
 Issues and pull requests are welcome; see
