@@ -6,7 +6,8 @@
 #   WebTransport;
 # - every draft-18 test client with a published image against moqqy-relay.
 #
-# The report is in the job summary and the results artifact. Other
+# The report is in the job summary, results artifact, and an updated PR
+# comment (via interop-comment.yml). Other
 # implementations' relays come and go, so only moqqy against itself fails
 # the job.
 name: Interop
@@ -15,13 +16,10 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * 1"
+  # Every PR gets a report; main runs provide the regression baseline.
   pull_request:
-    paths:
-      - "crates/**"
-      - "interop/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/interop.yml"
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -35,6 +33,16 @@ env:
   RUNNER_REF: 40533e14c6ef215e50e8b2196b0584d0233da802
 
 jobs:
+  report-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: python3 -m unittest discover -s interop -p 'test_*.py'
+      - run: node --test interop/test-post-comment.cjs
+
   interop:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -126,6 +134,19 @@ jobs:
             echo
             python3 ../interop/summarize.py results/*
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build data-only PR report
+        if: always()
+        run: |
+          mkdir -p interop-report
+          python3 interop/pr_report.py --runner-ref "$RUNNER_REF" runner/results/* > interop-report/report.json
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: interop-pr-report
+          path: interop-report/report.json
+          if-no-files-found: error
 
       - name: Logs of the pairs that did not pass
         if: always()
