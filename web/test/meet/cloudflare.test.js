@@ -119,8 +119,22 @@ test("the Durable Object makes a room, takes WebSockets and runs the room", asyn
 test("the Durable Object closes sockets to rooms that do not exist with 4404", async () => {
   const ctx = fakeCtx();
   const room = new MeetRoom(ctx, {});
-  await room.fetch(wsRequest("https://room/ws", { "X-Meet-Room": "kfr-tmb-wad" }));
-  assert.equal(ctx.sockets[0].closedWith.code, CloseCodes.NOT_FOUND);
+  const Pair = globalThis.WebSocketPair;
+  let refused;
+  globalThis.WebSocketPair = class extends Pair {
+    constructor() {
+      super();
+      refused = this[1];
+    }
+  };
+  try {
+    const response = await room.fetch(wsRequest("https://room/ws", { "X-Meet-Room": "kfr-tmb-wad" }));
+    assert.equal(response.status, 101);
+    assert.equal(ctx.sockets.length, 0);
+    assert.equal(refused.closedWith.code, CloseCodes.NOT_FOUND);
+  } finally {
+    globalThis.WebSocketPair = Pair;
+  }
 });
 
 test("room options reach the Durable Object", async () => {

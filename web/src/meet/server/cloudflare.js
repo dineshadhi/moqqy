@@ -79,6 +79,7 @@ export function createMeetRoom(options = {}) {
       if (url.pathname === "/ws") {
         if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "Expected a WebSocket." }, 426);
         if (request.headers.get("X-Meet-Create") === "1" && room) await this.core.create(room);
+        if (!(await this.core.exists())) return refuseSocket(CloseCodes.NOT_FOUND, "no such room");
         const [client, server] = Object.values(new WebSocketPair());
         this.ctx.acceptWebSocket(server);
         let identity = null;
