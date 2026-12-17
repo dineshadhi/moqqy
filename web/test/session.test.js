@@ -297,3 +297,61 @@ test("ending an old run does not unpublish the new one", async () => {
   await sub.unsubscribe?.();
   publisher.close();
 });
+
+test("connect bounds WebTransport readiness and closes a stalled transport", async () => {
+  let transport;
+  class WT {
+    constructor() { transport = this; this.ready = new Promise(() => {}); this.closed = new Promise(() => {}); }
+    close() { this.didClose = true; }
+  }
+  await assert.rejects(MoqSession.connect("https://relay.test", {WebTransport: WT, timeoutMs: 20}), /timed out/);
+  assert.equal(transport.didClose, true);
+});
+
+test("connect bounds SETUP and supports cancellation after transport readiness", async () => {
+  for (const abort of [false, true]) {
+    const [a] = webTransportPair();
+    const controller = new AbortController();
+    const pending = MoqSession.connect("https://relay.test", {WebTransport: class {constructor() {return a;}}, timeoutMs: 30, signal: controller.signal});
+    if (abort) controller.abort();
+    await assert.rejects(pending, abort ? /abort/i : /timed out/);
+    assert.equal(a.isClosed, true);
+  }
+});
+
+test("connect succeeds within its deadline and ignores later cancellation", async () => {
+  const [a, b] = webTransportPair();
+  const controller = new AbortController();
+  const server = new MoqSession(b, {role: "server"});
+  const [client] = await Promise.all([
+    MoqSession.connect("https://relay.test", {WebTransport: class {constructor() {return a;}}, signal: controller.signal, timeoutMs: 500}),
+    server.start(),
+  ]);
+  controller.abort();
+  assert.equal(a.isClosed, false);
+  client.close();
+});
+
+
+test("a cancelled WebTransport that becomes ready late cannot start SETUP", async () => {
+  let ready, transport, starts = 0;
+  class WT {
+    constructor() { transport = this; this.ready = new Promise(resolve => ready = resolve); this.closed = new Promise(() => {}); }
+    close() { this.didClose = true; }
+    createUnidirectionalStream() { starts++; throw new Error("obsolete transport started"); }
+  }
+  await assert.rejects(MoqSession.connect("https://relay.test", {WebTransport: WT, timeoutMs: 20}), /timed out/);
+  ready();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(transport.didClose, true);
+  assert.equal(starts, 0);
+});
+
+test("pre-cancelled and invalid connect options do not create a transport", async () => {
+  let creates = 0;
+  class WT { constructor() { creates++; } }
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(MoqSession.connect("https://relay.test", {WebTransport: WT, signal: controller.signal}), /abort/i);
+  await assert.rejects(MoqSession.connect("https://relay.test", {WebTransport: WT, timeoutMs: 0}), /positive finite/);
+  assert.equal(creates, 0);
+});

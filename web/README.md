@@ -61,6 +61,21 @@ outside thing (the WebSocket, the media classes from `src/`,
 `navigator.mediaDevices`) can be passed in, so the tests run the whole
 `Room` under Node with fakes.
 
+Media reconnects independently of the room's WebSocket. Network notifications,
+returning to the foreground, and a signaling reconnect replace the media session
+and republish/resubscribe while retaining device tracks and participant identity.
+Network notifications are coalesced over 250 ms. If expected remote audio/camera
+objects stop arriving for 15 seconds, a watchdog redials even when the old
+transport still looks open. Quiet rooms and screen-only streams are excluded;
+custom players without receive/frame counters are not monitored.
+
+`Room` options `mediaConnectTimeoutMs` and `mediaStallTimeoutMs` change the
+startup deadline and watchdog grace period (positive milliseconds, both default
+to 15000). Failed startup retries after 1500 ms; leaving cancels pending work
+and timers. Late results from obsolete attempts are closed and ignored.
+`MoqSession.connect()` also accepts `timeoutMs` (default 15000, covering
+WebTransport readiness and MoQ SETUP) and `signal` for cancellation.
+
 The server side is sans-io. `server/core.js` has `RoomCore`, all the rules
 of a room (who is in it, names, camera and microphone state, raised hands,
 track runs, chat, signals, removing someone), driven by plain calls and

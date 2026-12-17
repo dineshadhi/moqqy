@@ -30,6 +30,7 @@ import {
 } from "./wire.js";
 import { DataStreamDecoder, DEFAULT_PRIORITY, ObjectStatus, SubgroupEncoder, encodeSubgroupHeader, subgroupHeader } from "./data.js";
 
+import { withDeadline, connectionTimeout } from "./deadline.js";
 import { StreamReader } from "./stream-reader.js";
 
 /** The WebTransport subprotocol for this draft. */
@@ -126,20 +127,40 @@ export class MoqSession {
   /**
    * Opens a WebTransport session to `url` and exchanges SETUP.
    * Options: implementation (sent as MOQT_IMPLEMENTATION), WebTransport
-   * (a constructor, for tests), webTransportOptions.
+   * (a constructor, for tests), webTransportOptions, signal (AbortSignal),
+   * timeoutMs (deadline for readiness and SETUP, default 15000).
    */
   static async connect(url, options = {}) {
+    const timeoutMs = connectionTimeout(options.timeoutMs);
     const WT = options.WebTransport ?? globalThis.WebTransport;
     if (!WT) throw new Error("This browser has no WebTransport.");
+    options.signal?.throwIfAborted();
     const wt = new WT(url, { protocols: [MOQT_PROTOCOL], ...(options.webTransportOptions ?? {}) });
-    await wt.ready;
-    if (wt.protocol && wt.protocol !== MOQT_PROTOCOL) {
-      wt.close({ closeCode: CloseCode.PROTOCOL_VIOLATION, reason: "wrong subprotocol" });
-      throw new Error(`relay chose subprotocol ${wt.protocol}`);
+    // closed may reject before ready, before the session installs its handler.
+    wt.closed.catch(() => {});
+    let session, cancelled = false;
+    const close = () => {
+      cancelled = true;
+      if (session) session.close(0, "connection cancelled");
+      else { try { wt.close({ closeCode: 0, reason: "connection cancelled" }); } catch { /* Already closed. */ } }
+    };
+    try {
+      return await withDeadline(async () => {
+        await wt.ready;
+        if (cancelled) throw new DOMException("Connection cancelled", "AbortError");
+        if (wt.protocol && wt.protocol !== MOQT_PROTOCOL) {
+          wt.close({ closeCode: CloseCode.PROTOCOL_VIOLATION, reason: "wrong subprotocol" });
+          throw new Error(`relay chose subprotocol ${wt.protocol}`);
+        }
+        session = new MoqSession(wt, { role: "client", ...options });
+        await session.start();
+        if (cancelled) throw new DOMException("Connection cancelled", "AbortError");
+        return session;
+      }, { signal: options.signal, timeoutMs, onCancel: close });
+    } catch (error) {
+      close();
+      throw error;
     }
-    const session = new MoqSession(wt, { role: "client", ...options });
-    await session.start();
-    return session;
   }
 
   /** Wraps an open WebTransport. Call start() next. */
@@ -165,6 +186,7 @@ export class MoqSession {
       this.resolveSetup = resolve;
       this.rejectSetup = reject;
     });
+    this.peerSetup.catch(() => {}); // Closing during a blocked SETUP write may reject before start() awaits it.
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
     wt.closed.then(
       (info) => this.shutdown(info?.reason ? `closed: ${info.reason}` : "closed"),

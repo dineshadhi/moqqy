@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MeetError, Room } from "../../src/meet/index.js";
-import { FakeRelay, FakeTrack, fakeDevices, fakeMedia, memoryServer, tick, until } from "./fakes.js";
+import { FakeVideoPublisher, FakeRelay, FakeTrack, fakeDevices, fakeMedia, memoryServer, tick, until } from "./fakes.js";
 
 async function setup({ relay = "https://relay.test/token" } = {}) {
   const server = memoryServer({ relay });
@@ -448,3 +448,202 @@ for (const kind of ["video", "audio", "screen"]) {
     });
   }
 }
+
+function networkEvents() {
+  const target = new EventTarget();
+  const oldAdd = globalThis.addEventListener, oldRemove = globalThis.removeEventListener;
+  globalThis.addEventListener = target.addEventListener.bind(target);
+  globalThis.removeEventListener = target.removeEventListener.bind(target);
+  return { target, restore() { globalThis.addEventListener = oldAdd; globalThis.removeEventListener = oldRemove; } };
+}
+
+test("a network switch replaces open media, republishes tracks and resubscribes without duplicating people", async () => {
+  const net = networkEvents(), t = await setup();
+  const ada = t.make("Ada"), bob = t.make("Bob");
+  try {
+    await ada.join(); await bob.join();
+    await ada.localParticipant.setCameraEnabled(true);
+    await ada.localParticipant.setMicrophoneEnabled(true);
+    await until(() => [...bob.participants.values()][0]?.videoTrack.state === "live");
+    const id = ada.localParticipant.id, camera = ada.localParticipant.videoTrack.mediaStreamTrack;
+    const run = ada.localParticipant.videoTrack.run;
+    const old = [...t.moq.sessions];
+    net.target.dispatchEvent(new Event("online"));
+    net.target.dispatchEvent(new Event("online"));
+    await until(() => t.moq.sessions.length === 4 && old.every(s => !s.open));
+    await until(() => ada.localParticipant.videoTrack.run > run && [...bob.participants.values()][0]?.videoTrack.state === "live");
+    assert.equal(ada.localParticipant.id, id);
+    assert.equal(ada.localParticipant.videoTrack.mediaStreamTrack, camera);
+    assert.equal(camera.readyState, "live");
+    assert.equal((await t.server.room(t.id).core.info()).count, 2);
+    await tick(300);
+    assert.equal(t.moq.sessions.length, 4, "duplicate network notifications coalesce");
+  } finally { await t.done(); net.restore(); }
+});
+
+test("signaling recovery replaces media even when no network event or media close arrives", async () => {
+  const t = await setup(); const a = t.make("Ada");
+  try {
+    await a.join(); await until(() => a.mediaState === "connected");
+    const id = a.localParticipant.id, first = t.moq.sessions[0];
+    [...t.server.sockets][0].vanish();
+    await until(() => t.moq.sessions.length === 2 && a.mediaState === "connected");
+    assert.equal(first.open, false);
+    assert.equal(a.localParticipant.id, id);
+  } finally { await t.done(); }
+});
+
+test("a startup deadline retries a hanging custom connect and closes a late result", async () => {
+  const t = await setup(); let complete, signal, calls = 0;
+  const a = t.make("Ada", {mediaConnectTimeoutMs: 30, media: {connect: (_url, options) => {
+    calls++; signal = options.signal;
+    if (calls === 1) return new Promise(resolve => complete = resolve);
+    return t.moq.connect();
+  }}});
+  try {
+    const errors = []; a.on("error", e => errors.push(e));
+    await a.join();
+    await until(() => signal?.aborted);
+    assert.ok(errors.some(e => /timed out/.test(e.message)));
+    await until(() => calls === 2 && a.mediaState === "connected");
+    const good = t.moq.sessions[0];
+    const late = await t.moq.connect(); complete(late);
+    await until(() => !late.open);
+    assert.equal(good.open, true);
+    assert.equal(a.mediaState, "connected");
+  } finally { await t.done(); }
+});
+
+test("namespace startup times out, closes its session, and retries", async () => {
+  const t = await setup(); let first, calls = 0;
+  const a = t.make("Ada", {mediaConnectTimeoutMs: 30, media: {connect: async () => {
+    const session = await t.moq.connect();
+    if (++calls === 1) { first = session; session.publishNamespace = () => new Promise(() => {}); }
+    return session;
+  }}});
+  try {
+    await a.join();
+    await until(() => first && !first.open);
+    await until(() => calls === 2 && a.mediaState === "connected");
+  } finally { await t.done(); }
+});
+
+test("leaving cancels a hanging connection and closes any late session", async () => {
+  const t = await setup(); let complete, signal;
+  const a = t.make("Ada", {media: {connect: (_url, options) => { signal = options.signal; return new Promise(resolve => complete = resolve); }}});
+  await a.join(); await until(() => !!signal);
+  await a.leave();
+  assert.equal(signal.aborted, true);
+  const late = await t.moq.connect(); complete(late);
+  await until(() => !late.open);
+  assert.equal(a.mediaState, "off");
+});
+
+test("a network switch invalidates pending namespace startup; its late failure cannot drop the replacement", async () => {
+  const net = networkEvents(), t = await setup(); let rejectOld, first, calls = 0;
+  const a = t.make("Ada", {media: {connect: async () => {
+    const s = await t.moq.connect();
+    if (++calls === 1) { first = s; s.publishNamespace = () => new Promise((_resolve, reject) => rejectOld = reject); }
+    return s;
+  }}});
+  try {
+    await a.join(); await until(() => !!rejectOld);
+    net.target.dispatchEvent(new Event("online"));
+    await until(() => calls === 2 && a.mediaState === "connected");
+    assert.equal(first.open, false);
+    rejectOld(new Error("old network failed"));
+    await tick(20);
+    assert.equal(a.mediaState, "connected");
+    assert.equal(t.moq.sessions[1].open, true);
+  } finally { await t.done(); net.restore(); }
+});
+
+test("a stalled incoming media path recovers without network events or transport closure", async () => {
+  const t = await setup();
+  const a = t.make("Ada", {mediaStallTimeoutMs: 60}), b = t.make("Bob");
+  try {
+    await a.join(); await b.join();
+    await b.localParticipant.setCameraEnabled(true);
+    await until(() => [...a.participants.values()][0]?.videoTrack.state === "live");
+    const first = t.moq.sessions.find(s => s.announced[0]?.endsWith(a.localParticipant.id));
+    const id = a.localParticipant.id;
+    // FakePlayer emits a first frame but no subsequent frames: a half-open
+    // path. No online event, socket drop, or session.closed signal is sent.
+    await until(() => !first.open && t.moq.sessions.length >= 3);
+    await until(() => [...a.participants.values()][0]?.videoTrack.state === "live");
+    assert.equal(a.localParticipant.id, id);
+    assert.equal(a.mediaState, "connected");
+  } finally { await t.done(); }
+});
+
+test("quiet rooms do not trigger the media watchdog or retry after leaving", async () => {
+  const net = networkEvents(), t = await setup(); const a = t.make("Ada", {mediaStallTimeoutMs: 30});
+  try {
+    await a.join(); await until(() => a.mediaState === "connected");
+    await tick(120);
+    assert.equal(t.moq.sessions.length, 1);
+    net.target.dispatchEvent(new Event("online"));
+    await a.leave();
+    await tick(300);
+    assert.equal(t.moq.sessions.length, 1);
+    assert.equal(a.mediaState, "off");
+  } finally { await t.done(); net.restore(); }
+});
+
+test("leaving from a media state listener does not install watchdogs or schedule retries", async () => {
+  const t = await setup(); const a = t.make("Ada", {mediaStallTimeoutMs: 20});
+  a.on("mediaStateChanged", state => { if (state === "connected") a.leave(); });
+  await a.join();
+  await until(() => a.connectionState === "disconnected");
+  await tick(40);
+  assert.equal(a.mediaState, "off");
+  assert.ok(t.moq.sessions.every(s => !s.open));
+  await t.done();
+});
+
+test("returning to the foreground replaces media when browser network notifications are absent", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const doc = new EventTarget(); doc.visibilityState = "hidden";
+  Object.defineProperty(globalThis, "document", { value: doc, configurable: true });
+  const t = await setup(); const a = t.make("Ada");
+  try {
+    await a.join(); await until(() => a.mediaState === "connected");
+    const first = t.moq.sessions[0];
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await tick(300); assert.equal(t.moq.sessions.length, 1);
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await until(() => t.moq.sessions.length === 2 && a.mediaState === "connected");
+    assert.equal(first.open, false);
+  } finally {
+    await t.done();
+    if (original) Object.defineProperty(globalThis, "document", original);
+    else delete globalThis.document;
+  }
+});
+
+
+test("a timed-out publisher cannot clear a replacement publisher when it fails late", async () => {
+  const t = await setup(); let rejectOld; const publishers = [];
+  class Publisher extends FakeVideoPublisher {
+    constructor(...args) { super(...args); publishers.push(this); }
+    async start(track) {
+      if (publishers.length === 1) return new Promise((_resolve, reject) => rejectOld = reject);
+      return super.start(track);
+    }
+    async stop() { if (!this.stopped) await super.stop(); }
+  }
+  const a = t.make("Ada", {mediaConnectTimeoutMs: 30, media: {...fakeMedia(t.moq), VideoPublisher: Publisher}});
+  try {
+    await a.localParticipant.setCameraEnabled(true);
+    const device = a.localParticipant.videoTrack.mediaStreamTrack;
+    await a.join();
+    await until(() => publishers.length === 2 && a.localParticipant.videoTrack.published);
+    const replacement = a.localParticipant.videoTrack.publisher;
+    rejectOld(new Error("old publisher failed late"));
+    await tick(20);
+    assert.equal(a.localParticipant.videoTrack.publisher, replacement);
+    assert.equal(a.localParticipant.videoTrack.published, true);
+    assert.equal(device.readyState, "live");
+  } finally { await t.done(); }
+});
