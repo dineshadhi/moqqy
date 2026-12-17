@@ -73,7 +73,7 @@ export class MemoryRoom {
         send: (conn, text) => conn.send(text),
         close: (conn, code, reason) => {
           conn.close(code, reason);
-          this.closed(conn);
+          this.closed(conn, code);
         },
       },
     });
@@ -90,9 +90,10 @@ export class MemoryRoom {
     return this.core.message(conn, data);
   }
 
-  async closed(conn) {
+  /** The connection closed, with its close code if known (see RoomCore.closed). */
+  async closed(conn, code) {
     if (!this.conns.has(conn)) return;
-    await this.core.closed(conn);
+    await this.core.closed(conn, code);
     this.conns.delete(conn);
   }
 

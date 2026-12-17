@@ -36,7 +36,8 @@ export const CloseCodes: Readonly<{ NOT_FOUND: 4404; FORBIDDEN: 4403; REMOVED: 4
 /** Why a call ended. */
 export type EndReason = "left" | "not-found" | "forbidden" | "removed" | "full" | "replaced" | "closed-by-server" | "unreachable";
 export type ConnectionState = "idle" | "connecting" | "connected" | "reconnecting" | "disconnected";
-export type MediaState = "off" | "connecting" | "connected" | "reconnecting" | "unsupported";
+/** "failed": the relay could not be reached (the Room keeps trying). */
+export type MediaState = "off" | "connecting" | "connected" | "reconnecting" | "failed" | "unsupported";
 
 /** App data shown to everyone: a JSON object of at most 1 KB. */
 export type Metadata = Record<string, unknown>;
@@ -167,7 +168,9 @@ export type ParticipantField =
   | "isMicrophoneEnabled"
   | "isCameraEnabled"
   | "joinedAt"
-  | "media";
+  | "media"
+  | "mediaState"
+  | "isAway";
 
 export class Participant extends Emitter<{ updated: [changed: ParticipantField[]] }> {
   readonly id: string | null;
@@ -179,6 +182,13 @@ export class Participant extends Emitter<{ updated: [changed: ParticipantField[]
   readonly isScreenShareEnabled: boolean;
   readonly joinedAt: number | null;
   readonly media: MediaRuns;
+  /**
+   * Their media connection to the relay, as they last reported it; null from
+   * an older client. Anything but "connected" means nobody sees or hears them.
+   */
+  readonly mediaState: MediaState | null;
+  /** Their room connection dropped; they stay listed for the grace time in case they come back. */
+  readonly isAway: boolean;
 }
 
 export class RemoteParticipant extends Participant {
@@ -274,6 +284,10 @@ export class Room extends Emitter<RoomEvents> {
   readonly relay: string | null;
   readonly connectionState: ConnectionState;
   readonly mediaState: MediaState;
+  /** Failed media connects in a row; 0 once one works. */
+  readonly mediaFailures: number;
+  /** Why the last media connect failed, or null once one works. */
+  readonly mediaError: MeetError | null;
   readonly mediaSupported: boolean;
   /** Whether the browser is holding back sound until a click (see startAudio). */
   readonly audioBlocked: boolean;

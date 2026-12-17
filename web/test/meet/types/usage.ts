@@ -15,6 +15,13 @@ async function client(grid: HTMLElement) {
   });
   room.on("participantUpdated", (p, changed) => {
     if (changed.includes("isCameraEnabled")) console.log(p.isCameraEnabled);
+    if (changed.includes("isAway") || changed.includes("mediaState")) {
+      const reachable: boolean = !p.isAway && (p.mediaState === null || p.mediaState === "connected");
+      void reachable;
+    }
+  });
+  room.on("mediaStateChanged", (state) => {
+    if (state === "failed") console.log(room.mediaFailures, room.mediaError?.message);
   });
   room.on("message", (m: ChatMessage) => console.log(m.kind === "text" ? m.text : m.name));
   room.on("disconnected", (reason) => {
@@ -49,6 +56,10 @@ async function server() {
   };
   const core = new RoomCore({ storage: new MemoryStorage(), host });
   await core.create("kfr-tmb-wad");
+  await core.closed("conn", 1006);
+  const away = await core.away();
+  const state: "off" | "connecting" | "connected" | "reconnecting" | "failed" | "unsupported" | null = away[0]?.mediaState ?? null;
+  void state;
 }
 
 const Custom = createMeetRoom({ namespacePrefix: "acme/calls" });
