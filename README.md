@@ -298,7 +298,7 @@ and moqqy.com, each in its own top-level folder:
 | [`crates/moqqy-relay`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-relay) | The relay program built on `moqqy::relay` (not published) |
 | [`interop`](https://github.com/dineshadhi/moqqy/tree/main/interop) | Everything for the MoQ interop runner: the test client it drives, the Docker images and the report script |
 | [`web`](https://github.com/dineshadhi/moqqy/tree/main/web) | moqqy in the browser: the JavaScript MoQ client over WebTransport and the WebCodecs video and audio publishers and players |
-| [`site`](https://github.com/dineshadhi/moqqy/tree/main/site) | moqqy.com, its live demo and Meet, as one Cloudflare Worker built on `web` |
+| [`site`](https://github.com/dineshadhi/moqqy/tree/main/site) | moqqy.com and its live demo, as one Cloudflare Worker built on `web`; Meet is at meet.moqqy.com, from [moqqy-meet](https://github.com/dineshadhi/moqqy-meet) |
 | [`docs`](https://github.com/dineshadhi/moqqy/tree/main/docs) | Design notes |
 
 The Rust crates share one Cargo workspace (the `Cargo.toml` at the root), so

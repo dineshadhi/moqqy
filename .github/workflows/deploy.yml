@@ -1,6 +1,6 @@
 name: Deploy moqqy.com
 
-# Deploys site/ (the site, the video demo, Meet and their Worker) to
+# Deploys site/ (the site, the video demo and their Worker) to
 # Cloudflare on every push to main that changes it or the browser library in
 # web/, which the site serves at /js/moqqy/. The Worker claims moqqy.com and
 # www.moqqy.com as custom domains (site/wrangler.jsonc), so Cloudflare creates

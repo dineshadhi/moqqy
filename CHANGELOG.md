@@ -7,6 +7,14 @@ break the API).
 
 ## [Unreleased]
 
+### Changed
+
+- Meet moved from moqqy.com/meet to its own app at meet.moqqy.com
+  ([moqqy-meet](https://github.com/dineshadhi/moqqy-meet)), built on the meet
+  library in `web/src/meet/`. moqqy.com is now the site and the demo only;
+  its Worker sends `/meet` links to meet.moqqy.com (`/meet/<code>` to
+  `/r/<code>`) and no longer has Meet's Durable Object.
+
 ### Added
 
 - The moqqy.com home page has a Meet section, after the opening, that

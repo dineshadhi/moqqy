@@ -2,7 +2,7 @@
   "name": "moqqy-site",
   "private": true,
   "type": "module",
-  "description": "moqqy.com: the project site, the live video demo and Meet, served by one Cloudflare Worker",
+  "description": "moqqy.com: the project site and the live video demo, served by one Cloudflare Worker",
   "license": "MIT OR Apache-2.0",
   "scripts": {
     "test": "node --test",

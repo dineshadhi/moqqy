@@ -1,6 +1,6 @@
 # The moqqy meet protocol
 
-A call has two parts: **signalling**, JSON messages over one WebSocket between each person and the room's server, and **media**, Media over QUIC (MoQ Transport draft-18) through a relay. The server never touches media. This is version 1 (`PROTOCOL_VERSION`), and it is compatible with moqqy.com/meet's: a moqqy.com/meet client and a room built on the meet library (`web/src/meet/`) understand each other.
+A call has two parts: **signalling**, JSON messages over one WebSocket between each person and the room's server, and **media**, Media over QUIC (MoQ Transport draft-18) through a relay. The server never touches media. This is version 1 (`PROTOCOL_VERSION`), the same protocol moqqy.com/meet spoke before Meet moved to meet.moqqy.com.
 
 ## Signalling
 

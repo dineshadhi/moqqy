@@ -1,5 +1,6 @@
-// moqqy.com: the project site, the browser MoQ demo and Meet (video calls
-// at /meet), as one Worker that serves the files in ./public and a small /api.
+// moqqy.com: the project site and the browser MoQ demo, as one Worker that
+// serves the files in ./public and a small /api. Meet, which was at /meet,
+// is now its own app at meet.moqqy.com; the Worker sends old links there.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "moqqy",
@@ -38,22 +39,21 @@
   //                              without a token of their own
   //   TURNSTILE_SITE_KEY         the Turnstile widget's site key
   //   TURNSTILE_SECRET_KEY       the Turnstile widget's secret key
-  //   MOQQY_MEET_RELAY_TOKEN     publish token for Meet calls; without it Meet
-  //                              uses MOQQY_RELAY_PUB_SUB_TOKEN
   //
-  // Open publishing turns on only when the last three are all set. Creating
-  // a Meet meeting needs the two Turnstile keys; joining one needs nothing.
+  // Open publishing turns on only when the last three are all set.
 
   // How many broadcasts one visitor (IP address) may start per minute
   // without a token of their own. Counted per Cloudflare location.
   "ratelimits": [
     { "name": "PUBLISH_LIMIT", "namespace_id": "71001", "simple": { "limit": 3, "period": 60 } }
   ],
-  // Meet: one Durable Object per meeting, holding who is in the call and its
-  // chat (worker/meet.js). SQLite-backed, so it runs on the Workers Free plan.
-  "durable_objects": {
-    "bindings": [{ "name": "MEET_ROOM", "class_name": "MeetRoom" }]
-  },
-  "migrations": [{ "tag": "meet-v1", "new_sqlite_classes": ["MeetRoom"] }],
+  // Meet's Durable Object, one per meeting, lived here until Meet moved to
+  // meet.moqqy.com. Its migrations stay so Cloudflare can follow the
+  // history: meet-v1 made the class, meet-v2 deletes it and every meeting's
+  // stored people and chat.
+  "migrations": [
+    { "tag": "meet-v1", "new_sqlite_classes": ["MeetRoom"] },
+    { "tag": "meet-v2", "deleted_classes": ["MeetRoom"] }
+  ],
   "observability": { "enabled": true }
 }
