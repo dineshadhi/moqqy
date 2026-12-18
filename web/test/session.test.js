@@ -4,7 +4,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webTransportPair } from "./fake-webtransport.js";
-import { MoqSession, MoqError, RequestErrorCode, PublishDoneCode, fromUtf8, utf8, getKvp, SetupOption } from "../src/index.js";
+import {
+  MoqSession, MoqError, RequestErrorCode, PublishDoneCode, fromUtf8, utf8, getKvp, SetupOption,
+  Writer, Param, encodeFilter, encodeMessage, encodeSubgroupHeader, subgroupHeader,
+} from "../src/index.js";
 
 async function connected() {
   const [a, b] = webTransportPair();
@@ -177,6 +180,65 @@ test("a reset data stream loses its objects, not the session", async () => {
     if (seen.at(-1) === "next") break;
   }
   assert.equal(seen.at(-1), "next");
+  publisher.close();
+});
+
+test("an oversized or malformed data stream is dropped, not the session", async () => {
+  const [a, b] = webTransportPair();
+  const subscriber = new MoqSession(a, { role: "client" });
+  const publisher = new MoqSession(b, { role: "server" });
+  await Promise.all([subscriber.start(), publisher.start()]);
+  const track = publisher.publishTrack(["r"], "v");
+  const sub = await subscriber.subscribe(["r"], "v");
+  // Someone else's stream claiming a 17 MB object, then one of garbage.
+  const header = encodeSubgroupHeader(subgroupHeader(sub.alias, 9, "zero", 128));
+  for (const tail of [[0x00, ...new Writer().varint(17_000_000).finish()], [0x00, 0x05, 1]]) {
+    const w = (await b.createUnidirectionalStream()).getWriter();
+    await w.write(new Uint8Array([...header, ...tail]));
+  }
+  const junk = (await b.createUnidirectionalStream()).getWriter();
+  await junk.write(new Uint8Array([0x3f]));
+  await junk.close().catch(() => {}); // the receiver may have stopped reading it already
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(subscriber.closedReason, null, "the subscriber's session stays open");
+  const g = track.appendGroup();
+  g.write(utf8("next"));
+  g.close();
+  for await (const object of sub) {
+    assert.equal(fromUtf8(object.payload), "next");
+    break;
+  }
+  publisher.close();
+});
+
+test("a SUBSCRIBE whose asker stops reading ends that request, not the publisher's session", async () => {
+  const [a, b] = webTransportPair();
+  const publisher = new MoqSession(a, { role: "client" });
+  const relay = new MoqSession(b, { role: "server" });
+  await Promise.all([publisher.start(), relay.start()]);
+  const track = publisher.publishTrack(["r"], "v");
+  const { readable, writable } = await b.createBidirectionalStream();
+  readable.cancel("viewer left");
+  await writable.getWriter().write(
+    encodeMessage({
+      type: "SUBSCRIBE",
+      requestId: 1,
+      namespace: [utf8("r")],
+      name: utf8("v"),
+      params: [[Param.SUBSCRIPTION_FILTER, encodeFilter({ type: "next-group" })]],
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(publisher.closedReason, null, "the publisher's session stays open");
+  assert.equal(track.subscriberCount, 0, "the abandoned subscriber is not kept");
+  const sub = await relay.subscribe(["r"], "v");
+  const g = track.appendGroup();
+  g.write(utf8("still here"));
+  g.close();
+  for await (const object of sub) {
+    assert.equal(fromUtf8(object.payload), "still here");
+    break;
+  }
   publisher.close();
 });
 

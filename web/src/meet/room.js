@@ -100,7 +100,9 @@ export class Room extends Emitter {
    * @param {object} [options.camera]  camera encoding: maxWidth, maxHeight, fps, bitrate, keyframeInterval
    * @param {object} [options.screen]  screen encoding, the same fields
    * @param {object} [options.audio]   microphone encoding: bitrate
-   * @param {number} [options.maxReconnects]  failed connects in a row before giving up (default 12)
+   * @param {number} [options.maxReconnects]  failed connects in a row before giving up on joining (default 12)
+   * @param {number} [options.reconnectForMs] once in the call, how long to keep trying to reconnect while the
+   *                                           browser is online before giving up (default 10 minutes; offline time never counts)
    * @param {number} [options.mediaConnectTimeoutMs] media startup deadline, default 15000
    * @param {number} [options.mediaStallTimeoutMs] expected incoming media idle limit, default 15000
    * @param {object} [options.media]  replaces moqqy's media building blocks (see media.js), for tests or custom codecs
@@ -155,6 +157,7 @@ export class Room extends Emitter {
         url: this.url,
         WebSocket: this.options.WebSocket,
         maxFailures: this.options.maxReconnects ?? 12,
+        giveUpMs: this.options.reconnectForMs ?? 10 * 60_000,
         hello: () => this.#hello(),
       });
       this.#signaling = s;
@@ -291,7 +294,9 @@ export class Room extends Emitter {
     const moq = this.#moq;
     const fresh = (moq.session || moq.starting) && moq.startedAt >= this.#networkChangedAt && performance.now() - this.#networkChangedAt < 10_000;
     if (!previous) this.#startMedia();
-    else if (!fresh) this.#restartMedia();
+    // A new id (the server no longer held the old one) is a new media
+    // prefix: what was published under the old one must start over.
+    else if (!fresh || self.id !== previous) this.#restartMedia();
     // What changed while away (a mute, say) goes up again.
     this.#send({
       type: "update", mic: this.#micOn(), cam: this.#camOn(), hand: self.handRaised, media: this.#currentMedia(), mediaState: this.mediaState,

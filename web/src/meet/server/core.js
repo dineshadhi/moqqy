@@ -44,7 +44,31 @@ export const DEFAULTS = Object.freeze({
   chatKeptMs: 24 * HOUR,
   /** A room nobody has joined for this long is deleted. */
   roomKeptMs: 30 * 24 * HOUR,
+  /**
+   * How often one person may send each kind of message, as [burst, ms per
+   * refill]: chat 5 at once then one every 2 s, and so on. Past it, the
+   * message is dropped and the sender gets a "rate-limited" error. Chat
+   * lines are kept in storage, so `roomChat` also caps the whole room's
+   * text lines, however many people send them. null turns one off.
+   */
+  rateLimits: { chat: [5, 2000], update: [30, 200], signal: [30, 100], roomChat: [20, 1000] },
 });
+
+/**
+ * A token bucket: `burst` messages at once, then one more every `refillMs`.
+ * Takes one and returns true, or returns false when empty.
+ */
+function takeToken(buckets, key, limit, now) {
+  if (!limit) return true;
+  const [burst, refillMs] = limit;
+  let b = buckets.get(key);
+  if (!b) buckets.set(key, (b = { tokens: burst, at: now }));
+  b.tokens = Math.min(burst, b.tokens + (now - b.at) / refillMs);
+  b.at = now;
+  if (b.tokens < 1) return false;
+  b.tokens -= 1;
+  return true;
+}
 
 const chatKey = (id) => `chat:${String(id).padStart(12, "0")}`;
 
@@ -83,8 +107,19 @@ export class RoomCore {
   constructor({ storage, host, options = {}, now = Date.now }) {
     this.storage = storage;
     this.host = host;
-    this.options = { ...DEFAULTS, ...options };
+    this.options = { ...DEFAULTS, ...options, rateLimits: { ...DEFAULTS.rateLimits, ...(options.rateLimits ?? {}) } };
     this.now = now;
+  }
+
+  /** Message budgets, by "<person id>:<kind>". In memory: a restart refills them. */
+  #buckets = new Map();
+
+  #allowed(state, kind) {
+    return takeToken(this.#buckets, `${state.id}:${kind}`, this.options.rateLimits[kind], this.now());
+  }
+
+  #limited(conn, kind) {
+    this.send(conn, { type: "error", code: "rate-limited", message: `You are sending ${kind} messages too fast; some were dropped.` });
   }
 
   // --- Lifecycle ---------------------------------------------------------
@@ -193,9 +228,12 @@ export class RoomCore {
     const state = this.host.getState(conn) ?? {};
     if (m.type === "hello") return this.hello(conn, state, m);
     if (!state.id || state.left) return this.send(conn, { type: "error", code: "no-hello", message: "Say hello first." });
-    if (m.type === "update") return this.update(conn, state, m);
-    if (m.type === "chat") return this.chat(conn, state, m);
-    if (m.type === "signal") return this.signal(conn, state, m);
+    const kind = m.type === "update" || m.type === "chat" || m.type === "signal" ? m.type : null;
+    if (!kind) return;
+    if (!this.#allowed(state, kind)) return this.#limited(conn, kind);
+    if (kind === "update") return this.update(conn, state, m);
+    if (kind === "chat") return this.chat(conn, state, m);
+    return this.signal(conn, state, m);
   }
 
   async hello(conn, state, m) {
@@ -293,7 +331,11 @@ export class RoomCore {
 
   async chat(conn, state, m) {
     const text = cleanText(m.text);
-    if (text) await this.say("text", state.id, state.name, text);
+    if (!text) return;
+    // Each line is written to storage: cap the room as a whole too, so
+    // several connections cannot use up the deployment's writes.
+    if (!takeToken(this.#buckets, "room:chat", this.options.rateLimits.roomChat, this.now())) return this.#limited(conn, "chat");
+    await this.say("text", state.id, state.name, text);
   }
 
   /** Passes app data to one person (`to`) or everyone else. Not kept. */
@@ -422,6 +464,7 @@ export class RoomCore {
       await this.storage.delete(key);
       const id = key.slice(8);
       if (present.has(id)) continue;
+      for (const kind of ["chat", "update", "signal"]) this.#buckets.delete(`${id}:${kind}`);
       // Someone shown as away did not come back: now they have left.
       if (peer) this.broadcast({ type: "leave", id });
       await this.say("leave", id, name);

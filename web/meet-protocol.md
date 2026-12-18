@@ -25,7 +25,7 @@ The client opens `wss://<server>/<base>/<room>/ws`. Every message is one JSON ob
 | `leave` | `id`; and `away: true` with `graceMs` when the person's connection dropped (see Closing). A later `leave` without `away` means they are gone. |
 | `chat` | `message`: `{ id, at, kind, from, name, text }`. `kind` is `text`, `join` or `leave`; the room says join and leave lines itself. |
 | `signal` | `from`, `data`. |
-| `error` | `code`, `message`: a message was refused (`bad-message`, `too-long`, `no-hello`). The connection stays open. |
+| `error` | `code`, `message`: a message was refused (`bad-message`, `too-long`, `no-hello`, or `rate-limited` when a person sends chat, updates or signals faster than the server's `rateLimits`, or the room's chat is too busy). The connection stays open. |
 
 A person is `{ id, name, mic, cam, hand, media, mediaState, metadata, joinedAt }`. Ids are 8 hex digits. `media` lists the tracks they publish now, each with its run number: `{ "audio": 1765880000123, "video": 1765880004567 }`. `mediaState` is how their own media connection to the relay is doing, as they report it: `off`, `connecting`, `connected`, `reconnecting`, `failed` (the relay could not be reached; they keep trying) or `unsupported`, and `null` for a client that does not report it. Someone in the room whose `mediaState` is not `connected` can be neither seen nor heard, so apps should say so rather than show an empty tile.
 

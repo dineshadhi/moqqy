@@ -38,6 +38,8 @@ export class Signaling extends Emitter {
     hello,
     WebSocket = globalThis.WebSocket,
     maxFailures = 12,
+    giveUpMs = 10 * 60_000,
+    isOnline = () => globalThis.navigator?.onLine !== false,
     pingMs = 25_000,
     welcomeTimeoutMs = 10_000,
     reconnectTimeoutMs = 4_000,
@@ -48,6 +50,9 @@ export class Signaling extends Emitter {
     this.hello = hello;
     this.WebSocket = WebSocket;
     this.maxFailures = maxFailures;
+    this.giveUpMs = giveUpMs;
+    this.isOnline = isOnline;
+    this.failingSince = 0; // when the current run of failed connects began
     this.pingMs = pingMs;
     this.welcomeTimeoutMs = welcomeTimeoutMs;
     this.reconnectTimeoutMs = reconnectTimeoutMs;
@@ -110,6 +115,7 @@ export class Signaling extends Emitter {
         clearTimeout(this.welcomeTimer);
         this.welcomed = true;
         this.failures = 0;
+        this.failingSince = 0;
         this.setState("connected");
         this.emit("welcome", m);
       } else this.emit("message", m);
@@ -134,6 +140,12 @@ export class Signaling extends Emitter {
    * answer comes within `timeoutMs`, it reconnects.
    */
   check(timeoutMs = 4000) {
+    // Waiting to reconnect (backoff): the network may be back, try now.
+    if (!this.ws && this.timer && !this.ended) {
+      clearTimeout(this.timer);
+      this.timer = 0;
+      return this.connect();
+    }
     const ws = this.ws;
     if (!ws || ws.readyState !== OPEN || !this.answers || this.checker) return;
     try {
@@ -171,9 +183,29 @@ export class Signaling extends Emitter {
     const fatal = closeReason(code);
     if (fatal) return this.end(fatal);
     this.failures++;
-    if (this.failures > this.maxFailures) return this.end("unreachable");
+    if (!this.failingSince) this.failingSince = this.now();
+    if (this.givesUp()) return this.end("unreachable");
     this.setState(this.welcomed ? "reconnecting" : "connecting");
-    this.timer = setTimeout(() => this.connect(), this.backoff(this.failures));
+    this.timer = setTimeout(() => {
+      this.timer = 0;
+      this.connect();
+    }, this.backoff(this.failures));
+  }
+
+  /**
+   * Whether to stop reconnecting. Joining gives up after maxFailures
+   * failed connects in a row. Once in the call, a train tunnel or a lift
+   * should not end it: keep trying while the browser is offline, and give
+   * up only after giveUpMs of failing while it says it is online.
+   */
+  givesUp() {
+    if (this.failures <= this.maxFailures) return false;
+    if (!this.welcomed) return true;
+    if (!this.isOnline()) {
+      this.failingSince = this.now(); // offline time does not count
+      return false;
+    }
+    return this.now() - this.failingSince >= this.giveUpMs;
   }
 
   /** Sends a message; false if not connected right now. */

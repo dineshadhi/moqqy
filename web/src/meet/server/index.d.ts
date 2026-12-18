@@ -38,6 +38,17 @@ export interface RoomOptions {
   chatKeptMs?: number;
   /** A room nobody has joined for this long is deleted (default 30 days). */
   roomKeptMs?: number;
+  /**
+   * Token buckets per person (and, for roomChat, per room), as
+   * [burst, ms per token]; null turns one off. Going over gets an error
+   * with code "rate-limited" and the message is dropped.
+   */
+  rateLimits?: {
+    chat?: [number, number] | null;
+    update?: [number, number] | null;
+    signal?: [number, number] | null;
+    roomChat?: [number, number] | null;
+  };
 }
 export const DEFAULTS: Readonly<Required<RoomOptions>>;
 

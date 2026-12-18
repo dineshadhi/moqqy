@@ -240,8 +240,10 @@ export interface RoomOptions {
   camera?: Partial<VideoEncoding>;
   screen?: Partial<VideoEncoding>;
   audio?: Partial<AudioEncoding>;
-  /** Failed connects in a row before giving up (default 12). */
+  /** Failed connects in a row before giving up on joining (default 12). */
   maxReconnects?: number;
+  /** Once in the call, how long to keep reconnecting while the browser is online before giving up (default 600000 ms; offline time never counts). */
+  reconnectForMs?: number;
   /** Deadline for media connect/namespace/publisher startup (default 15000 ms). */
   mediaConnectTimeoutMs?: number;
   /** Restart if expected remote audio/camera media stops arriving (default 15000 ms). */

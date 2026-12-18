@@ -389,7 +389,12 @@ export class MoqSession {
       for (;;) {
         const { value, done } = await streams.read();
         if (done) return;
-        this.readRequest(value).catch((e) => this.fail(e));
+        // Only a malformed request is the peer's fault. A request stream
+        // that is reset, or whose asker stops reading (a viewer that left
+        // while the relay was asking), ends that request alone.
+        this.readRequest(value).catch((e) => {
+          if (e instanceof ProtocolError) this.fail(e);
+        });
       }
     } catch {
       // The session is closing.
@@ -431,10 +436,12 @@ export class MoqSession {
           return;
         }
       }
-    } catch (e) {
-      // A malformed stream is the peer's fault and ends the session; a
-      // reset one only loses the rest of its objects.
-      if (e instanceof ProtocolError) throw e;
+    } catch {
+      // A reset stream only loses the rest of its objects. So does a
+      // malformed one: data streams carry what other publishers sent
+      // through the relay, so one bad or oversized object from someone
+      // else must not close this whole session. Stop reading it.
+      reader.cancel();
     } finally {
       if (header) this.dataStreamEnded(header.trackAlias);
     }
@@ -528,8 +535,8 @@ export class MoqSession {
     // and the peer holds any that overtake SUBSCRIBE_OK.
     const served = { requestId: m.requestId, alias, writer, ended: false, streams: 0, open: new Set() };
     track.addSubscriber(served);
-    await writer.write(encodeMessage({ type: "SUBSCRIBE_OK", trackAlias: alias, params, trackProperties: [] }));
     try {
+      await writer.write(encodeMessage({ type: "SUBSCRIBE_OK", trackAlias: alias, params, trackProperties: [] }));
       for (;;) {
         const f = await reader.next(parseMessage);
         // A cancelled request (draft-18) throws here; UNSUBSCRIBE is what
@@ -537,7 +544,8 @@ export class MoqSession {
         if (!f || f.message.type === "UNSUBSCRIBE") break;
       }
     } catch {
-      // A broken request stream ends the subscription too.
+      // A broken request stream ends the subscription too, as does one
+      // whose asker stopped reading before SUBSCRIBE_OK went out.
     }
     track.removeSubscriber(served);
     writer.close().catch(() => {});
