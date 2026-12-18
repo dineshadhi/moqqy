@@ -7,6 +7,13 @@ break the API).
 
 ## [Unreleased]
 
+### Added
+
+- Meet: `openRelaySession(url)` opens the call's relay session before joining,
+  a real check that the relay can be reached, and a `Room` takes it as its
+  `relaySession` option. A room's info (`GET /api/meet/<room>`) now includes
+  `relay` for someone `authorizeJoin` lets in.
+
 ### Fixed
 
 - Meet replaces media connections after network changes, signaling recovery,

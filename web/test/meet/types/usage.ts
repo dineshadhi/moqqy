@@ -1,13 +1,15 @@
 // Not run: compiled by tsc (test/meet/types/tsconfig.json) so a change that
 // breaks moqqy meet's declarations for an app fails CI.
 
-import { Room, MeetError, parseCode, type RemoteParticipant, type RemoteTrack, type ChatMessage } from "../../../src/meet/index.js";
+import { Room, MeetError, openRelaySession, parseCode, type RemoteParticipant, type RemoteTrack, type ChatMessage } from "../../../src/meet/index.js";
 import { MemoryServer, RoomCore, MemoryStorage, type RoomHost } from "../../../src/meet/server/index.js";
 import { MeetRoom, createMeetHandler, createMeetRoom, verifyTurnstile } from "../../../src/meet/server/cloudflare.js";
 
 async function client(grid: HTMLElement) {
   const code = parseCode("https://example.com/meet/KFR-TMB-WAD");
-  const room = new Room({ url: `/api/meet/${code}/ws`, name: "Ada", metadata: { role: "host" }, camera: { bitrate: 600_000 }, mediaConnectTimeoutMs: 15000, mediaStallTimeoutMs: 15000 });
+  const relay = openRelaySession("https://relay.example/token", { timeoutMs: 10000 });
+  relay.ready.then(() => relay.state === "open", () => relay.error);
+  const room = new Room({ url: `/api/meet/${code}/ws`, name: "Ada", metadata: { role: "host" }, camera: { bitrate: 600_000 }, mediaConnectTimeoutMs: 15000, mediaStallTimeoutMs: 15000, relaySession: relay });
   const off = room.on("trackPublished", (track: RemoteTrack, p: RemoteParticipant) => {
     if (track.kind !== "audio") grid.append(track.attach());
     const name: string = p.name;

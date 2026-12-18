@@ -244,6 +244,22 @@ test("joining passes the relay URL and the join check's identity to the room", a
   assert.equal(notWs.status, 426);
 });
 
+test("a room's info gives the relay URL to someone allowed in, so the page can reach it before joining", async () => {
+  const env = { MEET_ROOM: fakeNamespace(), RELAY: "https://relay.test/secret" };
+  const meet = createMeetHandler({
+    relayUrl: (env, room) => `${env.RELAY}?room=${room}`,
+    authorizeJoin: async (request) => request.headers.get("Authorization") === "Bearer ok",
+  });
+  const { room } = await (await meet(new Request("https://a.test/api/meet", { method: "POST" }), env)).json();
+  const allowed = await (await meet(new Request(`https://a.test/api/meet/${room}`, { headers: { Authorization: "Bearer ok" } }), env)).json();
+  assert.equal(allowed.relay, `https://relay.test/secret?room=${room}`);
+  const refused = await (await meet(new Request(`https://a.test/api/meet/${room}`), env)).json();
+  assert.equal(refused.exists, true);
+  assert.equal(refused.relay, undefined);
+  const missing = await (await meet(new Request("https://a.test/api/meet/zzz-zzz-zzz", { headers: { Authorization: "Bearer ok" } }), env)).json();
+  assert.deepEqual(missing, { exists: false });
+});
+
 test("a refused join closes the socket with 4403", async () => {
   let closed = null;
   globalThis.WebSocketPair = class {

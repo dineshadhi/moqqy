@@ -33,6 +33,44 @@ import { LocalTrack } from "./tracks.js";
 import { Signaling } from "./signaling.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const IMPLEMENTATION = "moqqy-meet/1";
+
+/**
+ * Opens a MoQ session to the call's relay before joining: a real check that
+ * this browser and network can reach it, and a head start for the call.
+ * Hand the result to a Room as its `relaySession` option and the Room uses
+ * this session in place of opening its own, if it is still open by then.
+ *
+ *   const relay = openRelaySession(info.relay);   // info from GET /api/meet/<room>
+ *   relay.ready.then(() => hideWarning(), () => showWarning());
+ *   const room = new Room({ url, name, relaySession: relay });
+ *
+ * @param {string} url  the relay URL, as the room's info gives it
+ * @param {object} [options]
+ * @param {object} [options.media]  the same `media` option a Room takes (only `connect` is used)
+ * @param {number} [options.timeoutMs]  how long to wait for the session, default 15000
+ */
+export function openRelaySession(url, { media, timeoutMs } = {}) {
+  const connect = media?.connect ?? defaultMedia.connect;
+  const relay = { url: String(url ?? ""), state: "connecting", error: null, session: null, ready: null, used: false };
+  relay.ready = Promise.resolve().then(() => connect(relay.url, { implementation: IMPLEMENTATION, timeoutMs }));
+  relay.ready.then(
+    (session) => {
+      relay.session = session;
+      if (relay.state !== "closed") relay.state = "open";
+      const ended = () => { relay.state = "closed"; };
+      session.closed?.then?.(ended, ended);
+    },
+    (error) => { relay.state = "failed"; relay.error = error; },
+  );
+  /** Closes the session, unless a Room has taken it. */
+  relay.close = () => {
+    if (relay.used) return;
+    relay.state = "closed";
+    relay.ready.then((session) => session.close?.(0, "not used"), () => {});
+  };
+  return relay;
+}
 
 /** An error with a machine-readable reason, from join() and the error event. */
 export class MeetError extends Error {
@@ -91,6 +129,7 @@ export class Room extends Emitter {
   #mediaConnected = false; // media has connected at least once in this call
   #stallArmed = true; // a stall may restart media (once, until media arrives again)
   #awayTimers = new Map(); // id -> timer that drops someone away too long
+  #relaySession = null; // opened before joining, until the first media start takes it
 
   /**
    * @param {object} options
@@ -105,6 +144,8 @@ export class Room extends Emitter {
    *                                           browser is online before giving up (default 10 minutes; offline time never counts)
    * @param {number} [options.mediaConnectTimeoutMs] media startup deadline, default 15000
    * @param {number} [options.mediaStallTimeoutMs] expected incoming media idle limit, default 15000
+   * @param {object} [options.relaySession]  a session from openRelaySession(), used for media if it is still open
+   *                                          and for the relay this room hands out
    * @param {object} [options.media]  replaces moqqy's media building blocks (see media.js), for tests or custom codecs
    * @param {Function} [options.WebSocket]
    * @param {MediaDevices} [options.mediaDevices]
@@ -116,6 +157,7 @@ export class Room extends Emitter {
     this.#connectTimeoutMs = connectionTimeout(options.mediaConnectTimeoutMs);
     this.#stallTimeoutMs = connectionTimeout(options.mediaStallTimeoutMs);
     this.url = options.url;
+    this.#relaySession = options.relaySession ?? null;
     this.media = { ...defaultMedia, ...(options.media ?? {}) };
     this.mediaSupported = isMediaSupported() || typeof options.media?.connect === "function";
     this.encoding = {
@@ -221,6 +263,8 @@ export class Room extends Emitter {
   async leave() {
     if (this.#leaving) return;
     this.#leaving = true;
+    this.#relaySession?.close?.();
+    this.#relaySession = null;
     for (const kind of TRACKS) this.#deviceOps[kind]++;
     const signaling = this.#signaling;
     this.#stopMedia("left");
@@ -597,8 +641,8 @@ export class Room extends Emitter {
     if (this.mediaState !== "failed") this.#setMediaState(this.#mediaConnected ? "reconnecting" : "connecting");
     try {
       await withDeadline(async () => {
-        const session = await this.media.connect(this.relay, {
-          implementation: "moqqy-meet/1", signal: attempt.controller.signal, timeoutMs: this.#connectTimeoutMs,
+        const session = (await this.#takeRelaySession(current)) ?? await this.media.connect(this.relay, {
+          implementation: IMPLEMENTATION, signal: attempt.controller.signal, timeoutMs: this.#connectTimeoutMs,
         });
         // Custom media implementations may ignore cancellation and finish late.
         if (!current()) { session.close(0, "obsolete connection"); return; }
@@ -627,6 +671,32 @@ export class Room extends Emitter {
     } finally {
       if (moq.starting === attempt) moq.starting = null;
     }
+  }
+
+  /**
+   * The session opened before joining, once: when it went to this room's
+   * relay and is still open. Anything else is closed, and the Room opens its own.
+   */
+  async #takeRelaySession(current) {
+    const pre = this.#relaySession;
+    this.#relaySession = null;
+    if (!pre) return null;
+    if (pre.url !== this.relay) {
+      pre.close?.();
+      return null;
+    }
+    let session;
+    try {
+      session = await pre.ready;
+    } catch {
+      return null;
+    }
+    if (pre.state !== "open" || !current()) {
+      pre.close?.();
+      return null;
+    }
+    pre.used = true;
+    return session;
   }
 
   #watchMedia(session) {

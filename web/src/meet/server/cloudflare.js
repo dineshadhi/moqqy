@@ -148,7 +148,8 @@ function cleanIdentity(value) {
  *                    (default env.MOQ_RELAY_URL)
  *   authorizeCreate  async (request, env) => whether this request may make a room (default: yes)
  *   authorizeJoin    async (request, env, roomId) => false to refuse, true to allow, or
- *                    { name, metadata } to allow with an identity the person cannot change
+ *                    { name, metadata } to allow with an identity the person cannot change;
+ *                    also asked on GET /api/meet/<room>, which gives the relay URL only to someone allowed in
  *   roomIdPattern    which room ids are valid (default: meeting codes)
  *   customIds        whether POST may name its own room id ({ "id": "..." }) (default false)
  *   autoCreate       whether joining a room that does not exist makes it (default false)
@@ -215,7 +216,15 @@ export function createMeetHandler(options = {}) {
     }
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method not allowed" }, 405, { Allow: "GET" });
     const info = await stub(room).fetch("https://room/info");
-    return json(await info.json(), info.status);
+    const body = await info.json();
+    // The relay URL a person would get on joining, so the page can open the
+    // relay session before they join (openRelaySession): a real check that
+    // the relay can be reached, which the call then uses.
+    if (info.ok && body.exists && (await authorizeJoin(request, env, room, ctx))) {
+      const relay = await relayUrl(env, room, request);
+      if (relay) body.relay = relay;
+    }
+    return json(body, info.status);
   };
 }
 

@@ -77,6 +77,22 @@ and timers. Late results from obsolete attempts are closed and ignored.
 `MoqSession.connect()` also accepts `timeoutMs` (default 15000, covering
 WebTransport readiness and MoQ SETUP) and `signal` for cancellation.
 
+To check the relay before someone joins, and give the call a head start,
+open the session on the pre-join page and hand it to the `Room`. A room's
+info (`GET /api/meet/<room>`) includes `relay` for someone allowed in:
+
+```js
+import { Room, openRelaySession } from "/js/moqqy/meet/index.js";
+
+const info = await (await fetch("/api/meet/kfr-tmb-wad")).json();
+const relay = info.relay ? openRelaySession(info.relay) : null;
+relay?.ready.then(() => hideWarning(), () => showWarning());
+const room = new Room({ url: "/api/meet/kfr-tmb-wad/ws", name: "Asha", relaySession: relay });
+```
+
+The `Room` uses that session if it went to the relay the room hands out and
+is still open when media starts; otherwise it closes it and opens its own.
+
 The server side is sans-io. `server/core.js` has `RoomCore`, all the rules
 of a room (who is in it, names, camera and microphone state, raised hands,
 track runs, chat, signals, removing someone), driven by plain calls and

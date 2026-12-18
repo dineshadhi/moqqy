@@ -249,9 +249,31 @@ export interface RoomOptions {
   /** Restart if expected remote audio/camera media stops arriving (default 15000 ms). */
   mediaStallTimeoutMs?: number;
   media?: Partial<MediaBlocks>;
+  /** A session from openRelaySession(), used for media if it went to this room's relay and is still open. */
+  relaySession?: RelaySession;
   WebSocket?: typeof WebSocket;
   mediaDevices?: MediaDevices;
 }
+
+/** A relay session opened before joining, by openRelaySession(). */
+export interface RelaySession {
+  readonly url: string;
+  /** "open" once the session is up; "failed" if it could not be opened; "closed" once it ended. */
+  readonly state: "connecting" | "open" | "failed" | "closed";
+  readonly error: unknown;
+  /** Settles when the session is up, or rejects when it could not be opened. */
+  readonly ready: Promise<unknown>;
+  /** Whether a Room took it. */
+  readonly used: boolean;
+  /** Closes the session, unless a Room has taken it. */
+  close(): void;
+}
+
+/**
+ * Opens a MoQ session to the call's relay before joining: a real check that
+ * the relay can be reached, which a Room then uses as its `relaySession`.
+ */
+export function openRelaySession(url: string, options?: { media?: Partial<MediaBlocks>; timeoutMs?: number }): RelaySession;
 
 export interface RoomEvents extends Record<string, unknown[]> {
   connectionStateChanged: [state: ConnectionState];
