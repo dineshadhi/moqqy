@@ -23,30 +23,34 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y cmake clang
 
-      - name: Check the tag and prepare release notes
-        if: github.event_name == 'push'
+      - name: Resolve the release tag
+        id: version
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -er --arg name "$CRATE" '.packages[] | select(.name == $name) | .version')
-          if [ "$CRATE-v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Expected tag $CRATE-v$version"
+          tag="$CRATE-v$version"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Expected tag $tag"
             exit 1
           fi
-          awk -v heading="[$version]" '
-            $1 == "##" { capture = ($2 == heading); next }
-            capture && /^\[/ { exit }
-            capture { print }
-          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
-            echo "::error::Missing changelog notes for $version"
+          if git show-ref --verify --quiet "refs/tags/$tag" &&
+             [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]]; then
+            echo "::error::$tag already points to a different commit"
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Test both QUIC backends
         run: cargo test --locked -p "$CRATE" --all-features
@@ -67,10 +71,41 @@ jobs:
           fi
           cargo publish --locked -p "$CRATE"
 
+  # Retrying this job must never upload the crate a second time.
+  release:
+    needs: publish
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.publish.outputs.tag }}
+      VERSION: ${{ needs.publish.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
       - name: Create the GitHub release
-        if: github.event_name == 'push' && !inputs.dry_run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-            --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+            exit 0
+          fi
+
+          notes="$RUNNER_TEMP/notes.md"
+          awk -v heading="[$VERSION]" '
+            $1 == "##" { capture = ($2 == heading); next }
+            capture && /^\[/ { exit }
+            capture { print }
+          ' CHANGELOG.md > "$notes"
+
+          args=(--title "$CRATE $VERSION" --target "$GITHUB_SHA")
+          if grep -q '[^[:space:]]' "$notes"; then
+            args+=(--notes-file "$notes")
+          else
+            args+=(--generate-notes)
+          fi
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${args[@]}"
