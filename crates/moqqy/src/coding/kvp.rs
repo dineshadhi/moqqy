@@ -161,16 +161,24 @@ impl Kvps {
             .map(|(_, v)| v)
     }
 
-    fn sorted(&self) -> Vec<&(u64, Value)> {
-        let mut v: Vec<_> = self.0.iter().collect();
-        v.sort_by_key(|(k, _)| *k);
-        v
-    }
-
     /// Encode the pairs with no prefix.
     pub fn encode_pairs<B: BufMut>(&self, kind: KvpKind, buf: &mut B) -> Result<(), EncodeError> {
+        if self.0.is_sorted_by_key(|(key, _)| *key) {
+            return Self::encode_sorted(&self.0, kind, buf);
+        }
+        // Callers can construct the public tuple directly, bypassing the setters.
+        let mut pairs: Vec<_> = self.0.iter().collect();
+        pairs.sort_by_key(|(key, _)| *key);
+        Self::encode_sorted(pairs, kind, buf)
+    }
+
+    fn encode_sorted<'a>(
+        pairs: impl IntoIterator<Item = &'a (u64, Value)>,
+        kind: KvpKind,
+        buf: &mut impl BufMut,
+    ) -> Result<(), EncodeError> {
         let mut prev = 0u64;
-        for (key, value) in self.sorted() {
+        for (key, value) in pairs {
             (key - prev).encode(buf)?;
             prev = *key;
             match (kind.shape(*key), value) {
@@ -274,6 +282,9 @@ impl Kvps {
     pub fn encode_length_prefixed<B: BufMut>(&self, buf: &mut B) -> Result<(), EncodeError> {
         let mut tmp = Vec::new();
         self.encode_pairs(KvpKind::Generic, &mut tmp)?;
+        if tmp.len() > MAX_KVP_BYTES {
+            return Err(EncodeError::TooLarge("properties"));
+        }
         (tmp.len() as u64).encode(buf)?;
         buf.put_slice(&tmp);
         Ok(())
@@ -335,6 +346,18 @@ mod tests {
     }
 
     #[test]
+    fn unsorted_pairs_preserve_repeated_key_order() {
+        let pairs = Kvps(vec![
+            (4, Value::Int(1)),
+            (2, Value::Int(2)),
+            (4, Value::Int(3)),
+        ]);
+        let mut buf = Vec::new();
+        pairs.encode_pairs(KvpKind::Generic, &mut buf).unwrap();
+        assert_eq!(buf, [2, 2, 2, 1, 0, 3]);
+    }
+
+    #[test]
     fn repeated_keys_use_zero_delta() {
         let mut k = Kvps::new();
         k.push(3, Value::Bytes(b"a".to_vec()));
@@ -344,6 +367,18 @@ mod tests {
         assert_eq!(buf, vec![3, 1, b'a', 0, 1, b'b']);
         let d = Kvps::decode_to_end(&mut &buf[..], KvpKind::Generic).unwrap();
         assert_eq!(d.get_all(3).count(), 2);
+    }
+
+    #[test]
+    fn property_limit_includes_keys_and_lengths() {
+        let mut properties = Kvps::new();
+        properties.set_bytes(1, vec![0; MAX_KVP_BYTES]);
+        let mut buf = Vec::new();
+        assert!(matches!(
+            properties.encode_length_prefixed(&mut buf),
+            Err(EncodeError::TooLarge(_))
+        ));
+        assert!(buf.is_empty());
     }
 
     #[test]

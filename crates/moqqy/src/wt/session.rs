@@ -292,7 +292,7 @@ impl WtConnection {
         self.maybe_send_connect(ep)
     }
 
-    fn open_raw(&mut self, ep: &mut Endpoint, dir: Dir) -> Result<StreamId, H3Error> {
+    fn open_raw(&self, ep: &mut Endpoint, dir: Dir) -> Result<StreamId, H3Error> {
         match ep.open_stream(self.conn, dir) {
             Ok(Some(id)) => Ok(id),
             _ => Err(H3Error::Message("cannot open an HTTP/3 stream".into())),
@@ -302,9 +302,13 @@ impl WtConnection {
     /// Writes `bytes` to `id` ahead of anything else, keeping what does not
     /// fit for the next `Writable`.
     fn queue(&mut self, ep: &mut Endpoint, id: StreamId, bytes: Vec<u8>, fin: bool) {
-        let entry = self.prefix.entry(id).or_default();
-        entry.0.extend_from_slice(&bytes);
-        entry.1 |= fin;
+        self.prefix
+            .entry(id)
+            .and_modify(|(pending, finish)| {
+                pending.extend_from_slice(&bytes);
+                *finish |= fin;
+            })
+            .or_insert((bytes, fin));
         self.flush_prefix(ep, id);
     }
 
@@ -342,7 +346,7 @@ impl WtConnection {
         if s.get(h3::setting::ENABLE_CONNECT_PROTOCOL) != Some(1) || !s.supports_webtransport() {
             return Err(H3Error::Settings("server does not support WebTransport"));
         }
-        let Some(req) = self.request.clone() else {
+        let Some(req) = &self.request else {
             return Ok(());
         };
         let id = self.open_raw(ep, Dir::Bi)?;
@@ -374,6 +378,10 @@ impl WtConnection {
     }
 
     /// Reads until the stream's header can be parsed.
+    // A single read may contain only part of the session ID, or it may
+    // include the first MoQ object bytes. Keep the original prefix until
+    // both varints decode. Pass any suffix to wt_stream so read() returns
+    // it before asking QUIC for more bytes.
     fn classify(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), H3Error> {
         let mut chunk = [0u8; 64];
         loop {
@@ -382,40 +390,38 @@ impl WtConnection {
             };
             // Try to parse what we have.
             if let Some((ty, a)) = varint::decode(buf) {
-                let rest = buf[a..].to_vec();
-                if id.is_uni() {
-                    return self.classify_uni(ep, id, ty, rest);
-                }
-                match ty {
-                    frame::WEBTRANSPORT_STREAM => {
-                        if let Some((sid, b)) = varint::decode(&rest) {
-                            let data = rest[b..].to_vec();
+                match (id.is_uni(), ty) {
+                    (true, stream_type::WEBTRANSPORT) | (false, frame::WEBTRANSPORT_STREAM) => {
+                        if let Some((sid, b)) = varint::decode(&buf[a..]) {
+                            let data = buf.split_off(a + b);
                             self.incoming.remove(&id);
                             return self.wt_stream(ep, id, sid, data, false);
                         }
                     }
-                    frame::HEADERS if self.side == Side::Server => {
-                        let mut whole = buf.clone();
-                        if let Some((_, payload, used)) = h3::split_frame(&whole)? {
+                    (true, _) => {
+                        let rest = buf.split_off(a);
+                        return self.classify_uni(ep, id, ty, rest);
+                    }
+                    (false, frame::HEADERS) if self.side == Side::Server => {
+                        if let Some((_, payload, used)) = h3::split_frame(buf)? {
                             let req = ConnectRequest::decode(payload);
-                            whole.drain(..used);
+                            let rest = buf.split_off(used);
                             self.incoming.remove(&id);
-                            return self.on_request(ep, id, req, whole);
+                            return self.on_request(ep, id, req, rest);
                         }
                     }
-                    // Frames of unknown type, reserved ones included, are
-                    // ignored ahead of the request (RFC 9114, section 9).
-                    t if t != frame::DATA && t != frame::HEADERS => {
-                        if let Some(used) = h3::split_frame(buf)?.map(|f| f.2) {
-                            buf.drain(..used);
-                            continue;
-                        }
-                    }
-                    _ => {
+                    (false, frame::DATA | frame::HEADERS) => {
                         self.incoming.remove(&id);
                         let _ = ep.stop(self.conn, id, error::REQUEST_CANCELLED);
                         let _ = ep.reset(self.conn, id, error::REQUEST_CANCELLED);
                         return Ok(());
+                    }
+                    // Ignore unknown frames before the request (RFC 9114, section 9).
+                    (false, _) => {
+                        if let Some(used) = h3::split_frame(buf)?.map(|f| f.2) {
+                            buf.drain(..used);
+                            continue;
+                        }
                     }
                 }
             }
@@ -446,34 +452,6 @@ impl WtConnection {
                 self.incoming.insert(id, Incoming::Control(rest));
                 self.read_control(ep, id)
             }
-            stream_type::WEBTRANSPORT => match varint::decode(&rest) {
-                Some((sid, b)) => {
-                    let data = rest[b..].to_vec();
-                    self.incoming.remove(&id);
-                    self.wt_stream(ep, id, sid, data, false)
-                }
-                None => {
-                    // Keep the type byte(s) and wait for the session id.
-                    let mut again = Vec::new();
-                    varint::encode(ty, &mut again);
-                    again.extend_from_slice(&rest);
-                    self.incoming.insert(id, Incoming::Header(again));
-                    let mut chunk = [0u8; 16];
-                    match ep.read(self.conn, id, &mut chunk) {
-                        Ok(Read::Data(n)) => {
-                            if let Some(Incoming::Header(b)) = self.incoming.get_mut(&id) {
-                                b.extend_from_slice(&chunk[..n]);
-                            }
-                            self.classify(ep, id)
-                        }
-                        Ok(Read::Blocked) => Ok(()),
-                        _ => {
-                            self.incoming.remove(&id);
-                            Ok(())
-                        }
-                    }
-                }
-            },
             stream_type::QPACK_ENCODER | stream_type::QPACK_DECODER => {
                 self.incoming.insert(id, Incoming::Discard);
                 self.on_readable(ep, id)
@@ -494,12 +472,12 @@ impl WtConnection {
                 return Ok(());
             };
             let mut buf = std::mem::take(buf);
-            while let Some((ty, payload, used)) = h3::split_frame(&buf)? {
-                let payload = payload.to_vec();
-                buf.drain(..used);
+            let mut consumed = 0;
+            while let Some((ty, payload, used)) = h3::split_frame(&buf[consumed..])? {
+                consumed += used;
                 match (ty, self.peer_settings.is_some()) {
                     (frame::SETTINGS, false) => {
-                        self.peer_settings = Some(Settings::decode(&payload)?);
+                        self.peer_settings = Some(Settings::decode(payload)?);
                         self.maybe_send_connect(ep)?;
                     }
                     (frame::SETTINGS, true) => return Err(H3Error::UnexpectedFrame(ty)),
@@ -515,6 +493,7 @@ impl WtConnection {
                     _ => {}
                 }
             }
+            buf.drain(..consumed);
             let r = ep.read(self.conn, id, &mut chunk);
             if let Ok(Read::Data(n)) = r {
                 buf.extend_from_slice(&chunk[..n]);
@@ -651,12 +630,8 @@ impl WtConnection {
         loop {
             match ep.read(self.conn, id, &mut chunk) {
                 Ok(Read::Data(n)) => self.connect_buf.extend_from_slice(&chunk[..n]),
-                Ok(Read::Fin) => {
-                    fin = true;
-                    break;
-                }
                 Ok(Read::Blocked) => break,
-                Err(_) => {
+                Ok(Read::Fin) | Err(_) => {
                     fin = true;
                     break;
                 }

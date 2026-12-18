@@ -118,7 +118,7 @@ impl Fields {
 
 fn entry(i: u64) -> Result<(&'static str, &'static str), QpackError> {
     STATIC_TABLE
-        .get(i as usize)
+        .get(usize::try_from(i).map_err(|_| QpackError::BadIndex(i))?)
         .copied()
         .ok_or(QpackError::BadIndex(i))
 }

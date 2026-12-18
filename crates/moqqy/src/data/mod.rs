@@ -323,6 +323,11 @@ impl DataStreamDecoder {
         }
     }
 
+    // Decode headers through a temporary slice. A short read can consume
+    // several fields from that slice before discovering a missing field.
+    // Advance the real buffer only when the entire header is valid, so a
+    // retry starts at the same byte. Payloads are different: once the
+    // header gives their length, each available chunk can be delivered.
     fn step(&mut self) -> Result<Option<DataEvent>, DecodeError> {
         let mut view = &self.buf[..];
         match &mut self.state {

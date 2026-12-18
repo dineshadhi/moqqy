@@ -181,6 +181,13 @@ impl QuicheEndpoint {
     }
 
     /// Turns the connection's state into events.
+    ///
+    /// quiche exposes sets of streams that can make progress. A caller
+    /// may poll the endpoint repeatedly before consuming any stream data.
+    /// `known` records whether we have announced a peer stream, while
+    /// `notified` records the current readable interval. Draining a stream
+    /// to Blocked re-arms the latter. Keeping these separate lets a later
+    /// packet trigger Readable without creating a second StreamOpened.
     fn process(&mut self, h: u64) {
         let is_server = self.is_server;
         let Some(c) = self.conns.get_mut(&h) else {

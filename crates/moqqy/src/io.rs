@@ -103,14 +103,12 @@ impl Target {
     }
 
     /// The local address to bind for reaching `remote`.
-    pub(crate) fn local_for(&self, remote: SocketAddr) -> SocketAddr {
+    pub(crate) fn local_for(remote: SocketAddr) -> SocketAddr {
         if remote.is_ipv4() {
-            "0.0.0.0:0"
+            SocketAddr::from(([0; 4], 0))
         } else {
-            "[::]:0"
+            SocketAddr::from(([0; 8], 0))
         }
-        .parse()
-        .expect("literal")
     }
 
     /// Starts the QUIC handshake and makes the session.
@@ -166,6 +164,7 @@ pub(crate) fn pump_client(
     while let Some((h, e)) = ep.poll_event() {
         session.handle(ep, now, h, &e);
     }
+    session.handle_timeout(now);
     while let Some(e) = session.poll_event() {
         events.push_back(e);
     }
@@ -207,7 +206,7 @@ impl Client {
             Some(r) => r,
             None => resolve(&target.host, target.port)?,
         };
-        let sock = UdpSocket::bind(target.local_for(remote))?;
+        let sock = UdpSocket::bind(Target::local_for(remote))?;
         let (ep, session) = target.start(options, sock.local_addr()?, remote)?;
         let mut c = Client {
             io: Socket::new(sock),
@@ -275,7 +274,8 @@ impl Client {
     /// One turn: send, wait for a packet or a timer (at most `max`), then
     /// hand what happened to the session.
     fn drive(&mut self, max: Duration) -> Result<(), IoError> {
-        self.io.turn(&mut self.ep, max)?;
+        self.io
+            .turn(&mut self.ep, max, self.session.poll_timeout())?;
         self.pump();
         self.flush()
     }
@@ -321,11 +321,16 @@ impl Socket {
     /// Sends, then waits for a packet or the endpoint's next timer (at most
     /// `max`), and feeds the endpoint what arrived. The endpoint's events
     /// are left for the caller to take.
-    fn turn(&mut self, ep: &mut Endpoint, max: Duration) -> Result<(), IoError> {
+    fn turn(
+        &mut self,
+        ep: &mut Endpoint,
+        max: Duration,
+        session_deadline: Option<Instant>,
+    ) -> Result<(), IoError> {
         self.flush(ep)?;
         let now = Instant::now();
         let mut wait = max;
-        if let Some(t) = ep.poll_timeout() {
+        for t in ep.poll_timeout().into_iter().chain(session_deadline) {
             wait = wait.min(t.saturating_duration_since(now));
         }
         // Zero means "no timeout" to std; wait at least a millisecond.
@@ -492,7 +497,8 @@ impl Server {
                 self.flush()?;
                 return Ok(None);
             };
-            self.io.turn(&mut self.st.ep, left)?;
+            let deadline = self.st.next_session_deadline();
+            self.io.turn(&mut self.st.ep, left, deadline)?;
             self.st.pump();
             self.flush()?;
         }
@@ -529,6 +535,13 @@ impl ServerOptions {
 }
 
 impl ServerState {
+    pub(crate) fn next_session_deadline(&self) -> Option<Instant> {
+        self.sessions
+            .values()
+            .filter_map(Session::poll_timeout)
+            .min()
+    }
+
     pub(crate) fn new(local: SocketAddr, options: ServerOptions) -> Result<ServerState, IoError> {
         options.check()?;
         let mut alpn = Vec::new();
@@ -602,6 +615,10 @@ impl ServerState {
                     self.handshaking.insert(h, Vec::new());
                 }
                 Event::Connected => {
+                    // ALPN chooses the stream parser. Replay early events
+                    // only after the chosen transport sees Connected, in
+                    // the same order the backend delivered them. Otherwise
+                    // a WebTransport prefix could be read as MoQ SETUP.
                     let early = self.handshaking.remove(&h).unwrap_or_default();
                     let transport = match self.ep.alpn(h).as_deref() {
                         Some(a) if a == ALPN => Transport::quic(h),
@@ -637,6 +654,7 @@ impl ServerState {
             .sessions
             .iter_mut()
             .filter_map(|(&id, s)| {
+                s.handle_timeout(now);
                 while let Some(ev) = s.poll_event() {
                     self.events.push_back((id, ev));
                 }

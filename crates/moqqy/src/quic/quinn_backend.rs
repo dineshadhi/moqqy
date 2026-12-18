@@ -162,6 +162,13 @@ impl QuinnEndpoint {
 
     /// Moves endpoint events between the connection and the endpoint, then
     /// turns connection events into ours.
+    ///
+    /// Quinn has two event queues. The endpoint consumes connection-ID
+    /// and lifecycle updates and can immediately send work back to the
+    /// connection. Service that exchange before exposing application
+    /// events. A connection can report loss while QUIC still needs it
+    /// for draining, so reporting Closed and removing the handle are
+    /// separate operations.
     fn drive(&mut self, h: u64) {
         let Some(c) = self.conns.get_mut(&h) else {
             return;
@@ -209,11 +216,12 @@ impl QuinnEndpoint {
                         qp::Dir::Uni => Dir::Uni,
                     }),
                 )),
-                qp::Event::Stream(S::Finished { .. }) => {}
                 qp::Event::DatagramReceived => {
                     self.events.push_back((handle, Event::DatagramReceived))
                 }
-                qp::Event::HandshakeDataReady | qp::Event::DatagramsUnblocked => {}
+                qp::Event::Stream(S::Finished { .. })
+                | qp::Event::HandshakeDataReady
+                | qp::Event::DatagramsUnblocked => {}
             }
         }
         if c.conn.is_drained() {

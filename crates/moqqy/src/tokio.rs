@@ -95,6 +95,10 @@ impl Socket {
                 };
                 self.pending = Some((len, destination));
             }
+            // poll_transmit has already advanced QUIC's send state. Keep
+            // the packet in Socket across this await so dropping the future
+            // cannot overwrite it on the next flush. Once send_to succeeds
+            // there is no suspension point before clearing pending.
             let (len, destination) = self.pending.expect("set above");
             match self.sock.send_to(&self.out[..len], destination).await {
                 Ok(_) => {}
@@ -109,9 +113,13 @@ impl Socket {
     /// Sends, then waits for a packet or the endpoint's next timer, and
     /// feeds the endpoint what arrived. The endpoint's events are left for
     /// the caller to take. Cancel-safe.
-    async fn turn(&mut self, ep: &mut Endpoint) -> Result<(), IoError> {
+    async fn turn(
+        &mut self,
+        ep: &mut Endpoint,
+        session_deadline: Option<Instant>,
+    ) -> Result<(), IoError> {
         self.flush(ep).await?;
-        let timer = ep.poll_timeout();
+        let timer = ep.poll_timeout().into_iter().chain(session_deadline).min();
         let wake = async {
             match timer {
                 Some(t) => ::tokio::time::sleep_until(t.into()).await,
@@ -178,7 +186,7 @@ impl Client {
                 prefer_ipv4(&target.host, &addrs)?
             }
         };
-        let sock = UdpSocket::bind(target.local_for(remote)).await?;
+        let sock = UdpSocket::bind(Target::local_for(remote)).await?;
         let (ep, session) = target.start(options, sock.local_addr()?, remote)?;
         let mut c = Client {
             io: Socket::new(sock),
@@ -238,7 +246,9 @@ impl Client {
     }
 
     async fn drive(&mut self) -> Result<(), IoError> {
-        self.io.turn(&mut self.ep).await?;
+        self.io
+            .turn(&mut self.ep, self.session.poll_timeout())
+            .await?;
         pump_client(&mut self.ep, &mut self.session, &mut self.events);
         self.flush().await
     }
@@ -303,7 +313,8 @@ impl Server {
             if let Some(e) = self.st.events.pop_front() {
                 return Ok(e);
             }
-            self.io.turn(&mut self.st.ep).await?;
+            let deadline = self.st.next_session_deadline();
+            self.io.turn(&mut self.st.ep, deadline).await?;
             self.st.pump();
             self.flush().await?;
         }
