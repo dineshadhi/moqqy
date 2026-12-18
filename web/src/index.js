@@ -6,3 +6,4 @@ export * from "./data.js";
 export * from "./session.js";
 export * from "./media.js";
 export * from "./audio.js";
+export * from "./cipher.js";

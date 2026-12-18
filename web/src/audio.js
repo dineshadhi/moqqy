@@ -190,8 +190,9 @@ async function sampleSource(track, onSamples, onError) {
  * Mute with the media track's `enabled`: the track keeps running, silent.
  */
 export class AudioPublisher {
-  constructor(session, namespace, { bitrate = 64_000, track = AUDIO_TRACK, firstGroup = 0 } = {}) {
+  constructor(session, namespace, { bitrate = 64_000, track = AUDIO_TRACK, firstGroup = 0, cipher = null } = {}) {
     this.track = session.publishTrack(namespace, track);
+    this.track.cipher = cipher; // a MediaCipher encrypts every packet end to end
     this.track.nextGroup = firstGroup;
     this.track.priority = AUDIO_PRIORITY;
     this.bitrate = bitrate;
@@ -307,8 +308,9 @@ export class AudioPublisher {
  * shared Playout gives, so a VideoPlayer with the same Playout stays in step.
  */
 export class AudioPlayer {
-  constructor({ playout = new Playout() } = {}) {
+  constructor({ playout = new Playout(), cipher = null } = {}) {
     this.playout = playout;
+    this.cipher = cipher;
     this.ctx = new AudioContext({ latencyHint: "interactive" });
     this.gain = this.ctx.createGain();
     this.gain.connect(this.ctx.destination);
@@ -341,7 +343,7 @@ export class AudioPlayer {
   /** Subscribes to the broadcast's audio track. Rejects if it has none. */
   async play(session, namespace, track = AUDIO_TRACK) {
     this.ctx.resume().catch(() => {});
-    this.subscription = await session.subscribe(namespace, track, { filter: { type: "next-group" }, priority: AUDIO_PRIORITY });
+    this.subscription = await session.subscribe(namespace, track, { filter: { type: "next-group" }, priority: AUDIO_PRIORITY, cipher: this.cipher });
     this.subscription.onobject = (o) => this.onObject(o);
     return this.subscription;
   }

@@ -19,13 +19,14 @@ The client opens `wss://<server>/<base>/<room>/ws`. Every message is one JSON ob
 
 | Message | Fields |
 | --- | --- |
-| `welcome` | `v`, `room`, `self` (a person, with your id), `namespace` (the room's media namespace), `prefix` (yours), `relay` (the MoQ relay URL, or null for chat only), `peers` (everyone else, with those who are away marked `away: true` and given `graceMs`, the time left before they count as gone), `chat` (the last 200 lines), `resumeToken` (a secret for this connection only, 32 hex digits, that the client sends back when it reconnects). |
+| `welcome` | `v`, `room`, `self` (a person, with your id), `namespace` (the room's media namespace), `prefix` (yours), `relay` (the MoQ relay URL, or null for chat only), `peers` (everyone else, with those who are away marked `away: true` and given `graceMs`, the time left before they count as gone), `chat` (the last 200 lines), `resumeToken` (a secret for this connection only, 32 hex digits, that the client sends back when it reconnects), `mediaKey` (`{ epoch, key }`, the room's media key, 32 bytes as base64url; left out when the server's `encryptMedia` is off). |
 | `join` | `peer`, and `back: true` when it is someone reconnecting. |
 | `update` | `peer`, after any change to a person, yourself included. |
 | `leave` | `id`; and `away: true` with `graceMs` when the person's connection dropped (see Closing). A later `leave` without `away` means they are gone. |
 | `chat` | `message`: `{ id, at, kind, from, name, text }`. `kind` is `text`, `join` or `leave`; the room says join and leave lines itself. |
 | `signal` | `from`, `data`. |
-| `error` | `code`, `message`: a message was refused (`bad-message`, `too-long`, `no-hello`). The connection stays open. |
+| `key` | `epoch`, `key`: a new media key, sent to everyone left after someone is removed. |
+| `error` | `code`, `message`: a message was refused (`bad-message`, `too-long`, `no-hello`, or `rate-limited` when a person sends chat, updates or signals faster than the server's `rateLimits`, or the room's chat is too busy). The connection stays open. |
 
 A person is `{ id, name, mic, cam, hand, media, mediaState, metadata, joinedAt }`. Ids are 8 hex digits. `media` lists the tracks they publish now, each with its run number: `{ "audio": 1765880000123, "video": 1765880004567 }`. `mediaState` is how their own media connection to the relay is doing, as they report it: `off`, `connecting`, `connected`, `reconnecting`, `failed` (the relay could not be reached; they keep trying) or `unsupported`, and `null` for a client that does not report it. Someone in the room whose `mediaState` is not `connected` can be neither seen nor heard, so apps should say so rather than show an empty tile.
 
@@ -67,3 +68,15 @@ A track's **run** starts when it is published and ends when it stops. Each run s
 - **Media reconnect**: after a lost session the client connects again, publishes every track that is on as a new run, and updates `media`.
 
 Subscribers start at the latest group. A person's audio and video are played on one clock (moqqy's `Playout`), so pictures stay in step with sound.
+
+### Encryption
+
+A relay token lets anyone who holds it subscribe to and publish any track on that relay, and one token is usually shared by every call. So when the `welcome` carries a `mediaKey`, every object payload is sealed with AES-GCM (moqqy `web/src/cipher.js`) before it leaves the browser:
+
+```
+0xE5 | key epoch (u32, big endian) | 12-byte random IV | ciphertext + 16-byte tag
+```
+
+The associated data is `<namespace>\0<track>\0<group>\0<object id>`, so an object cannot be moved to another track or place. Players drop anything that does not open: objects from someone without the key, plain objects, and anything changed on the way. When someone is removed, the server makes a new key (the next epoch) and sends `key` to everyone else; senders switch at once, and players keep the last three keys so objects sealed just before the change still play. People who join later get the current key in their `welcome`.
+
+What a token holder without the key can still see: which calls exist (namespaces), their track names and object sizes and timing, and they can use the relay's bandwidth.

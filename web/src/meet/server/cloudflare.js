@@ -74,7 +74,9 @@ export function createMeetRoom(options = {}) {
       if (url.pathname === "/info") return json(await this.core.info());
       if (url.pathname === "/remove" && request.method === "POST") {
         const { id, reason } = await request.json().catch(() => ({}));
-        return json({ removed: this.core.remove(String(id ?? ""), reason ? String(reason).slice(0, 120) : undefined) });
+        const removed = this.core.remove(String(id ?? ""), reason ? String(reason).slice(0, 120) : undefined);
+        if (removed) await this.core.keyChange; // the others' new media key is out before this answers
+        return json({ removed });
       }
       if (url.pathname === "/ws") {
         if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "Expected a WebSocket." }, 426);

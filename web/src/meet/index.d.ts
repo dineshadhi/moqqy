@@ -240,8 +240,10 @@ export interface RoomOptions {
   camera?: Partial<VideoEncoding>;
   screen?: Partial<VideoEncoding>;
   audio?: Partial<AudioEncoding>;
-  /** Failed connects in a row before giving up (default 12). */
+  /** Failed connects in a row before giving up on joining (default 12). */
   maxReconnects?: number;
+  /** Once in the call, how long to keep reconnecting while the browser is online before giving up (default 600000 ms; offline time never counts). */
+  reconnectForMs?: number;
   /** Deadline for media connect/namespace/publisher startup (default 15000 ms). */
   mediaConnectTimeoutMs?: number;
   /** Restart if expected remote audio/camera media stops arriving (default 15000 ms). */
@@ -282,6 +284,11 @@ export class Room extends Emitter<RoomEvents> {
   readonly prefix: string | null;
   /** The MoQ relay URL the server gave, or null for chat only. */
   readonly relay: string | null;
+  /**
+   * Encrypts and opens pictures and sound end to end with the room's media
+   * key, once the server sends one; null while media goes as it is.
+   */
+  readonly mediaCipher: import("../cipher.js").MediaCipher | null;
   readonly connectionState: ConnectionState;
   readonly mediaState: MediaState;
   /** Failed media connects in a row; 0 once one works. */

@@ -38,6 +38,22 @@ export interface RoomOptions {
   chatKeptMs?: number;
   /** A room nobody has joined for this long is deleted (default 30 days). */
   roomKeptMs?: number;
+  /**
+   * Token buckets per person (and, for roomChat, per room), as
+   * [burst, ms per token]; null turns one off. Going over gets an error
+   * with code "rate-limited" and the message is dropped.
+   */
+  rateLimits?: {
+    chat?: [number, number] | null;
+    update?: [number, number] | null;
+    signal?: [number, number] | null;
+    roomChat?: [number, number] | null;
+  };
+  /**
+   * Give everyone a media key in the welcome, so media is encrypted end to
+   * end; removing someone changes it (default true).
+   */
+  encryptMedia?: boolean;
 }
 export const DEFAULTS: Readonly<Required<RoomOptions>>;
 
@@ -112,8 +128,14 @@ export class RoomCore<Conn = unknown> {
   closed(conn: Conn, code?: number): Promise<void>;
   /** People away within the grace time (for a welcome), except `except`. */
   away(except?: string | null): Promise<(PublicPeer & { away: true; graceMs: number })[]>;
-  /** Takes a person out; their client does not reconnect. */
+  /** Takes a person out; their client does not reconnect, and everyone else gets a new media key. */
   remove(id: string, reason?: string): boolean;
+  /** After remove(): settles once everyone else has the new media key. */
+  readonly keyChange?: Promise<void>;
+  /** The room's media key, made on first use; null when encryptMedia is off. */
+  mediaKey(): Promise<{ epoch: number; key: string } | null>;
+  /** Makes a new media key and sends it to everyone but `except`. */
+  rotateMediaKey(except?: Conn | null): Promise<{ epoch: number; key: string } | null>;
   recentChat(): Promise<ChatMessage[]>;
   say(kind: ChatMessage["kind"], from: string, name: string, text?: string): Promise<void>;
   clearChat(): Promise<void>;

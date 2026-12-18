@@ -119,6 +119,56 @@ test("it gives up after too many failures in a row", async () => {
   assert.equal(ended, "unreachable");
 });
 
+test("once in the call it keeps reconnecting while offline, and gives up only after giveUpMs online", async () => {
+  const { WS, sockets } = scripted();
+  let online = false;
+  const s = new Signaling({
+    url: "wss://a.test/ws", WebSocket: WS, hello: () => ({}), backoff: () => 1,
+    maxFailures: 2, giveUpMs: 1000, isOnline: () => online,
+  });
+  let clock = 0;
+  s.now = () => clock;
+  let ended = null;
+  s.on("ended", (r) => (ended = r));
+  s.connect();
+  sockets[0].open();
+  sockets[0].receive({ type: "welcome" });
+  sockets[0].drop();
+  // Twenty failed connects in a tunnel, a minute apart: still trying.
+  for (let i = 1; i <= 20; i++) {
+    await until(() => sockets.length === i + 1, `socket ${i + 1}`);
+    clock += 60_000;
+    sockets[i].drop();
+  }
+  assert.equal(ended, null);
+  assert.equal(s.state, "reconnecting");
+  // Online again but the server still cannot be reached: gives up after giveUpMs.
+  online = true;
+  let n = sockets.length;
+  await until(() => sockets.length === n + 1, "next socket");
+  sockets[n].drop();
+  assert.equal(ended, null, "not at once");
+  clock += 1000;
+  n = sockets.length;
+  await until(() => sockets.length === n + 1, "next socket");
+  sockets[n].drop();
+  assert.equal(ended, "unreachable");
+});
+
+test("check() reconnects at once while waiting out a backoff", async () => {
+  const { WS, sockets } = scripted();
+  const s = new Signaling({ url: "wss://a.test/ws", WebSocket: WS, hello: () => ({}), backoff: () => 60_000 });
+  s.connect();
+  sockets[0].open();
+  sockets[0].receive({ type: "welcome" });
+  sockets[0].drop();
+  await tick(5);
+  assert.equal(sockets.length, 1, "waiting out the backoff");
+  s.check(); // the browser says it is online again
+  assert.equal(sockets.length, 2);
+  s.close();
+});
+
 test("closing is a leave and stops reconnecting", async () => {
   const { WS, sockets } = scripted();
   const s = new Signaling({ url: "wss://a.test/ws", WebSocket: WS, hello: () => ({}), backoff: () => 1 });

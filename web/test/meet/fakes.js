@@ -169,9 +169,10 @@ class FakePublisher {
 }
 
 class FakePlayer {
-  constructor(target, { playout } = {}) {
+  constructor(target, { playout, cipher = null } = {}) {
     this.target = target;
     this.playout = playout;
+    this.cipher = cipher;
     this.stats = { frames: 0 };
     this.state = "running";
     this.gain = { gain: { value: 1 } };

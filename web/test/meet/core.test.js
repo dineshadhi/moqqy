@@ -132,7 +132,10 @@ test("chat is kept, trimmed and sent to people who join later", async () => {
   await r.message(ada, JSON.stringify({ type: "chat", text: "   " }));
   assert.equal(ada.last("chat").message.text, "hello");
   assert.equal(ada.all("chat").length, 2); // "joined" and "hello"
-  for (let i = 0; i < LIMITS.keepChat + 10; i++) await r.message(ada, JSON.stringify({ type: "chat", text: `m${i}` }));
+  for (let i = 0; i < LIMITS.keepChat + 10; i++) {
+    r.clock.now += 2000; // slower than the chat rate limit
+    await r.message(ada, JSON.stringify({ type: "chat", text: `m${i}` }));
+  }
   const stored = await r.storage.list({ prefix: "chat:" });
   assert.equal(stored.size, LIMITS.keepChat);
   const bob = await join(r, { name: "Bob" });
@@ -140,6 +143,44 @@ test("chat is kept, trimmed and sent to people who join later", async () => {
   assert.equal(chat.length, LIMITS.sendChat);
   assert.equal(chat.at(-1).text, `m${LIMITS.keepChat + 9}`);
   assert.ok(chat.every((m, i) => i === 0 || m.id === chat[i - 1].id + 1));
+});
+
+test("chat, updates and signals are rate limited per person, and chat per room", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  const before = (await r.storage.list({ prefix: "chat:" })).size;
+  for (let i = 0; i < 50; i++) await r.message(ada, JSON.stringify({ type: "chat", text: `spam ${i}` }));
+  const [burst, refillMs] = DEFAULTS.rateLimits.chat;
+  assert.equal((await r.storage.list({ prefix: "chat:" })).size - before, burst, "only the burst is kept");
+  assert.equal(bob.all("chat").filter((m) => m.message.kind === "text").length, burst);
+  assert.equal(ada.last("error").code, "rate-limited");
+  r.clock.now += refillMs;
+  await r.message(ada, JSON.stringify({ type: "chat", text: "later" }));
+  assert.equal(bob.last("chat").message.text, "later", "the budget refills");
+
+  const updates = bob.all("update").length;
+  for (let i = 0; i < 100; i++) await r.message(ada, JSON.stringify({ type: "update", hand: i % 2 === 0 }));
+  assert.equal(bob.all("update").length - updates, DEFAULTS.rateLimits.update[0]);
+  const signals = bob.all("signal").length;
+  for (let i = 0; i < 100; i++) await r.message(ada, JSON.stringify({ type: "signal", data: i }));
+  assert.equal(bob.all("signal").length - signals, DEFAULTS.rateLimits.signal[0]);
+
+  // Many people at once still cannot write chat faster than the room allows.
+  const crowd = [];
+  for (let i = 0; i < 8; i++) crowd.push(await join(r, { name: `P${i}` }));
+  r.clock.now += 60_000;
+  const lines = (await r.storage.list({ prefix: "chat:" })).size;
+  for (const c of crowd) for (let i = 0; i < 5; i++) await r.message(c, JSON.stringify({ type: "chat", text: "hi" }));
+  assert.equal((await r.storage.list({ prefix: "chat:" })).size - lines, DEFAULTS.rateLimits.roomChat[0]);
+});
+
+test("rate limits can be changed or turned off", async () => {
+  const r = await room({ options: { rateLimits: { chat: null, roomChat: null } } });
+  const ada = await join(r, { name: "Ada" });
+  for (let i = 0; i < 40; i++) await r.message(ada, JSON.stringify({ type: "chat", text: `m${i}` }));
+  assert.equal(ada.all("chat").filter((m) => m.message.kind === "text").length, 40);
+  assert.equal(ada.last("error"), undefined);
 });
 
 test("signals go to one person or everyone else, and are not kept", async () => {
@@ -409,4 +450,37 @@ test("each person's media state is shown to others, and only known states", asyn
   const cat = await join(r, { name: "Cat" });
   assert.equal(cat.last("welcome").self.mediaState, null);
   assert.equal(cat.last("welcome").peers.find((p) => p.id === bobId).mediaState, null);
+});
+
+test("everyone gets the room's media key, and removing someone gives the others a new one", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  const key = ada.last("welcome").mediaKey;
+  assert.equal(key.epoch, 0);
+  assert.equal(typeof key.key, "string");
+  assert.equal(Buffer.from(key.key, "base64url").length, 32);
+  assert.deepEqual(bob.last("welcome").mediaKey, key);
+
+  const cy = await join(r, { name: "Cy" });
+  assert.equal(r.core.remove(bob.last("welcome").self.id), true);
+  await r.closed(bob);
+  const next = ada.last("key");
+  assert.equal(next.epoch, 1);
+  assert.notEqual(next.key, key.key);
+  assert.deepEqual(cy.last("key"), next);
+  assert.equal(bob.last("key"), undefined);
+  // Someone joining later gets the new key.
+  const dee = await join(r, { name: "Dee" });
+  assert.deepEqual(dee.last("welcome").mediaKey, { epoch: 1, key: next.key });
+});
+
+test("media keys can be turned off", async () => {
+  const r = await room({ options: { encryptMedia: false } });
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  assert.equal(ada.last("welcome").mediaKey, undefined);
+  r.core.remove(bob.last("welcome").self.id);
+  await r.closed(bob);
+  assert.equal(ada.last("key"), undefined);
 });
