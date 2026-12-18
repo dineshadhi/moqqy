@@ -14,7 +14,7 @@
 //!
 //! Both are driven by passing them the session events they might care
 //! about; they say whether an event was theirs. They reach sessions through
-//! [`SessionSet`], which [`crate::io::Client`], [`crate::io::Server`] and
+//! [`SessionSet`], which `moqqy::io::Client`, `moqqy::io::Server` and
 //! [`One`] (a single session you drive yourself) implement.
 
 use crate::coding::{param, Kvps, Location, TrackNamespace};

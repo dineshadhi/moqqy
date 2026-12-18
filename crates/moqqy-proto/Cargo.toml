@@ -1,22 +1,18 @@
 [package]
-name = "moqqy"
-version.workspace = true
+name = "moqqy-proto"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Media over QUIC Transport (draft-ietf-moq-transport-18) in Rust: sans-io core, quinn and quiche backends, WebTransport and raw QUIC"
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation = "https://docs.rs/moqqy"
+documentation = "https://docs.rs/moqqy-proto"
 readme = "README.md"
 keywords = ["moq", "quic", "webtransport", "media", "sans-io"]
 categories = ["network-programming", "multimedia"]
-# Only what a user of the crate needs; the tests stay in the repo. README.md,
-# CHANGELOG.md, the licences and NOTICE are links to the copies at the
-# repository root, so there is one of each; cargo packages their contents.
 include = [
     "/src/**/*.rs",
-    "/examples/**/*.rs",
     "/README.md",
     "/CHANGELOG.md",
     "/LICENSE-APACHE",
@@ -24,20 +20,12 @@ include = [
     "/NOTICE",
 ]
 
-[package.metadata.docs.rs]
-# docs.rs builds the default quinn backend and the tokio drivers; quiche
-# needs cmake and clang for BoringSSL, which docs.rs builds cannot rely on.
-features = ["quinn", "tokio"]
-rustdoc-args = ["--cfg", "docsrs"]
-
 [features]
 default = ["quinn"]
 # QUIC backend: quinn's sans-io core (quinn-proto) with rustls + aws-lc-rs.
 quinn = ["dep:quinn-proto", "dep:rustls", "dep:webpki-roots"]
 # QUIC backend: Cloudflare quiche (BoringSSL).
-quiche = ["dep:quiche", "dep:boring", "dep:webpki-root-certs"]
-# Async drivers on tokio (`moqqy::tokio`).
-tokio = ["dep:tokio"]
+quiche = ["dep:rand", "dep:quiche", "dep:boring", "dep:webpki-root-certs"]
 
 [dependencies]
 bytes = "1"
@@ -45,7 +33,7 @@ thiserror = "2"
 tracing = "0.1"
 url = "2"
 rustls-pki-types = { version = "1", features = ["std"] }
-rand = "0.10"
+rand = { version = "0.10", optional = true }
 
 quinn-proto = { version = "0.11.13", optional = true, default-features = false, features = ["rustls-aws-lc-rs", "log"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "std", "logging"] }
@@ -54,19 +42,3 @@ webpki-roots = { version = "1", optional = true }
 quiche = { version = "0.30", optional = true }
 boring = { version = "5", optional = true }
 webpki-root-certs = { version = "1", optional = true }
-
-tokio = { version = "1.38", optional = true, default-features = false, features = ["net", "time", "macros"] }
-
-[dev-dependencies]
-rcgen = "0.14"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
-
-[[example]]
-name = "tokio_server"
-required-features = ["tokio"]
-
-[[example]]
-name = "tokio_client"
-required-features = ["tokio"]
-

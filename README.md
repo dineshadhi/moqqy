@@ -1,7 +1,7 @@
 # moqqy
 
-[![crates.io](https://img.shields.io/crates/v/moqqy.svg)](https://crates.io/crates/moqqy)
-[![docs.rs](https://img.shields.io/docsrs/moqqy)](https://docs.rs/moqqy)
+[![crates.io](https://img.shields.io/crates/v/moqqy-rs.svg)](https://crates.io/crates/moqqy-rs)
+[![docs.rs](https://img.shields.io/docsrs/moqqy-rs)](https://docs.rs/moqqy-rs)
 [![CI](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml)
 [![Live relay](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
@@ -31,6 +31,14 @@ Website and live video and audio demo: **[moqqy.com](https://moqqy.com)**
 * **Each backend keeps its own TLS.** quinn uses rustls with the aws-lc-rs
   provider; quiche uses its built-in BoringSSL. Certificates and keys are
   passed in once, as `rustls-pki-types` values, and each backend converts them.
+
+## Choosing a Rust crate
+
+Use `moqqy-rs` for blocking or Tokio sockets. Its library name is `moqqy`
+and it re-exports the protocol modules, so the examples below use
+`moqqy::io` and `moqqy::session` together. For an application that already
+owns the socket and event loop, depend directly on `moqqy-proto` and import
+`moqqy_proto::quic` and `moqqy_proto::session`.
 
 ## Quick start
 
@@ -156,7 +164,7 @@ replaces `poll(timeout)`; it is cancel-safe, so it sits in a
 anything. Nothing is spawned, and any runtime flavour works.
 
 ```toml
-moqqy = { version = "0.2", features = ["tokio"] }
+moqqy = { package = "moqqy-rs", version = "0.2", features = ["tokio"] }
 ```
 
 ```rust,ignore
@@ -294,7 +302,8 @@ and moqqy.com, each in its own top-level folder:
 
 | Folder | What it is |
 |--------|------------|
-| [`crates/moqqy`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy) | This crate: the sans-io core, both QUIC backends, `io`, `tokio`, `pubsub` and `relay`, with its tests and examples |
+| [`crates/moqqy-proto`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-proto) | Sans-I/O core, both QUIC backends, WebTransport, sessions, pub/sub and relay |
+| [`crates/moqqy-rs`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-rs) | Blocking and Tokio drivers, protocol re-exports, integration tests and examples |
 | [`crates/moqqy-relay`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-relay) | The relay program built on `moqqy::relay` (not published) |
 | [`interop`](https://github.com/dineshadhi/moqqy/tree/main/interop) | Everything for the MoQ interop runner: the test client it drives, the Docker images and the report script |
 | [`web`](https://github.com/dineshadhi/moqqy/tree/main/web) | moqqy in the browser: the JavaScript MoQ client over WebTransport and the WebCodecs video and audio publishers and players |
