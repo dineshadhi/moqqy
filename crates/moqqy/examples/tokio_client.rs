@@ -15,84 +15,23 @@
 //! `--ca file.pem`.
 
 use moqqy::coding::{Kvps, TrackNamespace};
-use moqqy::io::ClientOptions;
 use moqqy::message::SubscriptionFilter;
 use moqqy::pubsub::{Publisher, PublisherEvent, Subscriber, SubscriberEvent};
-use moqqy::quic::Backend;
 use moqqy::session::SessionEvent;
 use moqqy::tokio::Client;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::time::Sleep;
 
-struct Args {
-    role: String,
-    url: String,
-    backend: Option<Backend>,
-    namespace: String,
-    seconds: Option<u64>,
-    ca: Option<String>,
-}
-
-fn args() -> Args {
-    let mut it = std::env::args().skip(1);
-    let usage = "usage: tokio_client (pub|sub) <url> [--backend quinn|quiche] [--namespace ns] \
-                 [--seconds n] [--ca pem]";
-    let role = it.next().expect(usage);
-    let url = it.next().expect(usage);
-    let mut a = Args {
-        role,
-        url,
-        backend: None,
-        namespace: "moqqy/clock".into(),
-        seconds: None,
-        ca: None,
-    };
-    while let Some(flag) = it.next() {
-        let v = it.next().expect(usage);
-        match flag.as_str() {
-            "--backend" => {
-                a.backend = Some(
-                    Backend::all()
-                        .into_iter()
-                        .find(|b| b.name() == v)
-                        .unwrap_or_else(|| panic!("backend {v} is not built in")),
-                )
-            }
-            "--namespace" => a.namespace = v,
-            "--seconds" => a.seconds = Some(v.parse().expect("--seconds takes a number")),
-            "--ca" => a.ca = Some(v),
-            _ => panic!("{usage}"),
-        }
-    }
-    a
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
+#[path = "common/client.rs"]
+mod client;
+use client::unix_now;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let a = args();
-    let extra_roots = match &a.ca {
-        Some(path) => {
-            use rustls_pki_types::{pem::PemObject, CertificateDer};
-            CertificateDer::pem_file_iter(path)
-                .expect("read --ca")
-                .collect::<Result<Vec<_>, _>>()
-                .expect("parse --ca")
-        }
-        None => Vec::new(),
-    };
-    let options = ClientOptions {
-        backend: a.backend,
-        extra_roots,
-        ..Default::default()
-    };
-    let mut c = Client::connect(&a.url, options, Duration::from_secs(10))
+    let usage = "usage: tokio_client (pub|sub) <url> [--backend quinn|quiche] [--namespace ns] \
+                 [--seconds n] [--ca pem]";
+    let a = client::args(usage);
+    let mut c = Client::connect(&a.url, a.options(), Duration::from_secs(10))
         .await
         .expect("connect");
     let ns = TrackNamespace::from_path(&a.namespace);

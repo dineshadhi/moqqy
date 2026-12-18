@@ -132,6 +132,10 @@ fn write_frame<B: BufMut>(buf: &mut B, ty: u64, payload: &[u8]) -> Result<(), En
 }
 
 /// Turns a short read inside a complete payload into a malformed-message error.
+///
+/// Once split_frame has isolated the declared payload, later bytes belong
+/// to the next message. Retrying a short field read here would stall the
+/// stream even if the peer sent another complete message immediately.
 fn in_payload<T>(r: Result<T, DecodeError>) -> Result<T, DecodeError> {
     r.map_err(|e| match e {
         DecodeError::Short => DecodeError::Invalid("message payload too short"),

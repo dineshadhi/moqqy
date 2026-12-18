@@ -18,6 +18,34 @@
 //!   serve get REQUEST_ERROR NOT_SUPPORTED.
 //! * Objects on subgroup streams and in datagrams, both ways, and on FETCH
 //!   response streams.
+//!
+//! # Following an object across streams
+//!
+//! QUIC orders bytes within one stream. SUBSCRIBE_OK and PUBLISH_DONE
+//! share the request stream, while objects travel separately. An object
+//! can beat the first reply or arrive after the final one. Three
+//! identifiers tie the pieces together.
+//!
+//! * The QUIC stream ID selects a decoder and its partial input.
+//! * The request ID identifies the subscription on this connection.
+//! * The track alias appears on data streams and datagrams. SUBSCRIBE_OK
+//!   supplies the mapping back to the request ID.
+//!
+//! An object can arrive while that mapping is unknown. The session holds
+//! a bounded number of early objects and retries the mapping after an
+//! answer. At the other end of the subscription, PUBLISH_DONE declares
+//! how many streams to expect. The session tracks both streams seen and
+//! streams still open. Zero open streams alone can also mean the first
+//! stream has yet to arrive. The grace timer bounds this wait.
+//!
+//! # Driving a session without a socket driver
+//!
+//! Route each [`Event`] by connection handle, call [`Session::handle`],
+//! then drain [`Session::poll_event`]. Application replies may queue
+//! output, so drain [`Endpoint::poll_transmit`] before sleeping. Wake for
+//! incoming packets or the earliest endpoint, session, or relay deadline.
+//! Use one monotonic clock for all three. After a timer fires, drain events
+//! and transmits again, even if no packet arrived.
 
 mod transport;
 
@@ -394,6 +422,25 @@ struct InData {
     fetch_current: Option<(FetchObject, Vec<Bytes>)>,
 }
 
+impl InData {
+    fn subgroup_object(&self, oh: ObjectHeader, payload: Bytes) -> ReceivedObject {
+        let h = self.header.as_ref().expect("header before objects");
+        ReceivedObject {
+            track_alias: h.track_alias,
+            request_id: None,
+            group_id: h.group_id,
+            subgroup_id: self.subgroup_id,
+            object_id: oh.object_id,
+            publisher_priority: h.publisher_priority,
+            properties: oh.properties,
+            payload,
+            status: oh.status,
+            datagram: false,
+            end_of_group: false,
+        }
+    }
+}
+
 /// Joins payload chunks, without copying when there is only one.
 fn join_payload(mut chunks: Vec<Bytes>) -> Bytes {
     match chunks.len() {
@@ -544,6 +591,25 @@ impl Session {
 
     pub fn is_closed(&self) -> bool {
         self.state == State::Closed
+    }
+
+    /// The next session deadline, independent of QUIC's loss and idle timers.
+    ///
+    /// A sans-I/O driver should wake at the earlier of this deadline and
+    /// [`Endpoint::poll_timeout`]. The blocking and Tokio drivers do this
+    /// automatically. No timer is needed while all stream counts agree.
+    pub fn poll_timeout(&self) -> Option<Instant> {
+        self.pending_done.iter().filter_map(|p| p.deadline).min()
+    }
+
+    /// Releases overdue PUBLISH_DONE events even on a quiet connection.
+    /// Drain [`Session::poll_event`] after calling this with the same clock
+    /// used for [`Session::handle`].
+    pub fn handle_timeout(&mut self, now: Instant) {
+        if self.poll_timeout().is_some_and(|deadline| deadline <= now) {
+            self.now = Some(now);
+            self.release_done();
+        }
     }
 
     pub fn poll_event(&mut self) -> Option<SessionEvent> {
@@ -863,6 +929,7 @@ impl Session {
                 Err(_) => {
                     // A reset data stream just ends; objects already seen stand.
                     self.data_stream_ended(id);
+                    self.transport.forget(id);
                     return Ok(());
                 }
             }
@@ -898,29 +965,13 @@ impl Session {
                     d.header = Some(h);
                 }
                 DataEvent::Object(oh) => {
-                    if d.subgroup_id.is_none() {
-                        d.subgroup_id = Some(oh.object_id);
-                    }
-                    if oh.payload_len as usize > MAX_OBJECT {
+                    d.subgroup_id.get_or_insert(oh.object_id);
+                    if oh.payload_len > MAX_OBJECT as u64 {
                         failed = Some("object too large".into());
                         break;
                     }
                     if oh.status.is_some() || oh.payload_len == 0 {
-                        let h = d.header.as_ref().expect("header before objects");
-                        let obj = ReceivedObject {
-                            track_alias: h.track_alias,
-                            request_id: None,
-                            group_id: h.group_id,
-                            subgroup_id: d.subgroup_id,
-                            object_id: oh.object_id,
-                            publisher_priority: h.publisher_priority,
-                            properties: oh.properties,
-                            payload: Bytes::new(),
-                            status: oh.status,
-                            datagram: false,
-                            end_of_group: false,
-                        };
-                        got.push(obj);
+                        got.push(d.subgroup_object(oh, Bytes::new()));
                     } else {
                         // Chunks are kept as they come: the declared length
                         // is the peer's word, so nothing is reserved for it.
@@ -940,20 +991,8 @@ impl Session {
                     }
                 }
                 DataEvent::ObjectEnd => {
-                    if let (Some((oh, chunks)), Some(h)) = (d.current.take(), d.header.as_ref()) {
-                        got.push(ReceivedObject {
-                            track_alias: h.track_alias,
-                            request_id: None,
-                            group_id: h.group_id,
-                            subgroup_id: d.subgroup_id,
-                            object_id: oh.object_id,
-                            publisher_priority: h.publisher_priority,
-                            properties: oh.properties,
-                            payload: join_payload(chunks),
-                            status: None,
-                            datagram: false,
-                            end_of_group: false,
-                        });
+                    if let Some((oh, chunks)) = d.current.take() {
+                        got.push(d.subgroup_object(oh, join_payload(chunks)));
                     }
                 }
                 DataEvent::Fetch { request_id } => {
@@ -968,7 +1007,7 @@ impl Session {
                     let Some(rid) = d.fetch else { continue };
                     match rec {
                         FetchRecord::Object(o) => {
-                            if o.payload_len as usize > MAX_OBJECT {
+                            if o.payload_len > MAX_OBJECT as u64 {
                                 failed = Some("object too large".into());
                                 break;
                             }
@@ -1033,6 +1072,24 @@ impl Session {
     }
 
     /// The response stream of a FETCH of ours ended.
+    // The request and its response use different QUIC streams. A reset
+    // or refusal can race with a partially decoded object. Remove the
+    // request first so a late response header cannot attach to it. Drop
+    // existing decoders directly since normal EOF would emit FetchDone.
+    fn discard_incoming_fetch(&mut self, ep: &mut Endpoint, rid: u64) {
+        if self.fetches_in.remove(&rid).is_none() {
+            return;
+        }
+        self.data_in.retain(|&id, data| {
+            if data.fetch != Some(rid) {
+                return true;
+            }
+            let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
+            self.transport.forget(id);
+            false
+        });
+    }
+
     fn fetch_ended(&mut self, rid: u64, complete: bool) {
         if self.fetches_in.remove(&rid).is_none() {
             return;
@@ -1193,6 +1250,7 @@ impl Session {
         let keep = !reset
             && (r.kind == ReqKind::Fetched
                 || (r.kind == ReqKind::Fetch
+                    && r.answered
                     && rid.is_some_and(|r| self.fetches_in.contains_key(&r))));
         if keep {
             if let Some(r) = self.requests.get_mut(&id) {
@@ -1203,6 +1261,9 @@ impl Session {
         }
         let r = self.requests.remove(&id).expect("request");
         let Some(rid) = rid else { return };
+        if r.kind == ReqKind::Fetch {
+            self.discard_incoming_fetch(ep, rid);
+        }
         if r.kind == ReqKind::Fetched {
             if let Some((stream, _)) = self.fetches_out.remove(&rid) {
                 self.discard_output(stream);
@@ -1219,7 +1280,10 @@ impl Session {
             ReqKind::NamespacePublished => SessionEvent::NamespaceDone { request_id: rid },
             _ => SessionEvent::RequestClosed { request_id: rid },
         };
-        if !r.done {
+        // A FETCH data FIN can arrive before the publisher answers. In
+        // that order, FetchDone ended the data, but the application still
+        // needs to know that FETCH_OK will never arrive.
+        if !r.done || (r.kind == ReqKind::Fetch && !r.answered) {
             self.events.push_back(ev);
         }
         self.forget_alias(rid);
@@ -1506,7 +1570,7 @@ impl Session {
         }
         if ends && kind == ReqKind::Fetch {
             // Objects already on their way are dropped with the request.
-            self.fetches_in.remove(&rid);
+            self.discard_incoming_fetch(ep, rid);
         }
         if fetch_over {
             self.finish(ep, id);
@@ -1546,6 +1610,11 @@ impl Session {
     // Output plumbing
     // ---------------------------------------------------------------
 
+    // Each queued slice counts against both its stream and the session,
+    // even when Bytes shares the underlying allocation with other clients.
+    // A short write releases only its accepted prefix. A reset releases
+    // the remaining length exactly once through discard_output. FIN has
+    // no byte cost but must survive a blocked write, including empty FIN.
     fn queue_output(&mut self, id: StreamId, data: Bytes, fin: bool) {
         let o = self.out.entry(id).or_default();
         if !data.is_empty() {
@@ -1743,18 +1812,7 @@ impl Session {
         let _ = self.transport.reset(ep, id, reset_code::CANCELLED);
         let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
         self.transport.forget(id);
-        if self.fetches_in.remove(&request_id).is_some() {
-            let streams: Vec<StreamId> = self
-                .data_in
-                .iter()
-                .filter(|(_, d)| d.fetch == Some(request_id))
-                .map(|(s, _)| *s)
-                .collect();
-            for s in streams {
-                self.data_in.remove(&s);
-                let _ = self.transport.stop(ep, s, reset_code::CANCELLED);
-            }
-        }
+        self.discard_incoming_fetch(ep, request_id);
         if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
             self.discard_output(stream);
             let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
@@ -2295,9 +2353,52 @@ impl Session {
 }
 
 #[cfg(test)]
-mod output_accounting_tests {
+mod tests {
     use super::*;
     use crate::quic::{Backend, ClientConfig, ConnectionHandle};
+
+    #[test]
+    fn fetch_waits_for_data_only_after_an_answer_and_clean_fin() {
+        for backend in Backend::all() {
+            let mut ep = Endpoint::client(
+                backend,
+                "127.0.0.1:0".parse().unwrap(),
+                ClientConfig::new(vec![ALPN.to_vec()]),
+            )
+            .unwrap();
+            for (answered, reset) in [(false, false), (false, true), (true, true), (true, false)] {
+                let mut session = Session::client(
+                    Transport::quic(ConnectionHandle(999)),
+                    SessionConfig::default(),
+                );
+                let id = StreamId(0);
+                session.requests.insert(
+                    id,
+                    ReqStream {
+                        request_id: Some(0),
+                        kind: ReqKind::Fetch,
+                        inbuf: Vec::new(),
+                        answered,
+                        done: false,
+                        peer_ended: false,
+                    },
+                );
+                session.by_request.insert(0, id);
+                session.fetches_in.insert(0, GroupOrder::Ascending);
+                session.request_gone(&mut ep, id, reset);
+                let waiting = answered && !reset;
+                assert_eq!(session.fetches_in.contains_key(&0), waiting);
+                assert_eq!(session.by_request.contains_key(&0), waiting);
+                assert_eq!(
+                    matches!(
+                        session.poll_event(),
+                        Some(SessionEvent::RequestClosed { request_id: 0 })
+                    ),
+                    !waiting
+                );
+            }
+        }
+    }
 
     #[test]
     fn queued_totals_cover_shared_payloads_empty_fin_discard_and_write_errors() {

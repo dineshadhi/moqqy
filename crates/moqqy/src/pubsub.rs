@@ -221,6 +221,10 @@ pub struct Publisher {
     namespace: TrackNamespace,
     join_at: JoinAt,
     tracks: BTreeMap<Vec<u8>, Track>,
+    // Each entry belongs to exactly one by_track set. Session teardown
+    // walks a contiguous range in subs, while a group change walks only
+    // the affected track. Update both indexes together in insert_sub and
+    // remove_sub. end_track takes the entire set before removing its rows.
     subs: BTreeMap<(SessionId, u64), Sub>,
     by_track: BTreeMap<Vec<u8>, BTreeSet<(SessionId, u64)>>,
     /// PUBLISH_NAMESPACE requests in flight: session -> request id.
@@ -635,9 +639,8 @@ impl Publisher {
     pub fn forget_session(&mut self, session: SessionId) {
         let keys: Vec<_> = self
             .subs
-            .keys()
-            .filter(|(id, _)| *id == session)
-            .copied()
+            .range((session, 0)..=(session, u64::MAX))
+            .map(|(&key, _)| key)
             .collect();
         for key in keys {
             self.remove_sub(&key);
@@ -670,22 +673,24 @@ impl Publisher {
         let Some(track) = self.tracks.get(name) else {
             return reject(request_error::DOES_NOT_EXIST, "no such track");
         };
-        let filter = match params.subscription_filter() {
-            Ok(f) => f,
-            Err(_) => return reject(request_error::INVALID_RANGE, "bad filter"),
+        let Ok(filter) = params.subscription_filter() else {
+            return reject(request_error::INVALID_RANGE, "bad filter");
         };
         let current = track.group;
-        if current == Some(u64::MAX) && matches!(filter, Some(SubscriptionFilter::NextGroupStart)) {
-            return reject(request_error::INVALID_RANGE, "group id space exhausted");
-        }
-        let next_group = current
-            .unwrap_or(0)
-            .saturating_add(u64::from(current.is_some()));
         let largest = current
             .and_then(|g| (track.next_object > 0).then(|| Location::new(g, track.next_object - 1)));
         let at_current = |object: u64| current.map_or((0, 0), |g| (g, object));
         let ((start_group, start_object), end_group) = match filter {
-            Some(SubscriptionFilter::NextGroupStart) => ((next_group, 0), None),
+            Some(SubscriptionFilter::NextGroupStart) => {
+                let next_group = match current {
+                    None => 0,
+                    Some(u64::MAX) => {
+                        return reject(request_error::INVALID_RANGE, "group id space exhausted")
+                    }
+                    Some(group) => group + 1,
+                };
+                ((next_group, 0), None)
+            }
             Some(SubscriptionFilter::AbsoluteStart(l)) => (clamp(l, current), None),
             Some(SubscriptionFilter::AbsoluteRange { start, end_group }) => {
                 (clamp(start, current), Some(end_group))
@@ -1091,7 +1096,11 @@ impl Publisher {
         t.before = t.largest.filter(|l| l.group < group).max(t.before);
         t.progress.retain(|&(g, _), _| g >= oldest);
         let mut ended = Vec::new();
-        for (&(session, rid), sub) in self.subs.iter_mut().filter(|(_, s)| s.track == track) {
+        for &(session, rid) in self.by_track.get(track).into_iter().flatten() {
+            let sub = self
+                .subs
+                .get_mut(&(session, rid))
+                .expect("indexed subscriber");
             let Some((s, ep)) = sessions.session(session) else {
                 ended.push((session, rid));
                 continue;
@@ -1125,14 +1134,11 @@ impl Publisher {
     /// Ends a track: closes its streams and tells each subscriber with
     /// PUBLISH_DONE. The track stays, and a later write starts a new group.
     pub fn end_track(&mut self, sessions: &mut impl SessionSet, track: &[u8]) {
-        let keys: Vec<(SessionId, u64)> = self
-            .subs
-            .iter()
-            .filter(|(_, s)| s.track == track)
-            .map(|(k, _)| *k)
-            .collect();
-        for (session, rid) in keys {
-            let sub = self.remove_sub(&(session, rid)).expect("listed above");
+        let Some(keys) = self.by_track.remove(track) else {
+            return;
+        };
+        for key @ (session, rid) in keys {
+            let sub = self.subs.remove(&key).expect("indexed subscriber");
             if let Some((s, ep)) = sessions.session(session) {
                 for st in sub.open.values() {
                     s.close_subgroup(ep, *st).ok();
@@ -1181,6 +1187,10 @@ fn send(s: &mut Session, ep: &mut Endpoint, sub: &mut Sub, priority: u8, group: 
     // An object keeps the priority it came with.
     let priority = o.priority.unwrap_or(priority);
     let key = (group, o.subgroup);
+    // A failed stream cannot be resumed on a fresh stream halfway
+    // through the same subgroup. Remember the failure per subscriber.
+    // Other subgroups can still progress, and begin_group retires skip
+    // entries once even late objects for that group are out of range.
     if sub.skip.contains(&key) || sub.end_group.is_some_and(|e| group > e) {
         return;
     }
@@ -1341,9 +1351,8 @@ impl Subscriber {
     /// The subscriptions still open on a session.
     pub fn ids(&self, session: SessionId) -> impl Iterator<Item = u64> + '_ {
         self.subs
-            .keys()
-            .filter(move |(s, _)| *s == session)
-            .map(|(_, id)| *id)
+            .range((session, 0)..=(session, u64::MAX))
+            .map(|((_, id), _)| *id)
     }
 
     /// Offers a session event. Returns `None` if it was not about one of

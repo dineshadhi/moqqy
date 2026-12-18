@@ -35,12 +35,13 @@ impl TrackNamespace {
     }
 
     pub fn has_prefix(&self, prefix: &TrackNamespace) -> bool {
-        self.0.len() >= prefix.0.len() && self.0[..prefix.0.len()] == prefix.0[..]
+        self.0.starts_with(&prefix.0)
     }
 
     /// Decode a tuple with between `min` and 32 fields.
     pub fn decode_with_min<B: Buf>(buf: &mut B, min: usize) -> Result<Self, DecodeError> {
-        let n = u64::decode(buf)? as usize;
+        let n = usize::try_from(u64::decode(buf)?)
+            .map_err(|_| DecodeError::Invalid("namespace field count"))?;
         if n < min || n > MAX_NAMESPACE_FIELDS {
             return Err(DecodeError::Invalid("namespace field count"));
         }

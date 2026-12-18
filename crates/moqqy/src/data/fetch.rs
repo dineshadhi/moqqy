@@ -58,11 +58,15 @@ impl FetchRecord {
     }
 }
 
+// Delta fields have two different baselines. A skipped range advances
+// the location for the next group/object delta, but carries no priority
+// or subgroup. Those come from the last actual object. A datagram does
+// update priority and clears the previous stream's subgroup.
 #[derive(Debug, Clone, Copy, Default)]
 struct Prior {
     location: Option<Location>,
-    /// From the last object only; `Some(None)` means it was a datagram.
-    subgroup: Option<Option<u64>>,
+    /// The last object supplies a subgroup only if it was sent on a stream.
+    subgroup: Option<u64>,
     priority: Option<u8>,
 }
 
@@ -71,7 +75,7 @@ impl Prior {
         match r {
             FetchRecord::Object(o) => {
                 self.location = Some(o.location());
-                self.subgroup = Some(o.subgroup_id);
+                self.subgroup = o.subgroup_id;
                 self.priority = Some(o.publisher_priority);
             }
             FetchRecord::NotExist { end } | FetchRecord::Unknown { end } => {
@@ -82,7 +86,6 @@ impl Prior {
 
     fn subgroup(&self) -> Result<u64, DecodeError> {
         self.subgroup
-            .flatten()
             .ok_or(DecodeError::Invalid("no prior subgroup"))
     }
 }
@@ -215,6 +218,9 @@ impl FetchRecordEncoder {
 
     /// Writes one record. For an object, the caller writes the payload next.
     pub fn encode<B: BufMut>(&mut self, rec: &FetchRecord, buf: &mut B) -> Result<(), EncodeError> {
+        // Stage the record before updating either the caller's bytes or
+        // the delta baseline. A rejected record must leave both aligned
+        // with the last record the peer can actually decode.
         let mut out = Vec::new();
         match rec {
             FetchRecord::Object(o) => self.object(o, &mut out)?,
@@ -272,7 +278,7 @@ impl FetchRecordEncoder {
             None => flags |= DATAGRAM,
             Some(0) => {}
             Some(s) => {
-                let prev = prior.subgroup.flatten();
+                let prev = prior.subgroup;
                 if prev == Some(s) {
                     flags |= 1;
                 } else if prev.and_then(|p| p.checked_add(1)) == Some(s) {

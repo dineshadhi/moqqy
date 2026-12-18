@@ -117,6 +117,10 @@ fn main() {
     let mut relay = Relay::new();
     let stop_at = a.seconds.map(|s| Instant::now() + Duration::from_secs(s));
     while stop_at.is_none_or(|t| Instant::now() < t) {
+        // Server::poll drives QUIC and session timers internally. The
+        // relay owns a separate deadline for subscribers waiting for a
+        // publisher. Bound the sleep by it and check it after every event
+        // so continuous traffic cannot starve an unrelated subscriber.
         let wait = relay
             .poll_timeout()
             .map_or(Duration::from_millis(100), |t| {

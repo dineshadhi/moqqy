@@ -875,27 +875,16 @@ fn publish_done_with_a_wrong_stream_count_still_ends() {
         s.close_subgroup(&mut lo.b, st).unwrap();
         s.publish_done(&mut lo.b, rid, publish_done::TRACK_ENDED, 3, "done")
             .unwrap();
-        m.run(|m| m.client_objects().len() == 1);
-        m.lo.advance(std::time::Duration::from_secs(3));
-        // Any later traffic lets the session see the time.
-        let other =
-            m.c.subscribe(&mut m.lo.a, ns(), "other", Kvps::new())
-                .unwrap();
-        m.run(|m| {
-            m.sev.iter().any(
-                |e| matches!(e, SessionEvent::SubscribeRequested { request_id, .. } if *request_id == other),
-            )
-        });
-        let lo = &mut m.lo;
-        m.s.as_mut()
-            .unwrap()
-            .reject_request(&mut lo.b, other, request_error::DOES_NOT_EXIST, "no")
-            .unwrap();
-        m.run(|m| {
-            m.cev
-                .iter()
-                .any(|e| matches!(e, SessionEvent::PublishDone { .. }))
-        });
+        m.run(|m| m.client_objects().len() == 1 && m.c.poll_timeout().is_some());
+        let deadline = m.c.poll_timeout().unwrap();
+        m.c.handle_timeout(deadline - std::time::Duration::from_millis(1));
+        assert!(m.c.poll_event().is_none());
+        // The peer sends nothing else. The session timer alone must wake us.
+        m.c.handle_timeout(deadline);
+        assert!(
+            matches!(m.c.poll_event(), Some(SessionEvent::PublishDone { request_id, .. }) if request_id == rid)
+        );
+        assert!(m.c.poll_timeout().is_none());
         assert!(!m.c.is_closed());
     });
 }

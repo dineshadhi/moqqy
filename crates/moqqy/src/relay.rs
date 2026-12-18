@@ -51,6 +51,21 @@
 //! before. A joining FETCH that arrives while its SUBSCRIBE waits for the
 //! publisher waits with it.
 //!
+//! # Request ownership
+//!
+//! Request IDs are local to a session. If subscribers A and B both ask
+//! for track T with request 0, the relay keeps two downstream entries
+//! and issues one upstream SUBSCRIBE. While it waits for SUBSCRIBE_OK,
+//! the original events retain each subscriber's filter. Cancelling A's
+//! request removes only A. Once accepted, the downstream publisher applies
+//! each filter independently as it fans out the shared objects.
+//!
+//! A joining FETCH may arrive during that wait. It needs the joining
+//! location established by the subscription, so the relay serves queued
+//! subscriptions before resolving their FETCHes. Once forwarded, each
+//! FETCH has its own upstream request. The two lookup maps let either
+//! peer cancel first, even when both peers chose the same numeric ID.
+//!
 //! Not yet supported, and refused with NOT_SUPPORTED: TRACK_STATUS.
 
 use crate::coding::param;
@@ -209,21 +224,17 @@ impl Relay {
     /// Refuses with TIMEOUT the held SUBSCRIBEs whose RENDEZVOUS_TIMEOUT has
     /// run out by `now`. Call it regularly (each turn of the event loop).
     pub fn handle_timeout(&mut self, sessions: &mut impl SessionSet, now: Instant) {
-        let mut expired = Vec::new();
-        self.rendezvous.retain_mut(|r| {
-            let deadline = *r.deadline.get_or_insert(now + r.wait);
-            if deadline <= now {
-                expired.push((r.session, r.event.clone()));
-                false
-            } else {
-                true
-            }
-        });
-        for (session, event) in expired {
+        let expired: Vec<_> = self
+            .rendezvous
+            .extract_if(.., |r| {
+                *r.deadline.get_or_insert_with(|| now + r.wait) <= now
+            })
+            .collect();
+        for r in expired {
             self.refuse(
                 sessions,
-                session,
-                &event,
+                r.session,
+                &r.event,
                 request_error::TIMEOUT,
                 "no publisher appeared in time",
             );
@@ -354,7 +365,7 @@ impl Relay {
                 }
             }
             SessionEvent::Unsubscribed { request_id } => {
-                return self.on_unsubscribe(sessions, session, *request_id, event)
+                return self.on_unsubscribe(sessions, session, *request_id)
             }
             SessionEvent::SubscribeOk {
                 request_id,
@@ -427,7 +438,7 @@ impl Relay {
                         self.refuse(sessions, s, &e, *code, reason);
                     }
                     for (s, e) in up.waiting_fetches {
-                        self.refuse_fetch(sessions, s, &e, reason);
+                        Self::refuse_fetch(sessions, s, &e, reason);
                     }
                 }
             }
@@ -446,7 +457,7 @@ impl Relay {
             SessionEvent::RequestClosed { request_id } => {
                 if let Some(key) = self.by_request.get(&(session, *request_id)).cloned() {
                     self.close_track(sessions, &key, "publisher closed the request", false);
-                } else if !self.on_unsubscribe(sessions, session, *request_id, event) {
+                } else if !self.on_unsubscribe(sessions, session, *request_id) {
                     return false;
                 }
             }
@@ -509,19 +520,19 @@ impl Relay {
             self.tell_namespace_subscribers(sessions, namespace, true);
         }
         // Held SUBSCRIBEs this namespace serves go ahead now.
-        let (ready, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.rendezvous)
-            .into_iter()
-            .partition(|r| match &r.event {
+        let ready: Vec<_> = self
+            .rendezvous
+            .extract_if(.., |r| match &r.event {
                 SessionEvent::SubscribeRequested { namespace: n, .. } => n.has_prefix(namespace),
                 _ => false,
-            });
-        self.rendezvous = held;
+            })
+            .collect();
         for r in ready {
             if let SessionEvent::SubscribeRequested {
                 namespace: n, name, ..
             } = &r.event
             {
-                self.on_subscribe(sessions, r.session, &n.clone(), &name.clone(), &r.event);
+                self.on_subscribe(sessions, r.session, n, name, &r.event);
             }
         }
     }
@@ -579,18 +590,17 @@ impl Relay {
             publisher: session,
         });
         // SUBSCRIBEs waiting for this track can now be served.
-        let (ready, held): (Vec<Rendezvous>, Vec<Rendezvous>) =
-            std::mem::take(&mut self.rendezvous)
-                .into_iter()
-                .partition(|r| match &r.event {
-                    SessionEvent::SubscribeRequested {
-                        namespace: n,
-                        name: t,
-                        ..
-                    } => *n == key.0 && *t == key.1,
-                    _ => false,
-                });
-        self.rendezvous = held;
+        let ready: Vec<_> = self
+            .rendezvous
+            .extract_if(.., |r| match &r.event {
+                SessionEvent::SubscribeRequested {
+                    namespace: n,
+                    name: t,
+                    ..
+                } => *n == key.0 && *t == key.1,
+                _ => false,
+            })
+            .collect();
         for r in ready {
             self.serve(sessions, r.session, &r.event);
         }
@@ -922,7 +932,6 @@ impl Relay {
 
     /// Refuses a joining FETCH whose SUBSCRIBE was refused.
     fn refuse_fetch(
-        &mut self,
         sessions: &mut impl SessionSet,
         session: SessionId,
         event: &SessionEvent,
@@ -1128,6 +1137,9 @@ impl Relay {
             }
             return;
         };
+        // FETCH_OK travels on the request stream and FIN on the data
+        // stream. Whichever arrives second completes the downstream
+        // response. Keep both routes until then so either side can cancel.
         let mut over = false;
         let mut failed = false;
         match event {
@@ -1138,14 +1150,15 @@ impl Relay {
                 ..
             } => {
                 f.answered = true;
-                s.accept_fetch(
-                    ep,
-                    rid,
-                    *end_of_track,
-                    *end_location,
-                    track_properties.clone(),
-                )
-                .ok();
+                failed = s
+                    .accept_fetch(
+                        ep,
+                        rid,
+                        *end_of_track,
+                        *end_location,
+                        track_properties.clone(),
+                    )
+                    .is_err();
                 over = f.complete;
             }
             SessionEvent::FetchObject(o) => {
@@ -1182,8 +1195,8 @@ impl Relay {
             } => failed = true,
             _ => {}
         }
-        if over {
-            s.finish_fetch(ep, rid).ok();
+        if over && !failed {
+            failed = s.finish_fetch(ep, rid).is_err();
         }
         if failed {
             s.cancel_request(ep, rid).ok();
@@ -1206,7 +1219,6 @@ impl Relay {
         sessions: &mut impl SessionSet,
         session: SessionId,
         request_id: u64,
-        event: &SessionEvent,
     ) -> bool {
         // Still waiting for a publisher to announce?
         let before = self.rendezvous.len();
@@ -1220,6 +1232,13 @@ impl Relay {
         // Still waiting for the publisher?
         let mut found = None;
         for (key, up) in self.upstream.iter_mut() {
+            // A joining FETCH can be cancelled before its SUBSCRIBE is answered.
+            if let Some(index) = up.waiting_fetches.iter().position(|(s, event)| {
+                *s == session && matches!(event, SessionEvent::FetchRequested { request_id: id, .. } if *id == request_id)
+            }) {
+                up.waiting_fetches.remove(index);
+                return true;
+            }
             let before = up.waiting.len();
             up.waiting.retain(|(s, e)| {
                 !(*s == session
@@ -1232,13 +1251,9 @@ impl Relay {
         }
         if found.is_none() {
             let unsub = SessionEvent::Unsubscribed { request_id };
-            let event = match event {
-                SessionEvent::Unsubscribed { .. } => event,
-                _ => &unsub,
-            };
             for (ns, p) in self.downstream.iter_mut() {
                 if let Some(PublisherEvent::Unsubscribed { track, .. }) =
-                    p.handle(sessions, session, event)
+                    p.handle(sessions, session, &unsub)
                 {
                     found = Some((ns.clone(), track));
                     break;
@@ -1339,7 +1354,7 @@ impl Relay {
             self.refuse(sessions, s, &e, request_error::DOES_NOT_EXIST, reason);
         }
         for (s, e) in up.waiting_fetches {
-            self.refuse_fetch(sessions, s, &e, reason);
+            Self::refuse_fetch(sessions, s, &e, reason);
         }
         if let Some(p) = self.downstream.get_mut(&key.0) {
             p.remove_track(sessions, &key.1);
@@ -1367,5 +1382,51 @@ fn reject_on(
 ) {
     if let Some((s, ep)) = sessions.session(session) {
         s.reject_request(ep, request_id, code, reason).ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quic::{ConnectionHandle, Endpoint};
+    use crate::session::Session;
+
+    struct Empty;
+    impl SessionSet for Empty {
+        fn session(&mut self, _: SessionId) -> Option<(&mut Session, &mut Endpoint)> {
+            None
+        }
+    }
+
+    #[test]
+    fn cancelling_a_queued_joining_fetch_is_scoped_to_its_session() {
+        let mut relay = Relay::new();
+        let key = (TrackNamespace::from_path("test"), b"video".to_vec());
+        let first = ConnectionHandle(1);
+        let second = ConnectionHandle(2);
+        let fetch = SessionEvent::FetchRequested {
+            request_id: 2,
+            kind: FetchKind::RelativeJoining {
+                joining_request_id: 0,
+                joining_start: 1,
+            },
+            params: Kvps::new(),
+        };
+        relay.upstream.insert(
+            key.clone(),
+            Upstream {
+                session: ConnectionHandle(3),
+                request_id: 0,
+                live: false,
+                pushed: false,
+                waiting: Vec::new(),
+                waiting_fetches: vec![(first, fetch.clone()), (second, fetch)],
+            },
+        );
+        let closed = SessionEvent::RequestClosed { request_id: 2 };
+        assert!(relay.handle(&mut Empty, first, &closed));
+        let queued = &relay.upstream[&key].waiting_fetches;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].0, second);
     }
 }
