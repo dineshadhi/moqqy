@@ -8,7 +8,7 @@
 //! the web client compatible with the crate.
 //!
 //! After changing the wire format on purpose, rewrite the file with
-//! `MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy --test web_vectors`.
+//! `MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy-rs --test web_vectors`.
 
 use moqqy::coding::{
     param, property, setup_option, Encode, Kvps, Location, Reason, TrackNamespace, Value,
@@ -381,6 +381,6 @@ fn web_vectors_match() {
     let on_disk = std::fs::read_to_string(path).unwrap_or_default();
     assert!(
         on_disk == json,
-        "web/test/vectors.json is out of date; run MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy --test web_vectors"
+        "web/test/vectors.json is out of date; run MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy-rs --test web_vectors"
     );
 }

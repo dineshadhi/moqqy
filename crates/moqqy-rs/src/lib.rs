@@ -20,17 +20,8 @@
 //! tests drive both endpoints with [`quic::loopback::Loopback`]. Advancing
 //! its clock makes it possible to test deadlines without sleeping.
 
-#[cfg(not(any(feature = "quinn", feature = "quiche")))]
-compile_error!("enable at least one QUIC backend: the `quinn` or `quiche` feature");
+pub use moqqy_proto::{coding, data, message, pubsub, quic, relay, session, wt};
 
-pub mod coding;
-pub mod data;
 pub mod io;
-pub mod message;
-pub mod pubsub;
-pub mod quic;
-pub mod relay;
-pub mod session;
 #[cfg(feature = "tokio")]
 pub mod tokio;
-pub mod wt;

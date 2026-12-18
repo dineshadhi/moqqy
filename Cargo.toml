@@ -1,14 +1,15 @@
 # The Rust side of moqqy. Each crate has its own folder; this file only ties
 # them together, so they share one Cargo.lock and one target/ folder.
 #
-#   crates/moqqy              the library, published to crates.io
+#   crates/moqqy-proto        sans-I/O protocol and QUIC backends
+#   crates/moqqy-rs           blocking and Tokio socket drivers
 #   crates/moqqy-relay        a relay program built on it (not published)
 #   interop/test-client       the client the MoQ interop runner drives (not published)
 #
 # See the "Repository layout" section of README.md for the rest of the repo.
 [workspace]
 resolver = "2"
-members = ["crates/moqqy", "crates/moqqy-relay", "interop/test-client"]
+members = ["crates/moqqy-proto", "crates/moqqy-rs", "crates/moqqy-relay", "interop/test-client"]
 
 [workspace.package]
 version = "0.2.0"
@@ -19,4 +20,4 @@ repository = "https://github.com/dineshadhi/moqqy"
 homepage = "https://moqqy.com"
 
 [workspace.dependencies]
-moqqy = { path = "crates/moqqy", version = "0.2.0", default-features = false }
+moqqy = { package = "moqqy-rs", path = "crates/moqqy-rs", version = "0.2.0", default-features = false }

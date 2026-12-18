@@ -1,7 +1,9 @@
 # moqqy design notes
 
-How the `moqqy` crate is built. Paths such as `tests/io.rs` are inside
-`crates/moqqy/`; the repository layout is in the README.
+The protocol modules live in `crates/moqqy-proto/src/`. They own protocol
+state and expose events, timers and packets. The socket drivers in
+`crates/moqqy-rs/src/` depend on that core and implement its `SessionSet`
+trait. Integration tests and examples live under `crates/moqqy-rs/`.
 
 ## Draft version
 

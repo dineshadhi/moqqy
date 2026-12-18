@@ -97,8 +97,8 @@ jobs:
       - run: cargo check --workspace --all-targets --features quinn,quiche,tokio
 
   package:
-    # What would be uploaded to crates.io builds on its own, and the docs build
-    # without warnings.
+    # Verify both archives together so the driver can use an unpublished
+    # protocol version. Release jobs verify each against crates.io separately.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -107,14 +107,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: package
-      - run: cargo publish -p moqqy --dry-run
-      - run: cargo doc -p moqqy --no-deps --features quinn,quiche,tokio
+      - run: cargo publish -p moqqy-proto -p moqqy-rs --dry-run
+      - run: cargo doc -p moqqy-proto -p moqqy-rs --no-deps --features quinn,quiche,tokio
         env:
           RUSTDOCFLAGS: -D warnings
 
   web:
     # The browser library in web/. The shared wire vectors are also checked
-    # from Rust by crates/moqqy/tests/web_vectors.rs.
+    # from Rust by crates/moqqy-rs/tests/web_vectors.rs.
     runs-on: ubuntu-latest
     defaults:
       run:
