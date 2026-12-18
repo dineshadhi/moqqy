@@ -30,7 +30,6 @@ import {
   peerId,
   resumeToken,
 } from "../protocol.js";
-import { toBase64 } from "../../cipher.js";
 
 const HOUR = 3600_000;
 
@@ -53,18 +52,7 @@ export const DEFAULTS = Object.freeze({
    * text lines, however many people send them. null turns one off.
    */
   rateLimits: { chat: [5, 2000], update: [30, 200], signal: [30, 100], roomChat: [20, 1000] },
-  /**
-   * Hand everyone in the room a media key, so pictures and sound are
-   * encrypted end to end: a relay token in the wrong hands cannot watch a
-   * call, or send pictures into it. Removing someone changes the key.
-   */
-  encryptMedia: true,
 });
-
-/** A new random media key, as base64url text. */
-function newMediaKey() {
-  return toBase64(globalThis.crypto.getRandomValues(new Uint8Array(32)));
-}
 
 /**
  * A token bucket: `burst` messages at once, then one more every `refillMs`.
@@ -149,27 +137,6 @@ export class RoomCore {
     await this.storage.put("meta:used", now);
     await this.storage.setAlarm(now + this.options.roomKeptMs);
     return true;
-  }
-
-  /** The room's current media key, { epoch, key }, made on first use; null when media is not encrypted. */
-  async mediaKey() {
-    if (!this.options.encryptMedia) return null;
-    let k = await this.storage.get("meta:key");
-    if (!k?.key) {
-      k = { epoch: 0, key: newMediaKey() };
-      await this.storage.put("meta:key", k);
-    }
-    return k;
-  }
-
-  /** Makes a new media key and gives it to everyone still here (but `except`). */
-  async rotateMediaKey(except = null) {
-    if (!this.options.encryptMedia) return null;
-    const old = await this.mediaKey();
-    const k = { epoch: (old.epoch + 1) >>> 0, key: newMediaKey() };
-    await this.storage.put("meta:key", k);
-    this.broadcast({ type: "key", ...k }, except);
-    return k;
   }
 
   async roomId() {
@@ -323,7 +290,6 @@ export class RoomCore {
       prefix: next.prefix,
       relay: next.relay,
       resumeToken: next.resumeToken,
-      ...(this.options.encryptMedia ? { mediaKey: await this.mediaKey() } : {}),
       peers: [...this.people(conn).map(({ state }) => publicPeer(state)), ...(await this.away(id))],
       chat: await this.recentChat(),
     });
@@ -421,17 +387,11 @@ export class RoomCore {
     await this.schedule();
   }
 
-  /**
-   * Takes a person out of the room; their client does not reconnect.
-   * Everyone else gets a new media key, so what they send from now on is
-   * closed to the person removed. Returns whether they were there.
-   */
+  /** Takes a person out of the room; their client does not reconnect. Returns whether they were there. */
   remove(id, reason = "removed") {
     const target = this.people().find(({ state }) => state.id === id);
     if (!target) return false;
     this.host.close(target.conn, CloseCodes.REMOVED, reason);
-    /** Settles once the new key is made and sent (cloudflare.js waits for it). */
-    this.keyChange = this.#serialize(() => this.rotateMediaKey(target.conn)).catch(() => {});
     return true;
   }
 

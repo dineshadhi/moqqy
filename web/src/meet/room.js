@@ -31,7 +31,6 @@ import { LocalParticipant, RemoteParticipant } from "./participant.js";
 import { LIMITS, PROTOCOL_VERSION, TRACKS, cleanText } from "./protocol.js";
 import { LocalTrack } from "./tracks.js";
 import { Signaling } from "./signaling.js";
-import { MediaCipher } from "../cipher.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -134,8 +133,6 @@ export class Room extends Emitter {
     this.connectionState = "idle";
     this.mediaState = this.mediaSupported ? "off" : "unsupported";
     this.localParticipant.mediaState = this.mediaState;
-    /** The MediaCipher for the room's media key, once the server sends one. */
-    this.mediaCipher = null;
     /** Failed media connects in a row; 0 once one works. */
     this.mediaFailures = 0;
     /** Why the last media connect failed, or null. */
@@ -281,7 +278,6 @@ export class Room extends Emitter {
     this.namespace = m.namespace;
     this.prefix = m.prefix;
     this.relay = m.relay || null;
-    this.#setMediaKey(m.mediaKey);
     this.#resumeToken = typeof m.resumeToken === "string" ? m.resumeToken : null;
     // Never yourself as someone else: an older server can still list your
     // old connection after a network change, under your old id.
@@ -336,29 +332,9 @@ export class Room extends Emitter {
       case "signal":
         this.emit("signal", m.data, this.participants.get(m.from) ?? null);
         break;
-      case "key":
-        // Someone was removed: what is sent from now on uses a key they lack.
-        this.#setMediaKey(m);
-        break;
       case "error":
         this.emit("error", new MeetError(m.code ?? "server", `The room's server said: ${m.message}`));
         break;
-    }
-  }
-
-  /**
-   * The room's media key, from the server. With one, pictures and sound are
-   * encrypted end to end, so the relay (or anyone else holding its token)
-   * cannot watch or send into the call. A server that sends none means
-   * media goes as it is.
-   */
-  #setMediaKey(k) {
-    if (!k || typeof k.key !== "string" || !Number.isInteger(k.epoch)) return;
-    try {
-      this.mediaCipher ??= new MediaCipher(this.options.crypto ? { crypto: this.options.crypto } : {});
-      this.mediaCipher.setKey(k.epoch, k.key);
-    } catch (e) {
-      this.emit("error", new MeetError("media-key", "The room's media key could not be used, so pictures and sound cannot be encrypted.", e));
     }
   }
 
@@ -757,7 +733,7 @@ export class Room extends Emitter {
     // The same track name again: ending the old run frees the name at once.
     this.#retire(kind, { quiet: true });
     const run = this.#newRun();
-    const options = { ...this.encoding[kind], track: kind, firstGroup: run, cipher: this.mediaCipher ?? null };
+    const options = { ...this.encoding[kind], track: kind, firstGroup: run };
     const pub = kind === "audio" ? new this.media.AudioPublisher(session, this.prefix, options) : new this.media.VideoPublisher(session, this.prefix, options);
     const entry = { run, pub, live: false, track };
     this.#pubs.set(kind, entry);
@@ -827,9 +803,9 @@ export class Room extends Emitter {
       let player;
       try {
         if (kind === "audio") {
-          player = new this.media.AudioPlayer({ playout: p.playout, cipher: this.mediaCipher ?? null });
+          player = new this.media.AudioPlayer({ playout: p.playout });
         } else {
-          player = new this.media.VideoPlayer(track.attach(), { playout: kind === "video" ? p.playout : null, cipher: this.mediaCipher ?? null });
+          player = new this.media.VideoPlayer(track.attach(), { playout: kind === "video" ? p.playout : null });
           player.onframe = () => {
             if (track.player === player && track.state !== "live") {
               track.setState("live");

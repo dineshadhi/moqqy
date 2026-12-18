@@ -30,14 +30,6 @@ export interface SubscribeOptions {
     | { type: "absolute-range"; start: Location; endGroup: number };
   priority?: number;
   forward?: boolean;
-  /** Opens every payload (a MediaCipher, say); objects it cannot open are dropped. */
-  cipher?: PayloadCipher | null;
-}
-
-/** End-to-end payload encryption, as MediaCipher in cipher.js does it. */
-export interface PayloadCipher {
-  seal(payload: Uint8Array, aad: Uint8Array): Promise<Uint8Array | null>;
-  open(data: Uint8Array, aad: Uint8Array): Promise<Uint8Array | null>;
 }
 
 export interface ReceivedObject {
@@ -57,8 +49,6 @@ export class Subscription implements AsyncIterable<ReceivedObject> {
   readonly ended: boolean;
   /** When set, the callback receives objects instead of the iterator. */
   onobject: ((object: ReceivedObject) => void) | null;
-  /** Objects dropped because the cipher could not open them. */
-  readonly rejected: number;
   [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
   unsubscribe(): Promise<void>;
 }
@@ -80,8 +70,6 @@ export class TrackPublisher {
   readonly subscriberCount: number;
   priority: number;
   maxQueuedWrites: number;
-  /** Seals every payload before it is sent, or null to send them as they are. */
-  cipher: PayloadCipher | null;
   onsubscribe: ((subscriber: unknown) => void) | null;
   appendGroup(): GroupWriter;
   end(status?: number, reason?: string): Promise<void>;

@@ -774,39 +774,3 @@ test("when a fresh media connection gets nothing either, it is not restarted aga
     assert.equal(a.mediaState, "connected");
   } finally { await t.done(); }
 });
-
-test("media is sealed with the room's key, and removing someone changes the key for everyone else", async () => {
-  const t = await setup();
-  const ada = t.make("Ada");
-  const bob = t.make("Bob");
-  const cy = t.make("Cy");
-  const bobEvents = record(bob);
-  await ada.join();
-  await bob.join();
-  await cy.join();
-  await until(() => ada.mediaState === "connected" && bob.mediaState === "connected", "media");
-  assert.ok(ada.mediaCipher?.ready);
-  assert.equal(ada.mediaCipher.epoch, 0);
-  assert.equal(bob.mediaCipher.epoch, 0);
-
-  await ada.localParticipant.setCameraEnabled(true);
-  const pub = ada.localParticipant.videoTrack.publisher;
-  assert.equal(pub.options.cipher, ada.mediaCipher);
-  await until(() => bobEvents.of("trackStarted").length === 1, "Bob to draw Ada's camera");
-  const [track] = bobEvents.of("trackStarted")[0].args;
-  assert.equal(track.player.cipher, bob.mediaCipher);
-
-  // The same key on both ends: what Ada seals, Bob opens.
-  const { objectAad } = await import("../../src/cipher.js");
-  const aad = objectAad("ns", "video", 0, 0);
-  const sealed = await ada.mediaCipher.seal(new Uint8Array([1, 2]), aad);
-  assert.deepEqual(await bob.mediaCipher.open(sealed, aad), new Uint8Array([1, 2]));
-
-  t.server.room(t.id).core.remove(cy.localParticipant.id);
-  await until(() => ada.mediaCipher.epoch === 1 && bob.mediaCipher.epoch === 1, "a new key");
-  assert.equal(cy.mediaCipher.epoch, 0, "the person removed keeps only the old key");
-  const after = await ada.mediaCipher.seal(new Uint8Array([3]), aad);
-  assert.deepEqual(await bob.mediaCipher.open(after, aad), new Uint8Array([3]));
-  assert.equal(await cy.mediaCipher.open(after, aad), null);
-  await t.done();
-});

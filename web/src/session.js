@@ -29,7 +29,6 @@ import {
   NeedMore,
 } from "./wire.js";
 import { DataStreamDecoder, DEFAULT_PRIORITY, ObjectStatus, SubgroupEncoder, encodeSubgroupHeader, subgroupHeader } from "./data.js";
-import { objectAad } from "./cipher.js";
 
 import { withDeadline, connectionTimeout } from "./deadline.js";
 import { StreamReader } from "./stream-reader.js";
@@ -263,12 +262,10 @@ export class MoqSession {
 
   /**
    * Subscribes to a track. Options: filter ({ type: "next-group" } by
-   * default, or "largest-object"), priority (0-255), forward (default true),
-   * cipher (a MediaCipher: payloads are opened with it, and objects it
-   * cannot open are dropped).
+   * default, or "largest-object"), priority (0-255), forward (default true).
    * Resolves with a Subscription after SUBSCRIBE_OK.
    */
-  async subscribe(namespace, name, { filter = { type: "next-group" }, priority, forward, cipher = null } = {}) {
+  async subscribe(namespace, name, { filter = { type: "next-group" }, priority, forward } = {}) {
     const ns = asNamespace(namespace);
     const n = asName(name);
     const requestId = this.newRequestId();
@@ -276,7 +273,6 @@ export class MoqSession {
     if (priority !== undefined) params.push([Param.SUBSCRIBER_PRIORITY, priority]);
     if (forward === false) params.push([Param.FORWARD, 0]);
     const sub = new Subscription(this, ns, n, requestId);
-    sub.cipher = cipher;
     this.subscriptions.set(requestId, sub);
     this.pendingSubscribes++;
     let answered = false;
@@ -613,16 +609,6 @@ export class TrackPublisher {
     this.onsubscribe = null;
     /** Writes queued on one stream before its group is dropped for that subscriber. */
     this.maxQueuedWrites = 64;
-    /** A MediaCipher to seal every payload with, or null to send them as they are. */
-    this.cipher = null;
-    /** Sealed writes and closes, in order. */
-    this.queue = Promise.resolve();
-  }
-
-  /** Runs `fn` after everything queued before it. */
-  enqueue(fn) {
-    this.queue = this.queue.then(fn).catch(() => {});
-    return this.queue;
   }
 
   addSubscriber(s) {
@@ -656,7 +642,6 @@ export class TrackPublisher {
     // The name is free again at once, so the track can be published anew.
     const key = trackKey(this.namespace, this.name);
     if (this.session.tracks.get(key) === this) this.session.tracks.delete(key);
-    await this.queue; // objects still being sealed go out first
     await Promise.all(
       [...this.subscribers].map(async (s) => {
         this.subscribers.delete(s);
@@ -699,20 +684,6 @@ export class GroupWriter {
     if (this.closed) throw new Error("group is closed");
     const objectId = this.nextObject++;
     this.track.largest = { group: this.group, object: objectId };
-    const { cipher } = this.track;
-    if (cipher) {
-      // Sealing is asynchronous: start it now, send in order.
-      const sealing = cipher.seal(payload, objectAad(this.track.namespace, this.track.name, this.group, objectId));
-      sealing.catch(() => {});
-      this.track.enqueue(async () => {
-        const sealed = await sealing;
-        if (sealed) this.fanOut(objectId, sealed);
-      });
-    } else this.fanOut(objectId, payload);
-    return objectId;
-  }
-
-  fanOut(objectId, payload) {
     for (const sub of this.track.subscribers) {
       let entry = this.streams.get(sub);
       if (!entry) {
@@ -724,6 +695,7 @@ export class GroupWriter {
       }
       this.send(sub, entry, (e) => e.encoder.object(objectId, payload));
     }
+    return objectId;
   }
 
   send(sub, entryPromise, encode) {
@@ -747,11 +719,6 @@ export class GroupWriter {
   close() {
     if (this.closed) return;
     this.closed = true;
-    if (this.track.cipher) this.track.enqueue(() => this.closeStreams());
-    else this.closeStreams();
-  }
-
-  closeStreams() {
     for (const [sub, entryPromise] of this.streams) {
       if (!sub.open.delete(entryPromise)) continue; // ended or reset already
       Promise.resolve(entryPromise).then((e) => {
@@ -779,29 +746,9 @@ export class Subscription {
     this.pendingDone = null; // PUBLISH_DONE waiting for its data streams
     this.doneTimer = null;
     this.done = new Promise((resolve) => (this.resolveDone = resolve));
-    /** A MediaCipher that payloads are opened with, or null. */
-    this.cipher = null;
-    this.opening = Promise.resolve();
-    /** Objects dropped because the cipher could not open them. */
-    this.rejected = 0;
   }
 
   push(object) {
-    if (this.ended) return;
-    if (!this.cipher) return this.deliver(object);
-    // Objects that carry only a status have no payload to open.
-    const opening = object.payload.length
-      ? this.cipher.open(object.payload, objectAad(this.namespace, this.name, object.group, object.objectId))
-      : Promise.resolve(object.payload);
-    opening.catch(() => {});
-    this.opening = this.opening.then(async () => {
-      const payload = await opening;
-      if (payload) this.deliver({ ...object, payload });
-      else this.rejected++;
-    }).catch(() => {});
-  }
-
-  deliver(object) {
     if (this.ended) return;
     if (this.onobject) this.onobject(object);
     else this.queue.push(object);

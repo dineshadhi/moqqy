@@ -284,11 +284,6 @@ export class Room extends Emitter<RoomEvents> {
   readonly prefix: string | null;
   /** The MoQ relay URL the server gave, or null for chat only. */
   readonly relay: string | null;
-  /**
-   * Encrypts and opens pictures and sound end to end with the room's media
-   * key, once the server sends one; null while media goes as it is.
-   */
-  readonly mediaCipher: import("../cipher.js").MediaCipher | null;
   readonly connectionState: ConnectionState;
   readonly mediaState: MediaState;
   /** Failed media connects in a row; 0 once one works. */

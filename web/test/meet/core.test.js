@@ -451,36 +451,3 @@ test("each person's media state is shown to others, and only known states", asyn
   assert.equal(cat.last("welcome").self.mediaState, null);
   assert.equal(cat.last("welcome").peers.find((p) => p.id === bobId).mediaState, null);
 });
-
-test("everyone gets the room's media key, and removing someone gives the others a new one", async () => {
-  const r = await room();
-  const ada = await join(r, { name: "Ada" });
-  const bob = await join(r, { name: "Bob" });
-  const key = ada.last("welcome").mediaKey;
-  assert.equal(key.epoch, 0);
-  assert.equal(typeof key.key, "string");
-  assert.equal(Buffer.from(key.key, "base64url").length, 32);
-  assert.deepEqual(bob.last("welcome").mediaKey, key);
-
-  const cy = await join(r, { name: "Cy" });
-  assert.equal(r.core.remove(bob.last("welcome").self.id), true);
-  await r.closed(bob);
-  const next = ada.last("key");
-  assert.equal(next.epoch, 1);
-  assert.notEqual(next.key, key.key);
-  assert.deepEqual(cy.last("key"), next);
-  assert.equal(bob.last("key"), undefined);
-  // Someone joining later gets the new key.
-  const dee = await join(r, { name: "Dee" });
-  assert.deepEqual(dee.last("welcome").mediaKey, { epoch: 1, key: next.key });
-});
-
-test("media keys can be turned off", async () => {
-  const r = await room({ options: { encryptMedia: false } });
-  const ada = await join(r, { name: "Ada" });
-  const bob = await join(r, { name: "Bob" });
-  assert.equal(ada.last("welcome").mediaKey, undefined);
-  r.core.remove(bob.last("welcome").self.id);
-  await r.closed(bob);
-  assert.equal(ada.last("key"), undefined);
-});

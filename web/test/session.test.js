@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { webTransportPair } from "./fake-webtransport.js";
 import {
   MoqSession, MoqError, RequestErrorCode, PublishDoneCode, fromUtf8, utf8, getKvp, SetupOption,
-  Writer, Param, encodeFilter, encodeMessage, encodeSubgroupHeader, subgroupHeader, MediaCipher,
+  Writer, Param, encodeFilter, encodeMessage, encodeSubgroupHeader, subgroupHeader,
 } from "../src/index.js";
 
 async function connected() {
@@ -416,65 +416,4 @@ test("pre-cancelled and invalid connect options do not create a transport", asyn
   await assert.rejects(MoqSession.connect("https://relay.test", {WebTransport: WT, signal: controller.signal}), /abort/i);
   await assert.rejects(MoqSession.connect("https://relay.test", {WebTransport: WT, timeoutMs: 0}), /positive finite/);
   assert.equal(creates, 0);
-});
-
-function cipherWith(n) {
-  const c = new MediaCipher();
-  c.setKey(0, new Uint8Array(32).fill(n));
-  return c;
-}
-
-test("with a cipher, objects travel sealed and arrive opened, in order", async () => {
-  const { client: publisher, server: subscriber } = await connected();
-  const track = publisher.publishTrack("demo/cam", "video");
-  track.cipher = cipherWith(3);
-  await publisher.publishNamespace("demo/cam");
-  const sub = await subscriber.subscribe("demo/cam", "video", { cipher: cipherWith(3) });
-  const group = track.appendGroup();
-  for (let o = 0; o < 20; o++) group.write(utf8(`o${o}`));
-  group.close();
-  const got = [];
-  for await (const object of sub) {
-    got.push(fromUtf8(object.payload));
-    if (got.length === 20) break;
-  }
-  assert.deepEqual(got, Array.from({ length: 20 }, (_, o) => `o${o}`));
-  assert.equal(sub.rejected, 0);
-  publisher.close();
-});
-
-test("with the wrong key or no key, a subscriber gets nothing it can play", async () => {
-  const { client: publisher, server: subscriber } = await connected();
-  const track = publisher.publishTrack("demo/cam", "video");
-  track.cipher = cipherWith(3);
-  await publisher.publishNamespace("demo/cam");
-  const wrong = await subscriber.subscribe("demo/cam", "video", { cipher: cipherWith(4) });
-  const plain = await subscriber.subscribe("demo/cam", "video");
-  const seen = [];
-  plain.onobject = (o) => seen.push(o.payload);
-  const group = track.appendGroup();
-  for (let o = 0; o < 3; o++) group.write(utf8(`secret ${o}`));
-  group.close();
-  await withTimeout((async () => {
-    while (wrong.rejected < 3 || seen.length < 3) await new Promise((r) => setTimeout(r, 5));
-  })());
-  for (const payload of seen) {
-    assert.equal(payload[0], 0xe5);
-    assert.ok(!fromUtf8(payload.subarray(17)).includes("secret"));
-  }
-  publisher.close();
-});
-
-test("a subscriber with a cipher drops plain objects sent into the track", async () => {
-  const { client: publisher, server: subscriber } = await connected();
-  const track = publisher.publishTrack("demo/cam", "video");
-  await publisher.publishNamespace("demo/cam");
-  const sub = await subscriber.subscribe("demo/cam", "video", { cipher: cipherWith(3) });
-  const group = track.appendGroup();
-  group.write(utf8("not sealed"));
-  group.close();
-  await withTimeout((async () => {
-    while (sub.rejected < 1) await new Promise((r) => setTimeout(r, 5));
-  })());
-  publisher.close();
 });

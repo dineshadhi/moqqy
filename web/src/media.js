@@ -224,12 +224,10 @@ export class VideoPublisher {
   constructor(
     session,
     namespace,
-    { maxWidth = 1280, maxHeight = 720, fps = 30, bitrate = 1_500_000, keyframeInterval = 2000, track = VIDEO_TRACK, firstGroup = 0, cipher = null } = {},
+    { maxWidth = 1280, maxHeight = 720, fps = 30, bitrate = 1_500_000, keyframeInterval = 2000, track = VIDEO_TRACK, firstGroup = 0 } = {},
   ) {
     this.session = session;
     this.track = session.publishTrack(namespace, track);
-    // With a MediaCipher, every frame is encrypted end to end.
-    this.track.cipher = cipher;
     // A track published again under the same name can start its groups
     // above the old ones (a wall-clock number, say), so no relay cache
     // mixes the two runs up.
@@ -348,9 +346,8 @@ export class VideoPublisher {
  * shared with an AudioPlayer, each picture waits for its sound.
  */
 export class VideoPlayer {
-  constructor(canvas, { playout = null, cipher = null } = {}) {
+  constructor(canvas, { playout = null } = {}) {
     this.canvas = canvas;
-    this.cipher = cipher; // a MediaCipher, for a track encrypted end to end
     this.playout = playout;
     this.waiting = new Set(); // decoded pictures held for their time
     this.ctx = canvas.getContext("2d");
@@ -369,7 +366,7 @@ export class VideoPlayer {
    * promise resolves when the broadcast ends.
    */
   async play(session, namespace, track = VIDEO_TRACK) {
-    this.subscription = await session.subscribe(namespace, track, { filter: { type: "next-group" }, cipher: this.cipher });
+    this.subscription = await session.subscribe(namespace, track, { filter: { type: "next-group" } });
     this.subscription.onobject = (o) => this.onObject(o);
     return this.subscription;
   }
