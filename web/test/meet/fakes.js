@@ -58,7 +58,7 @@ export function memoryServer({ relay = "https://relay.test/token", options, now 
     close(code = 1000, reason = "") {
       if (this.readyState >= 2) return;
       this.readyState = 3;
-      setTimeout(() => this.room.closed(this.peer), 0);
+      setTimeout(() => this.room.closed(this.peer, code), 0);
       setTimeout(() => this.onclose?.({ code, reason }), 0);
     }
 
@@ -67,7 +67,7 @@ export function memoryServer({ relay = "https://relay.test/token", options, now 
       if (this.readyState >= 2) return;
       this.readyState = 3;
       server.sockets.delete(this);
-      setTimeout(() => this.room.closed(this.peer), 0);
+      setTimeout(() => this.room.closed(this.peer, code), 0);
       setTimeout(() => this.onclose?.({ code, reason }), 0);
     }
 
@@ -87,7 +87,7 @@ export function memoryServer({ relay = "https://relay.test/token", options, now 
       // What the server sends from now on goes nowhere; when it closes this
       // end, it hears about it as for any close.
       this.peer.send = () => {};
-      this.peer.close = () => setTimeout(() => this.room.closed(this.peer), 0);
+      this.peer.close = (code) => setTimeout(() => this.room.closed(this.peer, code), 0);
       setTimeout(() => this.onclose?.({ code: 1006, reason: "" }), 0);
     }
   }
@@ -186,6 +186,7 @@ class FakePlayer {
     this.done = new Promise((r) => (this.end = () => r({ status: 0 })));
     const sub = { done: this.done };
     setTimeout(() => {
+      if (session.relay.silent) return; // the sender's network is gone
       this.stats.frames++;
       this.onframe?.(this.stats);
     }, 1);

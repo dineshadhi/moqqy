@@ -23,6 +23,7 @@ import {
   RESUME_TOKEN,
   byteLength,
   cleanMedia,
+  cleanMediaState,
   cleanMetadata,
   cleanName,
   cleanText,
@@ -56,9 +57,19 @@ export function publicPeer(a) {
     cam: a.cam,
     hand: a.hand,
     media: a.media,
+    mediaState: a.mediaState ?? null,
     metadata: a.metadata ?? {},
     joinedAt: a.joinedAt,
   };
+}
+
+/**
+ * Whether a close code says the person meant to go (or was sent away), so
+ * others should drop them at once. Anything else is a dropped connection:
+ * a network change, a reload, a sleeping laptop. They may well be back.
+ */
+export function leftOnPurpose(code) {
+  return code === 1000 || (code >= 4400 && code < 4500);
 }
 
 export class RoomCore {
@@ -221,6 +232,7 @@ export class RoomCore {
       cam: !!m.cam,
       hand: !!m.hand,
       media: resumed ? cleanMedia(m.media) : {},
+      mediaState: cleanMediaState(m.mediaState),
       metadata: cleanMetadata(identity.metadata ?? m.metadata),
       joinedAt: resumed && Number.isFinite(m.joinedAt) ? m.joinedAt : this.now(),
       resumeToken: resumeToken(),
@@ -240,7 +252,7 @@ export class RoomCore {
       prefix: next.prefix,
       relay: next.relay,
       resumeToken: next.resumeToken,
-      peers: this.people(conn).map(({ state }) => publicPeer(state)),
+      peers: [...this.people(conn).map(({ state }) => publicPeer(state)), ...(await this.away(id))],
       chat: await this.recentChat(),
     });
     this.broadcast({ type: "join", peer: publicPeer(next), back }, conn);
@@ -273,6 +285,7 @@ export class RoomCore {
     if ("name" in m && identity.name === undefined) state.name = cleanName(m.name);
     for (const key of ["mic", "cam", "hand"]) if (key in m) state[key] = !!m[key];
     if ("media" in m) state.media = cleanMedia(m.media);
+    if ("mediaState" in m) state.mediaState = cleanMediaState(m.mediaState);
     if ("metadata" in m && identity.metadata === undefined) state.metadata = cleanMetadata(m.metadata);
     this.host.setState(conn, state);
     this.broadcast({ type: "update", peer: publicPeer(state) });
@@ -301,12 +314,16 @@ export class RoomCore {
     this.broadcast(message, conn);
   }
 
-  /** A connection closed or failed. */
-  closed(conn) {
-    return this.#serialize(() => this.#closed(conn));
+  /**
+   * A connection closed or failed. `code` is the WebSocket close code, if
+   * known: a dropped connection (not 1000 and not a 44xx refusal) leaves the
+   * person shown as away for the grace time, in case they come back.
+   */
+  closed(conn, code) {
+    return this.#serialize(() => this.#closed(conn, code));
   }
 
-  async #closed(conn) {
+  async #closed(conn, code) {
     const state = this.host.getState(conn);
     if (!state?.id || state.left) return;
     state.left = true;
@@ -315,9 +332,15 @@ export class RoomCore {
     } catch {
       // A closed socket may refuse it; the flag is only a guard.
     }
-    this.broadcast({ type: "leave", id: state.id }, conn);
+    const away = !leftOnPurpose(code);
+    this.broadcast(away ? { type: "leave", id: state.id, away: true, graceMs: this.options.leaveGraceMs } : { type: "leave", id: state.id }, conn);
     const now = this.now();
-    await this.storage.put(`leaving:${state.id}`, { name: state.name, at: now, token: state.resumeToken ?? null });
+    await this.storage.put(`leaving:${state.id}`, {
+      name: state.name,
+      at: now,
+      token: state.resumeToken ?? null,
+      ...(away ? { peer: publicPeer(state) } : {}),
+    });
     if (this.people(conn).length === 0) await this.storage.put("meta:used", now);
     await this.schedule();
   }
@@ -328,6 +351,23 @@ export class RoomCore {
     if (!target) return false;
     this.host.close(target.conn, CloseCodes.REMOVED, reason);
     return true;
+  }
+
+  /**
+   * People whose connection dropped within the grace time and who are not
+   * back yet, for a welcome: each with `away: true` and `graceMs` left.
+   */
+  async away(except = null) {
+    const present = new Set(this.people().map(({ state }) => state.id));
+    const now = this.now();
+    const out = [];
+    for (const [key, l] of await this.storage.list({ prefix: "leaving:" })) {
+      const id = key.slice(8);
+      if (!l?.peer || id === except || present.has(id)) continue;
+      const graceMs = Math.max(0, l.at + this.options.leaveGraceMs - now);
+      out.push({ ...l.peer, away: true, graceMs });
+    }
+    return out;
   }
 
   // --- Chat --------------------------------------------------------------
@@ -377,11 +417,14 @@ export class RoomCore {
   async flushLeaving(now) {
     const present = new Set(this.people().map(({ state }) => state.id));
     const leaving = [...(await this.storage.list({ prefix: "leaving:" })).entries()].sort((a, b) => a[1].at - b[1].at);
-    for (const [key, { name, at }] of leaving) {
+    for (const [key, { name, at, peer }] of leaving) {
       if (at > now - this.options.leaveGraceMs) continue;
       await this.storage.delete(key);
       const id = key.slice(8);
-      if (!present.has(id)) await this.say("leave", id, name);
+      if (present.has(id)) continue;
+      // Someone shown as away did not come back: now they have left.
+      if (peer) this.broadcast({ type: "leave", id });
+      await this.say("leave", id, name);
     }
   }
 

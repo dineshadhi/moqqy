@@ -58,10 +58,12 @@ const ENDED_TEXT = {
  * Events (listener arguments in brackets):
  *   connectionStateChanged (state)       "idle", "connecting", "connected", "reconnecting", "disconnected"
  *   disconnected (reason)                 the call is over: left, not-found, forbidden, removed, full, replaced, closed-by-server, unreachable
- *   mediaStateChanged (state)             "off", "connecting", "connected", "reconnecting", "unsupported"
+ *   mediaStateChanged (state)             "off", "connecting", "connected", "reconnecting", "failed", "unsupported"
+ *                                         ("failed": the relay could not be reached; the Room keeps trying)
  *   participantJoined (participant)
  *   participantLeft (participant)
- *   participantUpdated (participant, changed)   changed: names of fields, like ["isCameraEnabled"]
+ *   participantUpdated (participant, changed)   changed: names of fields, like ["isCameraEnabled"],
+ *                                         ["mediaState"] (their relay connection) or ["isAway"] (their room connection dropped)
  *   trackPublished (track, participant)   someone's track has a new run; it is being subscribed to
  *   trackStarted (track, participant)     the first picture was drawn, or the sound is playing
  *   trackUnpublished (track, participant) the run ended (camera off, left, connection lost)
@@ -73,7 +75,7 @@ const ENDED_TEXT = {
  */
 export class Room extends Emitter {
   #signaling = null;
-  #moq = { session: null, starting: null, lastRun: 0, announced: null };
+  #moq = { session: null, starting: null, lastRun: 0, announced: null, startedAt: -Infinity };
   #pubs = new Map(); // kind -> { run, pub, live, track }
   #leaving = false;
   #joinWaiters = [];
@@ -81,10 +83,14 @@ export class Room extends Emitter {
   #unwatchNetwork = null;
   #deviceOps = { audio: 0, video: 0, screen: 0 };
   #networkTimer = null;
+  #networkChangedAt = -Infinity;
   #mediaRetry = null;
   #connectTimeoutMs;
   #stallTimeoutMs;
   #mediaWatch = null;
+  #mediaConnected = false; // media has connected at least once in this call
+  #stallArmed = true; // a stall may restart media (once, until media arrives again)
+  #awayTimers = new Map(); // id -> timer that drops someone away too long
 
   /**
    * @param {object} options
@@ -124,6 +130,11 @@ export class Room extends Emitter {
     this.namespace = null;
     this.connectionState = "idle";
     this.mediaState = this.mediaSupported ? "off" : "unsupported";
+    this.localParticipant.mediaState = this.mediaState;
+    /** Failed media connects in a row; 0 once one works. */
+    this.mediaFailures = 0;
+    /** Why the last media connect failed, or null. */
+    this.mediaError = null;
     this.relay = null;
     this.prefix = null;
   }
@@ -136,6 +147,10 @@ export class Room extends Emitter {
     const joined = new Promise((resolve, reject) => this.#joinWaiters.push({ resolve, reject }));
     if (!this.#signaling) {
       this.#leaving = false;
+      this.#mediaConnected = false;
+      this.#stallArmed = true;
+      this.mediaFailures = 0;
+      this.mediaError = null;
       const s = new Signaling({
         url: this.url,
         WebSocket: this.options.WebSocket,
@@ -161,12 +176,17 @@ export class Room extends Emitter {
   #watchNetwork() {
     this.#unwatchNetwork?.();
     const check = () => {
+      this.#networkChangedAt = performance.now();
       this.#signaling?.check();
       // Coalesce online + NetworkInformation.change for the same switch.
       clearTimeout(this.#networkTimer);
       this.#networkTimer = setTimeout(() => {
         this.#networkTimer = null;
-        if (!this.#leaving) this.#restartMedia();
+        if (this.#leaving) return;
+        // A new network is a fresh chance: not "failed" until it fails too.
+        this.mediaFailures = 0;
+        this.#stallArmed = true;
+        this.#restartMedia();
       }, 250);
     };
     const connection = globalThis.navigator?.connection;
@@ -221,6 +241,7 @@ export class Room extends Emitter {
       resumeToken: this.#resumeToken ?? undefined,
       joinedAt: self.joinedAt ?? undefined,
       media: this.#currentMedia(),
+      mediaState: this.mediaState,
     };
   }
 
@@ -249,7 +270,7 @@ export class Room extends Emitter {
   #onWelcome(m) {
     const self = this.localParticipant;
     const previous = self.id;
-    const changed = self.apply({ ...m.self, mic: undefined, cam: undefined, media: undefined });
+    const changed = self.apply({ ...m.self, mic: undefined, cam: undefined, media: undefined, mediaState: undefined, away: undefined });
     this.roomId = m.room ?? this.roomId;
     this.namespace = m.namespace;
     this.prefix = m.prefix;
@@ -264,11 +285,17 @@ export class Room extends Emitter {
     this.messages = [...(m.chat ?? [])];
     if (changed.length) self.emit("updated", changed);
     for (const w of this.#joinWaiters.splice(0)) w.resolve();
-    // A recovered WebSocket does not prove the old media path still works.
-    if (previous) this.#restartMedia();
-    else this.#startMedia();
+    // A recovered WebSocket does not prove the old media path still works,
+    // unless media was started over after the network change that dropped
+    // the WebSocket: doing it twice only blanks everyone's picture again.
+    const moq = this.#moq;
+    const fresh = (moq.session || moq.starting) && moq.startedAt >= this.#networkChangedAt && performance.now() - this.#networkChangedAt < 10_000;
+    if (!previous) this.#startMedia();
+    else if (!fresh) this.#restartMedia();
     // What changed while away (a mute, say) goes up again.
-    this.#send({ type: "update", mic: this.#micOn(), cam: this.#camOn(), hand: self.handRaised, media: this.#currentMedia() });
+    this.#send({
+      type: "update", mic: this.#micOn(), cam: this.#camOn(), hand: self.handRaised, media: this.#currentMedia(), mediaState: this.mediaState,
+    });
   }
 
   #onMessage(m) {
@@ -286,7 +313,9 @@ export class Room extends Emitter {
         this.#upsertParticipant(m.peer);
         break;
       case "leave":
-        this.#removeParticipant(m.id);
+        // away: their connection dropped; they keep their place for a while.
+        if (m.away) this.#markAway(m.id, m.graceMs);
+        else this.#removeParticipant(m.id);
         break;
       case "chat":
         if (m.message && !this.messages.some((x) => x.id === m.message.id)) {
@@ -306,6 +335,8 @@ export class Room extends Emitter {
 
   #upsertParticipant(info) {
     if (!info?.id) return;
+    // Any word of them but an away listing means they are here.
+    info = { ...info, away: !!info.away };
     let p = this.participants.get(info.id);
     if (!p) {
       p = new RemoteParticipant(info, this.media);
@@ -318,10 +349,39 @@ export class Room extends Emitter {
         this.emit("participantUpdated", p, changed);
       }
     }
+    if (info.away) this.#markAway(p.id, info.graceMs);
+    else this.#clearAway(p.id);
     this.#syncSubscriptions(p);
   }
 
+  /**
+   * Someone's room connection dropped. They stay, marked away, until they
+   * come back or the room says they left; if the room never says, they go
+   * a little after the grace time it gave.
+   */
+  #markAway(id, graceMs) {
+    const p = this.participants.get(id);
+    if (!p) return;
+    if (!p.isAway) {
+      p.isAway = true;
+      p.emit("updated", ["isAway"]);
+      this.emit("participantUpdated", p, ["isAway"]);
+    }
+    const grace = Number.isFinite(graceMs) ? Math.min(Math.max(graceMs, 0), 120_000) : 15_000;
+    clearTimeout(this.#awayTimers.get(id));
+    this.#awayTimers.set(id, setTimeout(() => {
+      this.#awayTimers.delete(id);
+      if (this.participants.get(id)?.isAway) this.#removeParticipant(id);
+    }, grace + 5_000));
+  }
+
+  #clearAway(id) {
+    clearTimeout(this.#awayTimers.get(id));
+    this.#awayTimers.delete(id);
+  }
+
   #removeParticipant(id) {
+    this.#clearAway(id);
     const p = this.participants.get(id);
     if (!p) return;
     this.participants.delete(id);
@@ -365,7 +425,7 @@ export class Room extends Emitter {
 
   #syncSelf() {
     const self = this.localParticipant;
-    const changed = self.apply({ mic: this.#micOn(), cam: this.#camOn(), media: this.#currentMedia() });
+    const changed = self.apply({ mic: this.#micOn(), cam: this.#camOn(), media: this.#currentMedia(), mediaState: this.mediaState });
     if (changed.length) self.emit("updated", changed);
   }
 
@@ -485,7 +545,21 @@ export class Room extends Emitter {
   #setMediaState(state) {
     if (this.mediaState === state || this.mediaState === "unsupported") return;
     this.mediaState = state;
+    const changed = this.localParticipant.apply({ mediaState: state });
+    if (changed.length) this.localParticipant.emit("updated", changed);
+    // Others mark you while you cannot be seen or heard.
+    this.#send({ type: "update", mediaState: state });
     this.emit("mediaStateChanged", state);
+  }
+
+  /** A media connect failed: "failed" at once the first time, else after three in a row. */
+  #connectFailed(error) {
+    this.mediaFailures++;
+    this.mediaError = error;
+    this.emit("error", error);
+    if (this.#leaving) return;
+    this.#setMediaState(this.mediaFailures >= (this.#mediaConnected ? 3 : 1) ? "failed" : "reconnecting");
+    this.#retryMedia();
   }
 
   /** A run number for a track: the clock time in ms, always above the last. */
@@ -513,8 +587,9 @@ export class Room extends Emitter {
     this.#mediaRetry = null;
     const attempt = { controller: new AbortController(), session: null };
     moq.starting = attempt;
+    moq.startedAt = performance.now();
     const current = () => moq.starting === attempt && !this.#leaving && !attempt.controller.signal.aborted;
-    this.#setMediaState(this.mediaState === "off" ? "connecting" : "reconnecting");
+    if (this.mediaState !== "failed") this.#setMediaState(this.#mediaConnected ? "reconnecting" : "connecting");
     try {
       await withDeadline(async () => {
         const session = await this.media.connect(this.relay, {
@@ -528,6 +603,9 @@ export class Room extends Emitter {
         if (!current()) { session.close(0, "obsolete connection"); return; }
         moq.announced = announced;
         moq.session = session;
+        this.#mediaConnected = true;
+        this.mediaFailures = 0;
+        this.mediaError = null;
         this.#setMediaState("connected");
         if (!current()) return; // a state listener may have left the room
         this.#watchMedia(session);
@@ -540,10 +618,7 @@ export class Room extends Emitter {
       this.#dropMedia();
       this.#sendMedia();
       if (this.#leaving) return;
-      this.emit("error", new MeetError("media", `The media connection failed: ${e?.message ?? e}. Trying again.`, e));
-      if (this.#leaving) return;
-      this.#setMediaState("reconnecting");
-      this.#retryMedia();
+      this.#connectFailed(new MeetError("media", `The media connection failed: ${e?.message ?? e}. Trying again.`, e));
     } finally {
       if (moq.starting === attempt) moq.starting = null;
     }
@@ -556,14 +631,20 @@ export class Room extends Emitter {
       if (this.#moq.session !== session || this.#leaving) return;
       // Camera and audio send continuously. Screen-only streams can be idle;
       // a room with no remote media must not reconnect just for being quiet.
+      // Someone away, or not connected to the relay, sends nothing: that is
+      // their trouble, not this connection's.
       const progress = [];
-      for (const p of this.participants.values()) for (const kind of ["audio", "video"]) {
-        const track = p.tracks.get(kind);
-        if (!track.run) continue;
-        const stats = track.player?.stats;
-        const count = stats?.received ?? stats?.frames;
-        if (track.player && !Number.isFinite(count)) continue; // custom player without counters
-        progress.push([p.id, kind, track.run, count ?? -1]);
+      for (const p of this.participants.values()) {
+        if (p.isAway || (p.mediaState !== null && p.mediaState !== "connected")) continue;
+        for (const kind of ["audio", "video"]) {
+          const track = p.tracks.get(kind);
+          if (!track.run) continue;
+          const stats = track.player?.stats;
+          const count = stats?.received ?? stats?.frames;
+          if (track.player && !Number.isFinite(count)) continue; // custom player without counters
+          if (count > 0) this.#stallArmed = true; // media arrives on this connection
+          progress.push([p.id, kind, track.run, count ?? -1]);
+        }
       }
       const current = JSON.stringify(progress);
       const now = performance.now();
@@ -572,7 +653,12 @@ export class Room extends Emitter {
         changedAt = now;
         return;
       }
-      if (now - changedAt >= this.#stallTimeoutMs) {
+      // One restart per stall: if a fresh connection gets nothing either, the
+      // senders are the ones in trouble (a peer whose network is gone but
+      // whose room connection has not timed out yet, say), and restarting
+      // again would only take this person's own picture and sound away.
+      if (now - changedAt >= this.#stallTimeoutMs && this.#stallArmed) {
+        this.#stallArmed = false;
         this.emit("error", new MeetError("media", "Media stopped arriving. Reconnecting."));
         this.#restartMedia();
       }
@@ -582,10 +668,12 @@ export class Room extends Emitter {
   #retryMedia() {
     if (this.#leaving) return;
     clearTimeout(this.#mediaRetry);
+    // 1.5 s, then longer while the relay stays out of reach (at most 8 s).
+    const delay = Math.min(1500 * 2 ** Math.max(0, this.mediaFailures - 1), 8000);
     this.#mediaRetry = setTimeout(() => {
       this.#mediaRetry = null;
       this.#startMedia();
-    }, 1500);
+    }, delay);
   }
 
   /** Cancels both startup and established media, retaining device tracks. */
@@ -620,7 +708,7 @@ export class Room extends Emitter {
     this.#sendMedia();
     this.emit("error", new MeetError("media", `The media connection closed (${reason || "no reason given"}). Reconnecting.`));
     if (this.#leaving) return;
-    this.#setMediaState("reconnecting");
+    this.#setMediaState(this.mediaFailures > 0 && this.mediaState === "failed" ? "failed" : "reconnecting");
     this.#retryMedia();
   }
 
@@ -628,7 +716,9 @@ export class Room extends Emitter {
     if (this.#leaving) return;
     this.#dropMedia();
     this.#sendMedia();
-    if (this.mediaSupported && this.relay) this.#setMediaState("reconnecting");
+    if (this.mediaSupported && this.relay && !(this.mediaState === "failed" && this.mediaFailures > 0)) {
+      this.#setMediaState(this.#mediaConnected ? "reconnecting" : "connecting");
+    }
     await this.#startMedia();
   }
 

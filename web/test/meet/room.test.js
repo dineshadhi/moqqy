@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { MeetError, Room } from "../../src/meet/index.js";
 import { FakeVideoPublisher, FakeRelay, FakeTrack, fakeDevices, fakeMedia, memoryServer, tick, until } from "./fakes.js";
 
-async function setup({ relay = "https://relay.test/token" } = {}) {
-  const server = memoryServer({ relay });
+async function setup({ relay = "https://relay.test/token", options } = {}) {
+  const server = memoryServer({ relay, options });
   const moq = new FakeRelay();
   const id = await server.create();
   const rooms = [];
@@ -388,7 +388,7 @@ test("namespace rejection closes its connected media session", async () => {
   const r = t.make("Ada", {media: {connect: async () => session = {publishNamespace: async () => {throw Error("denied");}, close() {this.closed = true;}}}});
   try {
     await r.join();
-    await until(() => r.mediaState === "reconnecting");
+    await until(() => r.mediaState === "failed");
     assert.equal(session.closed, true);
   } finally { await t.done(); }
 });
@@ -673,4 +673,104 @@ test("network estimate changes preserve media but interface changes replace it",
     if (descriptor) Object.defineProperty(navigator, "connection", descriptor);
     else delete navigator.connection;
   }
+});
+
+/** The server end of a person's open WebSocket, found by their name. */
+const socketOf = (t, name) => [...t.server.sockets].find((s) => s.readyState === 1 && s.sent.some((m) => m.includes(`"${name}"`)));
+
+test("someone whose connection drops is shown as away, not gone, until they are back", async () => {
+  const t = await setup();
+  const ada = t.make("Ada"), bob = t.make("Bob");
+  const adaEvents = record(ada);
+  const away = [];
+  ada.on("participantUpdated", (p, changed) => changed.includes("isAway") && away.push(p.isAway));
+  try {
+    await ada.join(); await bob.join();
+    await until(() => ada.participants.size === 1);
+    const seen = [...ada.participants.values()][0];
+    socketOf(t, "Bob").drop();
+    await until(() => away.length >= 2, "away, then back", 5000);
+    assert.deepEqual(away, [true, false]);
+    assert.equal(adaEvents.of("participantLeft").length, 0);
+    assert.equal(ada.participants.get(seen.id), seen);
+    assert.equal(seen.isAway, false);
+  } finally { await t.done(); }
+});
+
+test("someone away who does not come back leaves when the room says so", async () => {
+  const t = await setup({ options: { leaveGraceMs: 50 } });
+  const ada = t.make("Ada");
+  let connects = 0;
+  // Bob's second connection goes to a room that does not exist, so he never comes back.
+  const Once = class extends t.server.WebSocket {
+    constructor(url) { super(connects++ ? String(url).replace(t.id, "zzz-zzz-zzz") : url); }
+  };
+  const bob = t.make("Bob", { WebSocket: Once });
+  const adaEvents = record(ada);
+  try {
+    await ada.join(); await bob.join();
+    await until(() => ada.participants.size === 1);
+    socketOf(t, "Bob").drop();
+    await until(() => [...ada.participants.values()][0]?.isAway, "Bob away");
+    await until(() => bob.connectionState === "disconnected", "Bob gives up");
+    assert.equal(adaEvents.of("participantLeft").length, 0);
+    await tick(60);
+    await t.server.room(t.id).tick(Date.now());
+    await until(() => ada.participants.size === 0, "Bob gone");
+    assert.equal(adaEvents.of("participantLeft").length, 1);
+  } finally { await t.done(); }
+});
+
+test("everyone sees who cannot reach the relay, and when they get through", async () => {
+  const t = await setup();
+  const ada = t.make("Ada"), bob = t.make("Bob");
+  try {
+    await ada.join(); await until(() => ada.mediaState === "connected");
+    const adaSelf = ada.localParticipant;
+    assert.equal(adaSelf.mediaState, "connected");
+    t.moq.failConnects = 1000;
+    await bob.join();
+    await until(() => bob.mediaState === "failed", "Bob failed");
+    assert.ok(bob.mediaFailures >= 1);
+    assert.ok(bob.mediaError instanceof MeetError);
+    assert.equal(bob.localParticipant.mediaState, "failed");
+    await until(() => [...ada.participants.values()][0]?.mediaState === "failed", "Ada sees Bob failed");
+    assert.equal([...bob.participants.values()][0].mediaState, "connected", "Bob sees Ada connected");
+    t.moq.failConnects = 0;
+    await until(() => bob.mediaState === "connected", "Bob connects", 5000);
+    assert.equal(bob.mediaFailures, 0);
+    assert.equal(bob.mediaError, null);
+    await until(() => [...ada.participants.values()][0]?.mediaState === "connected", "Ada sees Bob connected");
+  } finally { await t.done(); }
+});
+
+test("media that drops after working shows reconnecting, not failed, at first", async () => {
+  const t = await setup();
+  const ada = t.make("Ada");
+  try {
+    await ada.join(); await until(() => ada.mediaState === "connected");
+    t.moq.failConnects = 1;
+    t.moq.sessions[0].close(0, "gone");
+    await until(() => ada.mediaFailures === 1, "one failed reconnect");
+    assert.equal(ada.mediaState, "reconnecting");
+    await until(() => ada.mediaState === "connected", "back", 5000);
+  } finally { await t.done(); }
+});
+
+test("when a fresh media connection gets nothing either, it is not restarted again and again", async () => {
+  const t = await setup();
+  const a = t.make("Ada", { mediaStallTimeoutMs: 60 }), b = t.make("Bob");
+  try {
+    await a.join(); await b.join();
+    await b.localParticipant.setCameraEnabled(true);
+    await until(() => [...a.participants.values()][0]?.videoTrack.state === "live");
+    const mine = () => t.moq.sessions.filter((s) => s.announced[0]?.endsWith(a.localParticipant.id)).length;
+    // Bob's network is gone, but the room has not noticed yet.
+    t.moq.silent = true;
+    await until(() => mine() === 2, "one restart");
+    await until(() => a.mediaState === "connected");
+    await tick(400);
+    assert.equal(mine(), 2, "no restart loop");
+    assert.equal(a.mediaState, "connected");
+  } finally { await t.done(); }
 });

@@ -25,6 +25,18 @@ export class Participant extends Emitter {
     this.joinedAt = info.joinedAt ?? null;
     /** Track runs the room lists for this person: { audio, video, screen }. */
     this.media = info.media ?? {};
+    /**
+     * Their media connection to the relay, as they last reported it: "off",
+     * "connecting", "connected", "reconnecting", "failed" or "unsupported";
+     * null for an older client that does not say. Someone who is in the
+     * room but not "connected" can be heard and seen by nobody.
+     */
+    this.mediaState = info.mediaState ?? null;
+    /**
+     * Their connection to the room dropped and they may be back soon (a
+     * network change, say). They stay listed for the grace time, then leave.
+     */
+    this.isAway = !!info.away;
   }
 
   get isScreenShareEnabled() {
@@ -47,6 +59,8 @@ export class Participant extends Emitter {
     if (info.cam !== undefined) set("isCameraEnabled", !!info.cam);
     if (info.joinedAt !== undefined) set("joinedAt", info.joinedAt);
     if (info.media !== undefined) set("media", info.media ?? {});
+    if (info.mediaState !== undefined) set("mediaState", info.mediaState ?? null);
+    if (info.away !== undefined) set("isAway", !!info.away);
     return changed;
   }
 }

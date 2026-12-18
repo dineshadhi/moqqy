@@ -15,8 +15,9 @@ export {
   ChatMessage,
   Metadata,
   MediaRuns,
+  MediaState,
 } from "../index.js";
-import type { ChatMessage, MediaRuns, Metadata } from "../index.js";
+import type { ChatMessage, MediaRuns, MediaState, Metadata } from "../index.js";
 
 export function cleanName(value: unknown): string;
 export function cleanText(value: unknown): string;
@@ -28,7 +29,10 @@ export interface RoomOptions {
   namespacePrefix?: string;
   /** People in a room at once; 0 for no limit (default 0). */
   maxParticipants?: number;
-  /** "Left" shows in the chat only if they do not come back this soon (default 15 s). */
+  /**
+   * Someone whose connection drops stays listed as away this long, and
+   * "left" shows in the chat only if they are not back by then (default 15 s).
+   */
   leaveGraceMs?: number;
   /** Chat is cleared this long after the last person leaves (default 24 h). */
   chatKeptMs?: number;
@@ -73,6 +77,8 @@ export interface PublicPeer {
   cam: boolean;
   hand: boolean;
   media: MediaRuns;
+  /** Their media connection to the relay, as they report it; null from an older client. */
+  mediaState: MediaState | null;
   metadata: Metadata;
   joinedAt: number;
 }
@@ -98,8 +104,14 @@ export class RoomCore<Conn = unknown> {
   open(conn: Conn, init?: { relay?: string | null; identity?: { name?: string; metadata?: Metadata } | null }): Promise<boolean>;
   /** A text message from a connection. */
   message(conn: Conn, data: unknown): Promise<void>;
-  /** A connection closed or failed. */
-  closed(conn: Conn): Promise<void>;
+  /**
+   * A connection closed or failed, with its WebSocket close code if known.
+   * Unless the code is 1000 or a 44xx refusal, others see the person as
+   * away for leaveGraceMs, in case they come back.
+   */
+  closed(conn: Conn, code?: number): Promise<void>;
+  /** People away within the grace time (for a welcome), except `except`. */
+  away(except?: string | null): Promise<(PublicPeer & { away: true; graceMs: number })[]>;
   /** Takes a person out; their client does not reconnect. */
   remove(id: string, reason?: string): boolean;
   recentChat(): Promise<ChatMessage[]>;
@@ -136,7 +148,8 @@ export class MemoryRoom<Conn extends SocketLike = SocketLike> {
   readonly core: RoomCore<Conn>;
   open(conn: Conn, init?: { relay?: string | null; identity?: { name?: string; metadata?: Metadata } | null }): Promise<boolean>;
   message(conn: Conn, data: unknown): Promise<void>;
-  closed(conn: Conn): Promise<void>;
+  /** The connection closed; pass its close code where known (see RoomCore.closed). */
+  closed(conn: Conn, code?: number): Promise<void>;
   /** Runs the alarm if it is due at `now`; call it from a timer. */
   tick(now?: number): Promise<void>;
 }

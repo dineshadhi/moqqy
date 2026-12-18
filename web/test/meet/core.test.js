@@ -166,8 +166,8 @@ test("leaving tells everyone at once and says 'left' after the grace time", asyn
   const ada = await join(r, { name: "Ada" });
   const bob = await join(r, { name: "Bob" });
   const bobId = bob.last("welcome").self.id;
-  await r.closed(bob);
-  assert.equal(ada.last("leave").id, bobId);
+  await r.closed(bob, 1000);
+  assert.deepEqual(ada.last("leave"), { type: "leave", id: bobId });
   assert.notEqual(ada.last("chat").message.kind, "leave");
   assert.equal(r.storage.alarmAt, r.clock.now + DEFAULTS.leaveGraceMs);
   r.clock.now += DEFAULTS.leaveGraceMs;
@@ -333,4 +333,80 @@ test("simultaneous hellos enforce capacity and chat writes keep distinct ids", a
   const lines = (await r.core.recentChat()).filter(x => x.kind === "text");
   assert.deepEqual(lines.map(x => x.text), ["first", "second"]);
   assert.notEqual(lines[0].id, lines[1].id);
+});
+
+test("a dropped connection shows the person as away until they are back or the grace time ends", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob", mediaState: "connected" });
+  const bobId = bob.last("welcome").self.id;
+  await r.closed(bob, 1006);
+  assert.deepEqual(ada.last("leave"), { type: "leave", id: bobId, away: true, graceMs: DEFAULTS.leaveGraceMs });
+  // Someone joining meanwhile sees Bob too, as away, with the time left.
+  r.clock.now += 5_000;
+  const cat = await join(r, { name: "Cat" });
+  const listed = cat.last("welcome").peers.find((p) => p.id === bobId);
+  assert.equal(listed.away, true);
+  assert.equal(listed.name, "Bob");
+  assert.equal(listed.mediaState, "connected");
+  assert.equal(listed.graceMs, DEFAULTS.leaveGraceMs - 5_000);
+  // Not back in time: everyone is told Bob left, and the chat says so.
+  const leavesBefore = ada.all("leave").length;
+  r.clock.now += DEFAULTS.leaveGraceMs;
+  await r.tick(r.clock.now);
+  assert.equal(ada.all("leave").length, leavesBefore + 1);
+  assert.deepEqual(ada.last("leave"), { type: "leave", id: bobId });
+  assert.deepEqual(cat.last("leave"), { type: "leave", id: bobId });
+  assert.equal(ada.last("chat").message.kind, "leave");
+  // And a later joiner does not see Bob at all.
+  const dan = await join(r, { name: "Dan" });
+  assert.ok(!dan.last("welcome").peers.some((p) => p.id === bobId));
+});
+
+test("someone away who comes back is listed once, not as away", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  const self = bob.last("welcome").self;
+  await r.closed(bob, 1001);
+  assert.equal(ada.last("leave").away, true);
+  const again = await join(r, { name: "Bob", resume: self.id, resumeToken: bob.last("welcome").resumeToken });
+  assert.equal(again.last("welcome").self.id, self.id);
+  assert.equal(ada.last("join").back, true);
+  const cat = await join(r, { name: "Cat" });
+  const listed = cat.last("welcome").peers.filter((p) => p.id === self.id);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].away, undefined);
+  // The grace time passes with no second leave.
+  const leaves = ada.all("leave").length;
+  r.clock.now += DEFAULTS.leaveGraceMs * 2;
+  await r.tick(r.clock.now);
+  assert.equal(ada.all("leave").length, leaves);
+});
+
+test("removed or refused people are not shown as away", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob" });
+  const bobId = bob.last("welcome").self.id;
+  assert.equal(r.core.remove(bobId), true);
+  assert.equal(bob.closedWith.code, CloseCodes.REMOVED);
+  await r.closed(bob, CloseCodes.REMOVED); // its close event, after the server's own
+  assert.deepEqual(ada.last("leave"), { type: "leave", id: bobId });
+});
+
+test("each person's media state is shown to others, and only known states", async () => {
+  const r = await room();
+  const ada = await join(r, { name: "Ada" });
+  const bob = await join(r, { name: "Bob", mediaState: "connecting" });
+  const bobId = bob.last("welcome").self.id;
+  assert.equal(ada.last("join").peer.mediaState, "connecting");
+  await r.message(bob, JSON.stringify({ type: "update", mediaState: "failed" }));
+  assert.equal(ada.last("update").peer.mediaState, "failed");
+  await r.message(bob, JSON.stringify({ type: "update", mediaState: "hacked" }));
+  assert.equal(ada.last("update").peer.mediaState, null);
+  // An older client that never says has null.
+  const cat = await join(r, { name: "Cat" });
+  assert.equal(cat.last("welcome").self.mediaState, null);
+  assert.equal(cat.last("welcome").peers.find((p) => p.id === bobId).mediaState, null);
 });

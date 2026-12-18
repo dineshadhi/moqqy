@@ -99,7 +99,7 @@ export function createMeetRoom(options = {}) {
     }
 
     async webSocketClose(ws, code) {
-      await this.core.closed(ws);
+      await this.core.closed(ws, code);
       try {
         ws.close(code === 1005 || code === 1006 ? 1000 : code, "bye");
       } catch {

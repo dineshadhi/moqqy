@@ -90,6 +90,14 @@ export function cleanMedia(media) {
   return out;
 }
 
+/** How a person's media connection to the relay is doing, as they report it. */
+export const MEDIA_STATES = Object.freeze(["off", "connecting", "connected", "reconnecting", "failed", "unsupported"]);
+
+/** A reported media state, or null for a client that does not report one. */
+export function cleanMediaState(value) {
+  return MEDIA_STATES.includes(value) ? value : null;
+}
+
 /** UTF-8 length of a string. */
 export function byteLength(text) {
   return new TextEncoder().encode(text).length;
