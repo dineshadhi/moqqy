@@ -4,7 +4,7 @@
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
-export { Room, MeetError } from "./room.js";
+export { Room, MeetError, openRelaySession } from "./room.js";
 export { LocalParticipant, RemoteParticipant, Participant } from "./participant.js";
 export { LocalTrack, RemoteTrack } from "./tracks.js";
 export { Emitter } from "./emitter.js";

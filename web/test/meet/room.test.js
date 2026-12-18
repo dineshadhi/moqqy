@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MeetError, Room } from "../../src/meet/index.js";
+import { MeetError, Room, openRelaySession } from "../../src/meet/index.js";
 import { FakeVideoPublisher, FakeRelay, FakeTrack, fakeDevices, fakeMedia, memoryServer, tick, until } from "./fakes.js";
 
 async function setup({ relay = "https://relay.test/token", options } = {}) {
@@ -328,6 +328,64 @@ test("a media session that drops is reconnected and tracks published again", asy
   await until(() => adaEvents.of("mediaStateChanged").some((e) => e.args[0] === "reconnecting"), "reconnecting");
   await until(() => bobEvents.of("trackStarted").length === 2, "the camera again", 5000);
   assert.equal(ada.mediaState, "connected");
+  await t.done();
+});
+
+test("a relay session opened before joining is the one the call uses", async () => {
+  const t = await setup();
+  const relay = openRelaySession("https://relay.test/token", { media: fakeMedia(t.moq) });
+  await relay.ready;
+  assert.equal(relay.state, "open");
+  const ada = t.make("Ada", { relaySession: relay });
+  await ada.join();
+  await until(() => ada.mediaState === "connected", "media");
+  assert.equal(t.moq.sessions.length, 1);
+  assert.equal(relay.used, true);
+  assert.deepEqual(t.moq.sessions[0].announced, [ada.prefix]);
+  await t.done();
+});
+
+test("a relay session that failed, closed or went elsewhere is not used", async () => {
+  const t = await setup();
+  t.moq.failConnects = 1;
+  const failed = openRelaySession("https://relay.test/token", { media: fakeMedia(t.moq) });
+  await assert.rejects(failed.ready, /unreachable/);
+  assert.equal(failed.state, "failed");
+  const ada = t.make("Ada", { relaySession: failed });
+  await ada.join();
+  await until(() => ada.mediaState === "connected", "media");
+  assert.equal(t.moq.sessions.length, 1);
+
+  const closed = openRelaySession("https://relay.test/token", { media: fakeMedia(t.moq) });
+  const dropped = await closed.ready;
+  dropped.close(0, "idle");
+  await tick();
+  assert.equal(closed.state, "closed");
+  const bob = t.make("Bob", { relaySession: closed });
+  await bob.join();
+  await until(() => bob.mediaState === "connected", "media");
+  assert.equal(closed.used, false);
+
+  const other = openRelaySession("https://elsewhere.test/token", { media: fakeMedia(t.moq) });
+  const otherSession = await other.ready;
+  const cy = t.make("Cy", { relaySession: other });
+  await cy.join();
+  await until(() => cy.mediaState === "connected", "media");
+  assert.equal(other.used, false);
+  assert.equal(otherSession.open, false);
+  await t.done();
+});
+
+test("leaving before media starts closes the relay session opened before joining", async () => {
+  const t = await setup({ relay: null });
+  const relay = openRelaySession("https://relay.test/token", { media: fakeMedia(t.moq) });
+  const session = await relay.ready;
+  const ada = t.make("Ada", { relaySession: relay });
+  await ada.join();
+  await ada.leave();
+  await tick();
+  assert.equal(session.open, false);
+  assert.equal(relay.used, false);
   await t.done();
 });
 
