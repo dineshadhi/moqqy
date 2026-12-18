@@ -9,9 +9,12 @@ break the API).
 
 ### Added
 
-- Rust now ships as two packages. `moqqy-proto` provides the sans-I/O core.
-  `moqqy-rs` adds blocking and Tokio socket drivers and keeps the `moqqy`
-  import path. Each package has a separate release workflow.
+- Rust now ships as three libraries. `moqqy-proto` provides the sans-I/O
+  protocol core and `moqqy-service` provides the publisher, subscriber and
+  relay. `moqqy-rs` adds blocking and Tokio drivers and keeps the `moqqy`
+  import path. Each library has a separate release workflow.
+- `moqqy-cli` publishes and receives files and FFmpeg pipes over raw QUIC
+  or WebTransport through a MoQ relay.
 
 - Meet: `openRelaySession(url)` opens the call's relay session before joining,
   a real check that the relay can be reached, and a `Room` takes it as its

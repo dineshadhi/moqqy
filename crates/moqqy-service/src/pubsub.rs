@@ -17,16 +17,16 @@
 //! [`SessionSet`], which `moqqy::io::Client`, `moqqy::io::Server` and
 //! [`One`] (a single session you drive yourself) implement.
 
-use crate::coding::{param, Kvps, Location, TrackNamespace};
-use crate::data::{
+use bytes::Bytes;
+use moqqy_proto::coding::{param, Kvps, Location, TrackNamespace};
+use moqqy_proto::data::{
     Datagram, DatagramContent, FetchObject, FetchRecord, ObjectStatus, SubgroupHeader,
 };
-use crate::message::{
+use moqqy_proto::message::{
     publish_done, request_error, FetchKind, GroupOrder, ParamsExt, SubscriptionFilter,
 };
-use crate::quic::{ConnectionHandle, Endpoint, StreamId};
-use crate::session::{fetch_order, ReceivedObject, Session, SessionError, SessionEvent};
-use bytes::Bytes;
+use moqqy_proto::quic::{ConnectionHandle, Endpoint, StreamId};
+use moqqy_proto::session::{fetch_order, ReceivedObject, Session, SessionError, SessionEvent};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1562,16 +1562,16 @@ mod regression_tests {
             skip: BTreeSet::new(),
             streams: 0,
         };
-        let key = (crate::quic::ConnectionHandle(1), 0);
+        let key = (moqqy_proto::quic::ConnectionHandle(1), 0);
         p.insert_sub(key, make(b"video"));
-        p.insert_sub((crate::quic::ConnectionHandle(2), 0), make(b"video"));
+        p.insert_sub((moqqy_proto::quic::ConnectionHandle(2), 0), make(b"video"));
         assert_eq!(p.subscribers(b"video"), 2);
         p.insert_sub(key, make(b"audio"));
         assert_eq!(p.subscribers(b"video"), 1);
         assert_eq!(p.subscribers(b"audio"), 1);
-        p.forget_session(crate::quic::ConnectionHandle(1));
+        p.forget_session(moqqy_proto::quic::ConnectionHandle(1));
         assert!(!p.by_track.contains_key(b"audio".as_slice()));
-        p.remove_sub(&(crate::quic::ConnectionHandle(2), 0));
+        p.remove_sub(&(moqqy_proto::quic::ConnectionHandle(2), 0));
         assert!(p.by_track.is_empty());
     }
 }

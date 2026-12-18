@@ -1,0 +1,21 @@
+[package]
+name = "moqqy-service"
+version = "0.2.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Sans-I/O Media over QUIC publisher, subscriber and relay"
+readme = "README.md"
+include = ["src/**/*.rs", "README.md", "LICENSE-*", "NOTICE", "CHANGELOG.md"]
+
+[features]
+default = ["quinn"]
+quinn = ["moqqy-proto/quinn"]
+quiche = ["moqqy-proto/quiche"]
+
+[dependencies]
+moqqy-proto.workspace = true
+bytes = "1"
+thiserror = "2"

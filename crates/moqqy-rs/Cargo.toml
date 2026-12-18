@@ -30,12 +30,13 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["quinn"]
-quinn = ["moqqy-proto/quinn"]
-quiche = ["moqqy-proto/quiche"]
+quinn = ["moqqy-proto/quinn", "moqqy-service/quinn"]
+quiche = ["moqqy-proto/quiche", "moqqy-service/quiche"]
 tokio = ["dep:tokio"]
 
 [dependencies]
-moqqy-proto = { path = "../moqqy-proto", version = "0.2.0", default-features = false }
+moqqy-proto.workspace = true
+moqqy-service.workspace = true
 thiserror = "2"
 url = "2"
 rustls-pki-types = { version = "1", features = ["std"] }

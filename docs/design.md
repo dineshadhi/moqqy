@@ -1,9 +1,11 @@
 # moqqy design notes
 
 The protocol modules live in `crates/moqqy-proto/src/`. They own protocol
-state and expose events, timers and packets. The socket drivers in
-`crates/moqqy-rs/src/` depend on that core and implement its `SessionSet`
-trait. Integration tests and examples live under `crates/moqqy-rs/`.
+state and expose events, timers and packets. The publisher, subscriber and
+relay in `crates/moqqy-service/src/` consume those events through a
+`SessionSet`. The socket drivers in `crates/moqqy-rs/src/` implement that
+trait and re-export the service and protocol modules. The relay binary
+and the FFmpeg pipe client both use those drivers.
 
 ## Draft version
 

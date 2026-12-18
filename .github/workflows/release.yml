@@ -55,8 +55,8 @@ jobs:
       - name: Test both QUIC backends
         run: cargo test --locked -p "$CRATE" --all-features
 
-      # For moqqy-rs this resolves moqqy-proto from the registry. Publish
-      # the protocol crate first when raising the minimum required version.
+      # Cargo resolves library dependencies from the registry here.
+      # For a coordinated release publish proto, then service, then rs.
       - name: Verify the standalone package
         run: cargo publish --locked -p "$CRATE" --dry-run
 
