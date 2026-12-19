@@ -49,7 +49,7 @@ jobs:
           MOQQY_TEST_BACKENDS: quinn,quiche
         run: |
           sudo apt-get install -y ffmpeg
-          cargo build --locked -p moqqy-cli -p moqqy-relay --all-features
+          cargo build --locked -p moqqy-cli -p moqqy-service --all-features
           python3 crates/moqqy-cli/tests/e2e.py
       # Both client examples (blocking and tokio) subscribe to both server
       # examples, over raw QUIC and WebTransport on one port.
@@ -72,7 +72,7 @@ jobs:
       # examples subscribe to it over each transport.
       - name: Relay
         run: |
-          cargo build -p moqqy-relay --no-default-features --features ${{ matrix.features }}
+          cargo build -p moqqy-service --no-default-features --features ${{ matrix.features }}
           ./target/debug/moqqy-relay --listen 127.0.0.1:4444 --seconds 60 &
           for _ in $(seq 50); do [ -f moqqy-relay-ca.pem ] && break; sleep 0.2; done
           for client in client tokio_client; do
@@ -105,7 +105,7 @@ jobs:
       - run: cargo check --workspace --all-targets --features quinn,quiche,tokio
 
   package:
-    # Verify the three library archives together so the driver can use an unpublished
+    # Verify all three archives together so downstream packages can use an unpublished
     # protocol version. Release jobs verify each against crates.io separately.
     runs-on: ubuntu-latest
     steps:

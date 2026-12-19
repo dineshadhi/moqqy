@@ -21,7 +21,8 @@
 //! its clock makes it possible to test deadlines without sleeping.
 
 pub use moqqy_proto::{coding, data, message, quic, session, wt};
-pub use moqqy_service::{pubsub, relay};
+pub mod pubsub;
+pub mod relay;
 
 pub mod io;
 #[cfg(feature = "tokio")]

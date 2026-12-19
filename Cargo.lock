@@ -721,6 +721,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moq-interop"
+version = "0.2.0"
+dependencies = [
+ "moqqy-rs",
+ "rand",
+]
+
+[[package]]
 name = "moqqy-cli"
 version = "0.2.0"
 dependencies = [
@@ -749,21 +757,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "moqqy-relay"
-version = "0.2.0"
-dependencies = [
- "moqqy-rs",
- "rcgen",
- "rustls-pki-types",
-]
-
-[[package]]
 name = "moqqy-rs"
 version = "0.2.0"
 dependencies = [
  "bytes",
  "moqqy-proto",
- "moqqy-service",
  "rand",
  "rcgen",
  "rustls-pki-types",
@@ -776,17 +774,9 @@ dependencies = [
 name = "moqqy-service"
 version = "0.2.0"
 dependencies = [
- "bytes",
- "moqqy-proto",
- "thiserror",
-]
-
-[[package]]
-name = "moqqy-test-client"
-version = "0.2.0"
-dependencies = [
  "moqqy-rs",
- "rand",
+ "rcgen",
+ "rustls-pki-types",
 ]
 
 [[package]]

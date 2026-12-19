@@ -6,16 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Sans-I/O Media over QUIC publisher, subscriber and relay"
+description = "Media over QUIC applications built on moqqy-rs"
 readme = "README.md"
 include = ["src/**/*.rs", "README.md", "LICENSE-*", "NOTICE", "CHANGELOG.md"]
 
+[[bin]]
+name = "moqqy-relay"
+path = "src/main.rs"
+
 [features]
 default = ["quinn"]
-quinn = ["moqqy-proto/quinn"]
-quiche = ["moqqy-proto/quiche"]
+quinn = ["moqqy/quinn"]
+quiche = ["moqqy/quiche"]
 
 [dependencies]
-moqqy-proto.workspace = true
-bytes = "1"
-thiserror = "2"
+moqqy.workspace = true
+rcgen = "0.14"
+rustls-pki-types = { version = "1", features = ["std"] }

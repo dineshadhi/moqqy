@@ -11,7 +11,7 @@ Build both programs at the repository root and start the relay. It writes a
 temporary CA certificate in the current directory.
 
 ```sh
-cargo build -p moqqy-cli -p moqqy-relay
+cargo build -p moqqy-cli -p moqqy-service
 target/debug/moqqy-relay --listen 127.0.0.1:4443
 ```
 
@@ -75,7 +75,7 @@ or implement codec-specific MoQ track formats.
 With Python 3 and FFmpeg on PATH, run from the repository root.
 
 ```sh
-cargo build -p moqqy-cli -p moqqy-relay --all-features
+cargo build -p moqqy-cli -p moqqy-service --all-features
 MOQQY_TEST_BACKENDS=quinn,quiche python3 crates/moqqy-cli/tests/e2e.py
 ```
 

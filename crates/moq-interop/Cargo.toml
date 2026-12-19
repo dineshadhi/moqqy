@@ -1,14 +1,17 @@
 [package]
-name = "moqqy-relay"
+name = "moq-interop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "A Media over QUIC (draft-18) relay built on moqqy"
+description = "moqqy's test client for the MoQ interop runner (draft-18)"
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-# Built from the repository for now; not published to crates.io.
 publish = false
+
+[[bin]]
+name = "moqqy-test-client"
+path = "src/main.rs"
 
 [features]
 default = ["quinn"]
@@ -17,5 +20,4 @@ quiche = ["moqqy/quiche"]
 
 [dependencies]
 moqqy.workspace = true
-rcgen = "0.14"
-rustls-pki-types = { version = "1", features = ["std"] }
+rand = "0.10"

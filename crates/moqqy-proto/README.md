@@ -14,7 +14,7 @@ features and enable `quiche`. Both backends can be enabled together.
    to [`session::Session::handle`].
 3. Drain [`session::Session::poll_event`] and handle application requests.
    For track fan-out, subscription management and relay routing, use
-   `moqqy-service` on top of these events.
+   `moqqy-rs` on top of these events.
 4. Send each packet returned by [`quic::Endpoint::poll_transmit`].
 5. Wake for UDP input or the earliest endpoint, session or relay deadline.
    Call the corresponding `handle_timeout` methods and resume draining events.

@@ -68,13 +68,13 @@
 //!
 //! Not yet supported, and refused with NOT_SUPPORTED: TRACK_STATUS.
 
+use crate::coding::{param, property, Kvps, Location, TrackNamespace};
+use crate::data::{FetchObject, FetchRecord};
+use crate::message::{request_error, FetchKind, GroupOrder, ParamsExt};
 use crate::pubsub::{
     joining_range, JoinAt, Publisher, PublisherEvent, PushError, SessionId, SessionSet,
 };
-use moqqy_proto::coding::{param, property, Kvps, Location, TrackNamespace};
-use moqqy_proto::data::{FetchObject, FetchRecord};
-use moqqy_proto::message::{request_error, FetchKind, GroupOrder, ParamsExt};
-use moqqy_proto::session::{fetch_order, SessionError, SessionEvent};
+use crate::session::{fetch_order, SessionError, SessionEvent};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -1384,8 +1384,8 @@ fn reject_on(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moqqy_proto::quic::{ConnectionHandle, Endpoint};
-    use moqqy_proto::session::Session;
+    use crate::quic::{ConnectionHandle, Endpoint};
+    use crate::session::Session;
 
     struct Empty;
     impl SessionSet for Empty {

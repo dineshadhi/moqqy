@@ -2,11 +2,10 @@
 # them together, so they share one Cargo.lock and one target/ folder.
 #
 #   crates/moqqy-proto        sans-I/O protocol and QUIC backends
-#   crates/moqqy-service      publisher, subscriber and relay
+#   crates/moqqy-service      applications built on moqqy-rs
 #   crates/moqqy-cli          FFmpeg-compatible stream client
 #   crates/moqqy-rs           blocking and Tokio socket drivers
-#   crates/moqqy-relay        a relay program built on it (not published)
-#   interop/test-client       the client the MoQ interop runner drives (not published)
+#   crates/moq-interop       the client the MoQ interop runner drives (not published)
 #
 # See the "Repository layout" section of README.md for the rest of the repo.
 [workspace]
@@ -16,8 +15,7 @@ members = [
     "crates/moqqy-service",
     "crates/moqqy-rs",
     "crates/moqqy-cli",
-    "crates/moqqy-relay",
-    "interop/test-client",
+    "crates/moq-interop",
 ]
 
 [workspace.package]
@@ -30,5 +28,4 @@ homepage = "https://moqqy.com"
 
 [workspace.dependencies]
 moqqy-proto = { path = "crates/moqqy-proto", version = "0.2.0", default-features = false }
-moqqy-service = { path = "crates/moqqy-service", version = "0.2.0", default-features = false }
 moqqy = { package = "moqqy-rs", path = "crates/moqqy-rs", version = "0.2.0", default-features = false }

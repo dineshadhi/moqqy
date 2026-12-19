@@ -2,10 +2,9 @@
 
 The protocol modules live in `crates/moqqy-proto/src/`. They own protocol
 state and expose events, timers and packets. The publisher, subscriber and
-relay in `crates/moqqy-service/src/` consume those events through a
-`SessionSet`. The socket drivers in `crates/moqqy-rs/src/` implement that
-trait and re-export the service and protocol modules. The relay binary
-and the FFmpeg pipe client both use those drivers.
+relay APIs in `crates/moqqy-rs/src/` consume those events through a
+`SessionSet`. The socket drivers implement that trait. The relay binary
+in `moqqy-service` and the FFmpeg pipe client both use those drivers.
 
 ## Draft version
 
@@ -241,7 +240,7 @@ like the `pubsub` types.
 Track aliases come from one counter for the process, so the relay's
 publishers (one per namespace) never hand out the same alias on a session.
 
-`crates/moqqy-relay/` is a small program around it: an `io::Server`, a `Relay`,
+`crates/moqqy-service/` is a small program around it: an `io::Server`, a `Relay`,
 WebTransport requests accepted at any path, and a log line per relay event.
 It sits in its own crate so the library does not depend on `rcgen`.
 `tests/moqqy_relay.rs` runs a publisher, a raw QUIC subscriber and a
