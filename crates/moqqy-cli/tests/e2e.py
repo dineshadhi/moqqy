@@ -9,6 +9,12 @@ import unittest
 
 BIN = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
 CLI = BIN / "moqqy"
+if os.environ.get("MOQQY_TEST_SERVICE_BINS"):
+    PUBLISH = [BIN / "moqqy-pub"]
+    SUBSCRIBE = [BIN / "moqqy-sub"]
+else:
+    PUBLISH = [CLI, "publish"]
+    SUBSCRIBE = [CLI, "subscribe"]
 RELAY = BIN / "moqqy-relay"
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror"]
 
@@ -53,14 +59,14 @@ class StreamTest(unittest.TestCase):
 
     def receive(self, scheme, *args):
         process = sp.Popen(
-            [CLI, "subscribe", f"{scheme}://localhost:{self.port}/", *self.options, *args],
+            [*SUBSCRIBE, f"{scheme}://localhost:{self.port}/", *self.options, *args],
             stdout=sp.PIPE, stderr=sp.PIPE,
         )
         self.addCleanup(stop, process)
         return process
 
     def publish(self, scheme, *args, data=None):
-        return run(CLI, "publish", f"{scheme}://localhost:{self.port}/",
+        return run(*PUBLISH, f"{scheme}://localhost:{self.port}/",
                    *self.options, "--chunk-size", "1024", "--drain-ms", "500",
                    *args, data=data)
 

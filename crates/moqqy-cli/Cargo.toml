@@ -14,11 +14,10 @@ path = "src/main.rs"
 
 [features]
 default = ["quinn"]
-quinn = ["moqqy/quinn"]
-quiche = ["moqqy/quiche"]
+quinn = ["moqqy-service/quinn"]
+quiche = ["moqqy-service/quiche"]
 
 [dependencies]
-moqqy = { workspace = true, features = ["tokio"] }
+moqqy-service = { path = "../moqqy-service", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
-rustls-pki-types = { version = "1", features = ["std"] }
-tokio = { version = "1.38", features = ["rt", "macros", "sync", "time"] }
+tokio = { version = "1.38", features = ["rt", "macros"] }
