@@ -733,8 +733,7 @@ name = "moqqy-cli"
 version = "0.2.0"
 dependencies = [
  "clap",
- "moqqy-rs",
- "rustls-pki-types",
+ "moqqy-service",
  "tokio",
 ]
 
@@ -774,9 +773,11 @@ dependencies = [
 name = "moqqy-service"
 version = "0.2.0"
 dependencies = [
+ "clap",
  "moqqy-rs",
  "rcgen",
  "rustls-pki-types",
+ "tokio",
 ]
 
 [[package]]

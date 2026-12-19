@@ -8,6 +8,7 @@ repository.workspace = true
 homepage.workspace = true
 description = "Media over QUIC applications built on moqqy-rs"
 readme = "README.md"
+default-run = "moqqy-relay"
 include = ["src/**/*.rs", "README.md", "LICENSE-*", "NOTICE", "CHANGELOG.md"]
 
 [[bin]]
@@ -20,6 +21,8 @@ quinn = ["moqqy/quinn"]
 quiche = ["moqqy/quiche"]
 
 [dependencies]
-moqqy.workspace = true
+moqqy = { workspace = true, features = ["tokio"] }
+clap = { version = "4.5", features = ["derive"] }
+tokio = { version = "1.38", features = ["rt", "macros", "sync", "time"] }
 rcgen = "0.14"
 rustls-pki-types = { version = "1", features = ["std"] }

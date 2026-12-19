@@ -51,6 +51,7 @@ jobs:
           sudo apt-get install -y ffmpeg
           cargo build --locked -p moqqy-cli -p moqqy-service --all-features
           python3 crates/moqqy-cli/tests/e2e.py
+          MOQQY_TEST_SERVICE_BINS=1 python3 crates/moqqy-cli/tests/e2e.py
       # Both client examples (blocking and tokio) subscribe to both server
       # examples, over raw QUIC and WebTransport on one port.
       - name: Examples
