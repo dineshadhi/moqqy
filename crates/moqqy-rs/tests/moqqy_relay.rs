@@ -1613,3 +1613,293 @@ fn relay_cancels_an_upstream_that_exceeds_the_group_cache_limit() {
         }
     }
 }
+
+#[test]
+fn relay_status_update_and_dynamic_group_feedback() {
+    for (cb, sb) in backend_pairs() {
+        let relay = Running::start(sb);
+        let mut publisher = relay.publisher(cb);
+        publisher.p.set_dynamic_groups(b"video", true);
+        publisher.write(true, "initial");
+        let mut client = connect(cb, relay.port, &relay.ca, true);
+        let namespace = TrackNamespace::from_path("live/cam");
+
+        let (s, ep) = client.session();
+        let query = s
+            .track_status(ep, namespace.clone(), "video", Kvps::new())
+            .unwrap();
+        let mut serve = |c: &mut Client, event: &SessionEvent| {
+            publisher.p.handle(c, c.id(), event);
+        };
+        let (params, props) = wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut serve,
+            |event| match event {
+                SessionEvent::RequestOk {
+                    request_id,
+                    params,
+                    track_properties,
+                } if *request_id == query => Some((params.clone(), track_properties.clone())),
+                _ => None,
+            },
+        );
+        assert_eq!(params.largest_object().unwrap(), Some(Location::new(0, 0)));
+        assert_eq!(
+            props.get_int(moqqy::coding::property::DYNAMIC_GROUPS),
+            Some(1)
+        );
+        assert_eq!(publisher.p.subscribers(b"video"), 0);
+
+        let (s, ep) = client.session();
+        let rid = s.subscribe(ep, namespace, "video", Kvps::new()).unwrap();
+        let mut serve = |c: &mut Client, event: &SessionEvent| {
+            publisher.p.handle(c, c.id(), event);
+        };
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut serve,
+            |event| match event {
+                SessionEvent::Object(object) if object.request_id == Some(rid) => Some(()),
+                _ => None,
+            },
+        );
+
+        let mut pause = Kvps::new();
+        pause.set_int(param::FORWARD, 0);
+        let (s, ep) = client.session();
+        let pause_id = s.update_request(ep, rid, pause).unwrap();
+        let mut feedback = Kvps::new();
+        feedback.set_int(param::NEW_GROUP_REQUEST, 1);
+        let feedback_id = s.update_request(ep, rid, feedback).unwrap();
+        for expected in [pause_id, feedback_id] {
+            wait_serving(
+                &mut [&mut publisher.c, &mut client],
+                1,
+                &mut serve,
+                |event| match event {
+                    SessionEvent::UpdateOk {
+                        request_id,
+                        update_id,
+                        ..
+                    } if *request_id == rid => {
+                        assert_eq!(*update_id, expected);
+                        Some(())
+                    }
+                    _ => None,
+                },
+            );
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            publisher.turn();
+            if let Some(group) = publisher.p.take_new_group_request(b"video") {
+                assert_eq!(group, 1);
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "relay did not forward the group request"
+            );
+        }
+
+        publisher.write(true, "paused");
+        let (s, ep) = client.session();
+        let query = s
+            .track_status(
+                ep,
+                TrackNamespace::from_path("live/cam"),
+                "video",
+                Kvps::new(),
+            )
+            .unwrap();
+        let mut serve = |c: &mut Client, event: &SessionEvent| {
+            publisher.p.handle(c, c.id(), event);
+        };
+        // Wait until the relay's status reflects the paused group's object.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut current_query = query;
+        loop {
+            let largest = wait_serving(
+                &mut [&mut publisher.c, &mut client],
+                1,
+                &mut serve,
+                |event| match event {
+                    SessionEvent::RequestOk {
+                        request_id, params, ..
+                    } if *request_id == current_query => Some(params.largest_object().unwrap()),
+                    SessionEvent::Object(object) if object.request_id == Some(rid) => {
+                        panic!("received paused object: {object:?}")
+                    }
+                    _ => None,
+                },
+            );
+            if largest == Some(Location::new(1, 0)) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            let (s, ep) = client.session();
+            current_query = s
+                .track_status(
+                    ep,
+                    TrackNamespace::from_path("live/cam"),
+                    "video",
+                    Kvps::new(),
+                )
+                .unwrap();
+        }
+
+        let mut resume = Kvps::new();
+        resume.set_int(param::FORWARD, 1);
+        let (s, ep) = client.session();
+        let resume_id = s.update_request(ep, rid, resume).unwrap();
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut serve,
+            |event| match event {
+                SessionEvent::UpdateOk { update_id, .. } if *update_id == resume_id => Some(()),
+                _ => None,
+            },
+        );
+        publisher.write(true, "resumed");
+        let mut serve = |c: &mut Client, event: &SessionEvent| {
+            publisher.p.handle(c, c.id(), event);
+        };
+        let payload = wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut serve,
+            |event| match event {
+                SessionEvent::Object(object) if object.request_id == Some(rid) => {
+                    Some(object.payload.clone())
+                }
+                _ => None,
+            },
+        );
+        assert_eq!(&payload[..], b"resumed");
+        // A malformed filter fails the update and terminates the subscription.
+        let mut bad = Kvps::new();
+        bad.set_bytes(param::SUBSCRIPTION_FILTER, vec![255]);
+        let (s, ep) = client.session();
+        let bad_id = s.update_request(ep, rid, bad).unwrap();
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut serve,
+            |event| match event {
+                SessionEvent::UpdateError {
+                    request_id,
+                    update_id,
+                    code,
+                    ..
+                } if *request_id == rid => {
+                    assert_eq!((*update_id, *code), (bad_id, request_error::INVALID_RANGE));
+                    Some(())
+                }
+                _ => None,
+            },
+        );
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut serve,
+            |event| match event {
+                SessionEvent::PublishDone {
+                    request_id,
+                    status_code,
+                    ..
+                } if *request_id == rid => {
+                    assert_eq!(*status_code, moqqy::message::publish_done::UPDATE_FAILED);
+                    Some(())
+                }
+                _ => None,
+            },
+        );
+        relay.stop();
+    }
+}
+
+#[test]
+fn namespace_update_uses_the_new_prefix_and_rejects_overlap() {
+    use moqqy::coding::Encode;
+
+    for (cb, sb) in backend_pairs() {
+        let relay = Running::start(sb);
+        let mut publisher = relay.publisher(cb);
+        let mut client = connect(cb, relay.port, &relay.ca, false);
+        let (s, ep) = client.session();
+        let rid = s
+            .subscribe_namespace(ep, TrackNamespace::from_path("unused"), Kvps::new())
+            .unwrap();
+        let mut ignore = |_: &mut Client, _: &SessionEvent| {};
+        let wait_ok = |event: &SessionEvent| match event {
+            SessionEvent::RequestOk { .. } => Some(()),
+            _ => None,
+        };
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut ignore,
+            wait_ok,
+        );
+
+        let mut params = Kvps::new();
+        params.set_bytes(
+            param::TRACK_NAMESPACE_PREFIX,
+            TrackNamespace::from_path("live").to_vec().unwrap(),
+        );
+        let (s, ep) = client.session();
+        let update = s.update_request(ep, rid, params.clone()).unwrap();
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut ignore,
+            |event| match event {
+                SessionEvent::UpdateOk { update_id, .. } if *update_id == update => Some(()),
+                _ => None,
+            },
+        );
+        let suffix = wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut ignore,
+            |event| match event {
+                SessionEvent::NamespaceAdded { request_id, suffix } if *request_id == rid => {
+                    Some(suffix.clone())
+                }
+                _ => None,
+            },
+        );
+        assert_eq!(suffix, TrackNamespace::from_path("cam"));
+
+        let (s, ep) = client.session();
+        let other = s
+            .subscribe_namespace(ep, TrackNamespace::from_path("other"), Kvps::new())
+            .unwrap();
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut ignore,
+            wait_ok,
+        );
+        let (s, ep) = client.session();
+        let update = s.update_request(ep, other, params).unwrap();
+        wait_serving(
+            &mut [&mut publisher.c, &mut client],
+            1,
+            &mut ignore,
+            |event| match event {
+                SessionEvent::UpdateError {
+                    update_id, code, ..
+                } if *update_id == update => {
+                    assert_eq!(*code, request_error::PREFIX_OVERLAP);
+                    Some(())
+                }
+                _ => None,
+            },
+        );
+        relay.stop();
+    }
+}
