@@ -62,12 +62,12 @@ use crate::data::{
 use crate::message::{
     self, request_error, reset_code, Fetch, FetchKind, FetchOk, GoAway, GroupOrder, Message,
     Namespace, NamespaceDone, ParamsExt, Publish, PublishBlocked, PublishDone, PublishNamespace,
-    PublishOk, RequestError, RequestOk, Setup, Subscribe, SubscribeNamespace, SubscribeOk,
-    SubscribeTracks, TrackStatus,
+    PublishOk, RequestError, RequestOk, RequestUpdate, Setup, Subscribe, SubscribeNamespace,
+    SubscribeOk, SubscribeTracks, TrackStatus,
 };
 use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
 use bytes::{Buf, Bytes};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// MoQT session termination codes (draft-18, section 3.4).
@@ -76,6 +76,7 @@ pub mod close_code {
     pub const INTERNAL_ERROR: u64 = 0x1;
     pub const UNAUTHORIZED: u64 = 0x2;
     pub const PROTOCOL_VIOLATION: u64 = 0x3;
+    pub const INVALID_REQUEST_ID: u64 = 0x4;
     pub const GOAWAY_TIMEOUT: u64 = 0x10;
 }
 
@@ -194,6 +195,7 @@ pub enum SessionEvent {
         name: Vec<u8>,
         track_alias: u64,
         params: Kvps,
+        track_properties: Kvps,
     },
     /// The peer wants to hear about namespaces under `prefix`.
     NamespaceSubscribeRequested {
@@ -227,6 +229,24 @@ pub enum SessionEvent {
         request_id: u64,
         kind: FetchKind,
         params: Kvps,
+    },
+    /// An update to an existing request. Answer in stream order with
+    /// [`Session::accept_update`] or [`Session::reject_update`].
+    RequestUpdate {
+        request_id: u64,
+        update_id: u64,
+        params: Kvps,
+    },
+    UpdateOk {
+        request_id: u64,
+        update_id: u64,
+        params: Kvps,
+    },
+    UpdateError {
+        request_id: u64,
+        update_id: u64,
+        code: u64,
+        reason: String,
     },
     /// The peer asked for a track's status.
     TrackStatusRequested {
@@ -398,6 +418,8 @@ struct ReqStream {
     done: bool,
     /// The peer ended its side, and the request is kept for ours.
     peer_ended: bool,
+    incoming_updates: VecDeque<u64>,
+    outgoing_updates: VecDeque<u64>,
 }
 
 /// Bytes queued on one stream, kept as the chunks they were sent in so a
@@ -486,6 +508,7 @@ pub struct Session {
     out_bytes: usize,
     requests: HashMap<StreamId, ReqStream>,
     by_request: HashMap<u64, StreamId>,
+    peer_request_ids: HashSet<u64>,
     /// Track alias to the request it arrived under.
     aliases: HashMap<u64, u64>,
     data_in: HashMap<StreamId, InData>,
@@ -561,6 +584,7 @@ impl Session {
             out_bytes: 0,
             requests: HashMap::new(),
             by_request: HashMap::new(),
+            peer_request_ids: HashSet::new(),
             aliases: HashMap::new(),
             data_in: HashMap::new(),
             subgroups_out: HashMap::new(),
@@ -695,6 +719,8 @@ impl Session {
                             answered: false,
                             done: false,
                             peer_ended: false,
+                            incoming_updates: VecDeque::new(),
+                            outgoing_updates: VecDeque::new(),
                         },
                     );
                 }
@@ -1225,7 +1251,7 @@ impl Session {
             let Some((msg, used)) = parsed else { break };
             buf.drain(..used);
             self.on_request_message(ep, id, msg)?;
-            if !self.requests.contains_key(&id) {
+            if self.is_closed() || !self.requests.contains_key(&id) {
                 return Ok(());
             }
         }
@@ -1248,7 +1274,8 @@ impl Session {
         // a reset cancels it. The publisher can end its side after
         // FETCH_OK while the objects are still coming.
         let keep = !reset
-            && (r.kind == ReqKind::Fetched
+            && (r.kind == ReqKind::TrackStatusAsked && !r.answered
+                || r.kind == ReqKind::Fetched
                 || (r.kind == ReqKind::Fetch
                     && r.answered
                     && rid.is_some_and(|r| self.fetches_in.contains_key(&r))));
@@ -1296,17 +1323,24 @@ impl Session {
         id: StreamId,
         msg: Message,
     ) -> Result<(), String> {
+        let opening = self.requests[&id].kind == ReqKind::Unknown;
+        if opening && !msg.is_request() {
+            return Err(format!("{} opened a request stream", msg.name()));
+        }
+        if let Some(rid) = msg.request_id() {
+            if rid % 2 == self.next_request_id % 2 || !self.peer_request_ids.insert(rid) {
+                self.fail(
+                    ep,
+                    self.now.expect("handling transport event"),
+                    close_code::INVALID_REQUEST_ID,
+                    "invalid peer request id parity or duplicate id",
+                );
+                return Ok(());
+            }
+        }
         let req = self.requests.get_mut(&id).expect("request");
-        if req.kind == ReqKind::Unknown {
-            let rid = msg
-                .request_id()
-                .ok_or_else(|| format!("{} opened a request stream", msg.name()))?;
-            if rid % 2 == self.next_request_id % 2 {
-                return Err("peer used our request id parity".into());
-            }
-            if self.by_request.contains_key(&rid) {
-                return Err("duplicate request id".into());
-            }
+        if opening {
+            let rid = msg.request_id().expect("request message");
             req.request_id = Some(rid);
             self.by_request.insert(rid, id);
             let (kind, ev) = match msg {
@@ -1342,7 +1376,7 @@ impl Session {
                     name,
                     track_alias,
                     params,
-                    ..
+                    track_properties,
                 }) => {
                     self.aliases.insert(track_alias, request_id);
                     (
@@ -1353,6 +1387,7 @@ impl Session {
                             name,
                             track_alias,
                             params,
+                            track_properties,
                         },
                     )
                 }
@@ -1430,6 +1465,65 @@ impl Session {
         let rid = req.request_id.expect("known request");
         let kind = req.kind;
         let answered = req.answered;
+        if let Message::RequestUpdate(update) = &msg {
+            if !answered
+                || req.done
+                || !matches!(
+                    kind,
+                    ReqKind::Subscribed
+                        | ReqKind::Publish
+                        | ReqKind::PublishReceived
+                        | ReqKind::Fetched
+                        | ReqKind::NamespacePublished
+                        | ReqKind::NamespaceSubscribed
+                        | ReqKind::TracksSubscribed
+                )
+            {
+                return Err("REQUEST_UPDATE on an ineligible request stream".into());
+            }
+            if update
+                .params
+                .get_int(param::FORWARD)
+                .is_some_and(|value| value > 1)
+            {
+                return Err("invalid update forwarding state".into());
+            }
+            req.incoming_updates.push_back(update.request_id);
+            self.events.push_back(SessionEvent::RequestUpdate {
+                request_id: rid,
+                update_id: update.request_id,
+                params: update.params.clone(),
+            });
+            return Ok(());
+        }
+        if answered && !req.done && !req.outgoing_updates.is_empty() {
+            let update_id = req.outgoing_updates[0];
+            let event = match &msg {
+                Message::RequestOk(ok) if ok.track_properties.is_empty() => {
+                    Some(SessionEvent::UpdateOk {
+                        request_id: rid,
+                        update_id,
+                        params: ok.params.clone(),
+                    })
+                }
+                Message::RequestOk(_) => return Err("track properties in update response".into()),
+                Message::RequestError(error) => Some(SessionEvent::UpdateError {
+                    request_id: rid,
+                    update_id,
+                    code: error.error_code,
+                    reason: error.reason.0.clone(),
+                }),
+                _ => None,
+            };
+            if let Some(event) = event {
+                req.outgoing_updates.pop_front();
+                if matches!(event, SessionEvent::UpdateError { .. }) {
+                    req.outgoing_updates.clear();
+                }
+                self.events.push_back(event);
+                return Ok(());
+            }
+        }
         let ev = match (kind, msg) {
             (
                 ReqKind::Subscribe,
@@ -1550,8 +1644,6 @@ impl Session {
                 });
                 return Ok(());
             }
-            // REQUEST_UPDATE is accepted and ignored for now.
-            (_, Message::RequestUpdate(_)) => return Ok(()),
             (_, m) => return Err(format!("unexpected {} on a request stream", m.name())),
         };
         let ends = matches!(
@@ -1560,7 +1652,7 @@ impl Session {
                 | SessionEvent::PublishDone { .. }
                 | SessionEvent::Unsubscribed { .. }
                 | SessionEvent::NamespaceDone { .. }
-        );
+        ) || kind == ReqKind::TrackStatus;
         let mut fetch_over = false;
         if let Some(r) = self.requests.get_mut(&id) {
             r.answered = true;
@@ -1720,6 +1812,8 @@ impl Session {
                 answered: false,
                 done: false,
                 peer_ended: false,
+                incoming_updates: VecDeque::new(),
+                outgoing_updates: VecDeque::new(),
             },
         );
         self.by_request.insert(rid, id);
@@ -2017,6 +2111,115 @@ impl Session {
         self.reply(ep, request_id, msg, false)
     }
 
+    /// Sends an update on an established request stream. Replies are
+    /// correlated in send order because REQUEST_OK carries no request ID.
+    pub fn update_request(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        params: Kvps,
+    ) -> Result<u64, SessionError> {
+        let id = self.request_stream(request_id)?;
+        let req = self
+            .requests
+            .get_mut(&id)
+            .ok_or(SessionError::UnknownRequest(request_id))?;
+        if !req.answered
+            || req.done
+            || !matches!(
+                req.kind,
+                ReqKind::Subscribe
+                    | ReqKind::PublishReceived
+                    | ReqKind::Publish
+                    | ReqKind::Fetch
+                    | ReqKind::PublishNamespace
+                    | ReqKind::SubscribeNamespace
+                    | ReqKind::SubscribeTracks
+            )
+        {
+            return Err(SessionError::UnknownRequest(request_id));
+        }
+        let update_id = self.next_request_id;
+        let bytes = Message::RequestUpdate(RequestUpdate {
+            request_id: update_id,
+            params,
+        })
+        .to_vec()?;
+        self.next_request_id += 2;
+        req.outgoing_updates.push_back(update_id);
+        self.send(ep, id, bytes, false);
+        Ok(update_id)
+    }
+
+    /// Acknowledges the oldest outstanding update on the request stream.
+    pub fn accept_update(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        update_id: u64,
+        params: Kvps,
+    ) -> Result<(), SessionError> {
+        self.reply_update(
+            ep,
+            request_id,
+            update_id,
+            Message::RequestOk(RequestOk {
+                params,
+                track_properties: Kvps::new(),
+            }),
+        )
+    }
+
+    /// Rejects the oldest outstanding update. For a subscription the caller
+    /// must follow with PUBLISH_DONE. Other request types finish here.
+    pub fn reject_update(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        update_id: u64,
+        code: u64,
+        reason: &str,
+    ) -> Result<(), SessionError> {
+        let id = self.request_stream(request_id)?;
+        let kind = self.requests[&id].kind;
+        self.reply_update(
+            ep,
+            request_id,
+            update_id,
+            Message::RequestError(RequestError {
+                error_code: code,
+                retry_interval: 0,
+                reason: Reason::new(reason),
+            }),
+        )?;
+        if !matches!(kind, ReqKind::Subscribed | ReqKind::Publish) {
+            self.finish(ep, id);
+            self.forget_request(ep, request_id);
+        }
+        Ok(())
+    }
+
+    fn reply_update(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        update_id: u64,
+        message: Message,
+    ) -> Result<(), SessionError> {
+        let id = self.request_stream(request_id)?;
+        let req = self
+            .requests
+            .get_mut(&id)
+            .ok_or(SessionError::UnknownRequest(request_id))?;
+        if req.incoming_updates.front() != Some(&update_id) {
+            return Err(SessionError::UnknownRequest(update_id));
+        }
+        let bytes = message.to_vec()?;
+        req.incoming_updates.pop_front();
+        self.send(ep, id, bytes, false);
+        Ok(())
+    }
+
     /// Asks for a track's status.
     pub fn track_status(
         &mut self,
@@ -2111,6 +2314,18 @@ impl Session {
         track_alias: u64,
         params: Kvps,
     ) -> Result<u64, SessionError> {
+        self.publish_with_properties(ep, namespace, name, track_alias, (params, Kvps::new()))
+    }
+
+    /// Offers a track with its properties, including DYNAMIC_GROUPS.
+    pub fn publish_with_properties(
+        &mut self,
+        ep: &mut Endpoint,
+        namespace: TrackNamespace,
+        name: impl Into<Vec<u8>>,
+        track_alias: u64,
+        (params, track_properties): (Kvps, Kvps),
+    ) -> Result<u64, SessionError> {
         let name = name.into();
         self.new_request(ep, ReqKind::Publish, |request_id| {
             Message::Publish(Publish {
@@ -2119,7 +2334,7 @@ impl Session {
                 name,
                 track_alias,
                 params,
-                track_properties: Kvps::new(),
+                track_properties,
             })
         })
     }
@@ -2148,6 +2363,35 @@ impl Session {
             }),
             false,
         )
+    }
+
+    /// Answers a track status query and finishes the response stream.
+    pub fn accept_track_status(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        params: Kvps,
+        track_properties: Kvps,
+    ) -> Result<(), SessionError> {
+        let id = self.request_stream(request_id)?;
+        let req = &self.requests[&id];
+        if req.kind != ReqKind::TrackStatusAsked || req.answered {
+            return Err(SessionError::UnknownRequest(request_id));
+        }
+        let peer_ended = req.peer_ended;
+        self.reply(
+            ep,
+            request_id,
+            Message::RequestOk(RequestOk {
+                params,
+                track_properties,
+            }),
+            true,
+        )?;
+        if peer_ended {
+            self.forget_request(ep, request_id);
+        }
+        Ok(())
     }
 
     /// Answers a PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS or TRACK_STATUS with
@@ -2290,6 +2534,22 @@ impl Session {
         Ok(())
     }
 
+    /// Resets an outgoing subgroup to signal that some objects were omitted.
+    pub fn reset_subgroup(
+        &mut self,
+        ep: &mut Endpoint,
+        stream: StreamId,
+        code: u64,
+    ) -> Result<(), SessionError> {
+        self.subgroups_out
+            .remove(&stream)
+            .ok_or(SessionError::UnknownStream)?;
+        self.discard_output(stream);
+        let result = self.transport.reset(ep, stream, code);
+        self.transport.forget_writer(stream);
+        Ok(result?)
+    }
+
     /// Writes an object that carries a status (such as end of group).
     pub fn write_status(
         &mut self,
@@ -2381,6 +2641,8 @@ mod tests {
                         answered,
                         done: false,
                         peer_ended: false,
+                        incoming_updates: VecDeque::new(),
+                        outgoing_updates: VecDeque::new(),
                     },
                 );
                 session.by_request.insert(0, id);

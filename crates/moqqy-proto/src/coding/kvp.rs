@@ -11,7 +11,7 @@
 //! - SETUP options and track properties: pairs up to the end of a bounded region;
 //! - object properties: a varint byte length, then the pairs.
 
-use super::{decode_bytes, need, Decode, DecodeError, Encode, EncodeError};
+use super::{decode_bytes, need, Decode, DecodeError, Encode, EncodeError, TrackNamespace};
 use bytes::{Buf, BufMut};
 
 /// Longest bytes value accepted in a pair.
@@ -29,6 +29,7 @@ pub mod param {
     pub const SUBSCRIPTION_FILTER: u64 = 0x21;
     pub const GROUP_ORDER: u64 = 0x22;
     pub const NEW_GROUP_REQUEST: u64 = 0x32;
+    pub const TRACK_NAMESPACE_PREFIX: u64 = 0x34;
 }
 
 /// SETUP option types (draft-18 §10.3).
@@ -67,6 +68,7 @@ enum ValueShape {
     Bytes,
     Byte,
     TwoVarints,
+    NamespacePrefix,
 }
 
 impl KvpKind {
@@ -77,6 +79,7 @@ impl KvpKind {
                     return ValueShape::Byte
                 }
                 param::LARGEST_OBJECT => return ValueShape::TwoVarints,
+                param::TRACK_NAMESPACE_PREFIX => return ValueShape::NamespacePrefix,
                 _ => {}
             }
         }
@@ -206,6 +209,15 @@ impl Kvps {
                     a.encode(buf)?;
                     c.encode(buf)?;
                 }
+                (ValueShape::NamespacePrefix, Value::Bytes(bytes)) => {
+                    let mut input = &bytes[..];
+                    let prefix = TrackNamespace::decode_with_min(&mut input, 0)
+                        .map_err(|_| EncodeError::Invalid("namespace prefix"))?;
+                    if !input.is_empty() {
+                        return Err(EncodeError::Invalid("namespace prefix"));
+                    }
+                    prefix.encode(buf)?;
+                }
                 _ => return Err(EncodeError::Invalid("kvp value does not match its type")),
             }
         }
@@ -225,6 +237,10 @@ impl Kvps {
             ValueShape::Varint => Value::Int(u64::decode(buf)?),
             ValueShape::Byte => Value::Int(u8::decode(buf)?.into()),
             ValueShape::Bytes => Value::Bytes(decode_bytes(buf, MAX_KVP_BYTES)?),
+            ValueShape::NamespacePrefix => {
+                let prefix = TrackNamespace::decode_with_min(buf, 0)?;
+                Value::Bytes(prefix.to_vec().expect("validated namespace prefix"))
+            }
             ValueShape::TwoVarints => {
                 let a = u64::decode(buf)?;
                 let c = u64::decode(buf)?;
@@ -302,6 +318,20 @@ fn truncated(e: DecodeError) -> DecodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn namespace_prefix_parameter_uses_tuple_encoding() {
+        for prefix in [TrackNamespace::default(), TrackNamespace::from_path("a/b")] {
+            let mut params = Kvps::new();
+            params.set_bytes(param::TRACK_NAMESPACE_PREFIX, prefix.to_vec().unwrap());
+            let mut wire = Vec::new();
+            params.encode_params(&mut wire).unwrap();
+            let mut input = &wire[..];
+            assert_eq!(Kvps::decode_params(&mut input).unwrap(), params);
+            assert!(input.is_empty());
+            assert_eq!(&wire[2..], prefix.to_vec().unwrap());
+        }
+    }
 
     #[test]
     fn generic_round_trip_with_deltas() {

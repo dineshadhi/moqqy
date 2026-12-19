@@ -240,6 +240,8 @@ of it. TRACK_STATUS is refused for now.
 | Publisher and subscriber helpers (`pubsub`) | Done; fan-out, late joiners at the group in progress |
 | Relay (`relay`, `moqqy-relay`) | Done for SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, FETCH (passed to the publisher, joining included) and RENDEZVOUS_TIMEOUT; no auth |
 | [MoQ interop runner](https://github.com/englishm/moq-interop-runner) | 16 other clients pass every case they run through `moqqy-relay`; see [Interoperability](#interoperability) |
+| REQUEST_UPDATE | Session APIs correlate replies in stream order. Publisher and relay support subscription forward state, filters and dynamic-group feedback. |
+| TRACK_STATUS | Publisher answers without creating a subscription. Relay answers from live state or queries the upstream publisher. |
 | SUBSCRIBE_TRACKS | `Session::subscribe_tracks` and `publish_blocked`; served by the relay |
 | FETCH | Standalone and joining: `Session::fetch`, and `accept_fetch`, `open_fetch`, `write_fetch` and `finish_fetch` to answer one; `Publisher` answers from the group it keeps |
 | Async drivers (`tokio` feature) | Done for tokio: `moqqy::tokio::Client` and `Server`, cancel-safe |

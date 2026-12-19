@@ -17,12 +17,12 @@
 //! [`SessionSet`], which `moqqy::io::Client`, `moqqy::io::Server` and
 //! [`One`] (a single session you drive yourself) implement.
 
-use crate::coding::{param, Kvps, Location, TrackNamespace};
+use crate::coding::{param, property, Kvps, Location, TrackNamespace};
 use crate::data::{
     Datagram, DatagramContent, FetchObject, FetchRecord, ObjectStatus, SubgroupHeader,
 };
 use crate::message::{
-    publish_done, request_error, FetchKind, GroupOrder, ParamsExt, SubscriptionFilter,
+    publish_done, request_error, reset_code, FetchKind, GroupOrder, ParamsExt, SubscriptionFilter,
 };
 use crate::quic::{ConnectionHandle, Endpoint, StreamId};
 use crate::session::{fetch_order, ReceivedObject, Session, SessionError, SessionEvent};
@@ -77,6 +77,15 @@ pub enum JoinAt {
 /// What a [`Publisher`] did with a session event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublisherEvent {
+    TrackStatus {
+        session: SessionId,
+        request_id: u64,
+    },
+    Updated {
+        session: SessionId,
+        request_id: u64,
+        track: Vec<u8>,
+    },
     /// A subscriber joined a track.
     Subscribed {
         session: SessionId,
@@ -106,7 +115,9 @@ pub enum PublisherEvent {
         track: Vec<u8>,
     },
     /// The namespace announcement was accepted.
-    Announced { session: SessionId },
+    Announced {
+        session: SessionId,
+    },
     /// The namespace announcement was refused.
     AnnounceRefused {
         session: SessionId,
@@ -158,6 +169,9 @@ struct Progress {
 #[derive(Debug)]
 struct Track {
     priority: u8,
+    dynamic_groups: bool,
+    upstream_properties: Option<Kvps>,
+    new_group_request: Option<u64>,
     /// The group in progress, if any object has been written.
     group: Option<u64>,
     /// The oldest group still open for objects that arrive late. Only the
@@ -176,6 +190,37 @@ struct Track {
     largest: Option<Location>,
     /// The largest object of the groups before the group in progress.
     before: Option<Location>,
+}
+
+impl Track {
+    fn properties(&self) -> Kvps {
+        let mut properties = Kvps::new();
+        properties.set_int(
+            property::DEFAULT_PUBLISHER_PRIORITY,
+            u64::from(self.priority),
+        );
+        if self.dynamic_groups {
+            properties.set_int(property::DYNAMIC_GROUPS, 1);
+        }
+        properties
+    }
+
+    fn wants_group(&self, group: u64) -> bool {
+        self.dynamic_groups
+            && (group == 0 || self.largest.is_none_or(|largest| group > largest.group))
+    }
+
+    fn request_group(&mut self, params: &Kvps) {
+        if let Some(group) = params
+            .get_int(param::NEW_GROUP_REQUEST)
+            .filter(|&group| self.wants_group(group))
+        {
+            self.new_group_request = Some(
+                self.new_group_request
+                    .map_or(group, |previous| previous.max(group)),
+            );
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -278,6 +323,9 @@ impl Publisher {
     pub fn add_track(&mut self, name: impl Into<Vec<u8>>, priority: u8) {
         let t = self.tracks.entry(name.into()).or_insert(Track {
             priority,
+            dynamic_groups: false,
+            upstream_properties: None,
+            new_group_request: None,
             group: None,
             oldest: None,
             next_object: 0,
@@ -288,6 +336,43 @@ impl Publisher {
             before: None,
         });
         t.priority = priority;
+    }
+
+    /// Advertise dynamic groups. The producer can consume feedback with
+    /// [`Publisher::take_new_group_request`].
+    pub fn set_dynamic_groups(&mut self, track: &[u8], enabled: bool) {
+        if let Some(track) = self.tracks.get_mut(track) {
+            track.dynamic_groups = enabled;
+            if !enabled {
+                track.new_group_request = None;
+            }
+        }
+    }
+
+    pub(crate) fn set_track_properties(&mut self, name: &[u8], properties: &Kvps) {
+        if let Some(track) = self.tracks.get_mut(name) {
+            track.dynamic_groups = properties.get_int(property::DYNAMIC_GROUPS) == Some(1);
+            track.upstream_properties = Some(properties.clone());
+        }
+    }
+
+    /// Takes pending feedback for this track. Zero means the subscriber
+    /// had no group information.
+    pub fn take_new_group_request(&mut self, track: &[u8]) -> Option<u64> {
+        let track = self.tracks.get_mut(track)?;
+        track
+            .new_group_request
+            .take()
+            .filter(|&group| track.wants_group(group))
+    }
+
+    pub(crate) fn status(&self, name: &[u8]) -> Option<(Kvps, Kvps)> {
+        let track = self.tracks.get(name)?;
+        let mut params = Kvps::new();
+        if let Some(largest) = track.largest {
+            params.set_largest_object(largest);
+        }
+        Some((params, track.properties()))
     }
 
     /// How many subscribers a track has.
@@ -341,6 +426,36 @@ impl Publisher {
                 params,
             } if *namespace == self.namespace => {
                 Some(self.on_subscribe(sessions, session, *request_id, name, params))
+            }
+            SessionEvent::TrackStatusRequested {
+                request_id,
+                namespace,
+                name,
+                ..
+            } if *namespace == self.namespace => {
+                if let Some((s, ep)) = sessions.session(session) {
+                    if let Some((params, properties)) = self.status(name) {
+                        let _ = s.accept_track_status(ep, *request_id, params, properties);
+                    } else {
+                        let _ = s.reject_request(
+                            ep,
+                            *request_id,
+                            request_error::DOES_NOT_EXIST,
+                            "no such track",
+                        );
+                    }
+                }
+                Some(PublisherEvent::TrackStatus {
+                    session,
+                    request_id: *request_id,
+                })
+            }
+            SessionEvent::RequestUpdate {
+                request_id,
+                update_id,
+                params,
+            } if self.subs.contains_key(&(session, *request_id)) => {
+                Some(self.on_update(sessions, session, *request_id, *update_id, params))
             }
             SessionEvent::Unsubscribed { request_id } => {
                 let sub = self.remove_sub(&(session, *request_id))?;
@@ -452,7 +567,13 @@ impl Publisher {
         }
         let alias = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
         let rid = s
-            .publish(ep, self.namespace.clone(), track.to_vec(), alias, params)
+            .publish_with_properties(
+                ep,
+                self.namespace.clone(),
+                track.to_vec(),
+                alias,
+                (params, t.properties()),
+            )
             .map_err(PushError::Session)?;
         self.insert_sub(
             (session, rid),
@@ -482,7 +603,7 @@ impl Publisher {
     ) -> Option<PublisherEvent> {
         let sub = self.subs.get_mut(&(session, request_id))?;
         let forward = sub.awaiting_ok.take()?;
-        let track = self.tracks.get(&sub.track)?;
+        let track = self.tracks.get_mut(&sub.track)?;
         // PUBLISH_OK may change the forward state the PUBLISH set.
         let forward = params.get_int(param::FORWARD).map_or(forward, |f| f != 0);
         sub.paused = !forward;
@@ -497,6 +618,7 @@ impl Publisher {
                 }
             }
         }
+        track.request_group(params);
         Some(PublisherEvent::Subscribed {
             session,
             request_id,
@@ -705,7 +827,7 @@ impl Publisher {
         }
         let alias = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
         let largest = largest.max(track.largest);
-        if let Err(e) = s.accept_subscribe(ep, request_id, alias, largest, Kvps::new()) {
+        if let Err(e) = s.accept_subscribe(ep, request_id, alias, largest, track.properties()) {
             return refused(
                 request_error::INTERNAL_ERROR,
                 &format!("could not accept: {e}"),
@@ -731,10 +853,102 @@ impl Publisher {
             }
         }
         self.insert_sub((session, request_id), sub);
+        self.tracks
+            .get_mut(name)
+            .expect("subscribed track")
+            .request_group(params);
         PublisherEvent::Subscribed {
             session,
             request_id,
             track: name.to_vec(),
+        }
+    }
+
+    fn on_update(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        request_id: u64,
+        update_id: u64,
+        params: &Kvps,
+    ) -> PublisherEvent {
+        let key = (session, request_id);
+        let sub = self.subs.get_mut(&key).expect("known subscription");
+        let name = sub.track.clone();
+        let track = self.tracks.get_mut(&name).expect("subscribed track");
+        let filter = params.subscription_filter();
+        let forward = params.get_int(param::FORWARD);
+        let invalid = filter.is_err()
+            || forward.is_some_and(|value| value > 1)
+            || (params.get_int(param::NEW_GROUP_REQUEST).is_some() && !track.dynamic_groups)
+            || matches!(filter, Ok(Some(SubscriptionFilter::AbsoluteRange { start, end_group })) if start.group > end_group || track.group.is_some_and(|group| group > end_group));
+        let unsupported = [
+            param::DELIVERY_TIMEOUT,
+            param::SUBSCRIBER_PRIORITY,
+            param::GROUP_ORDER,
+            param::AUTHORIZATION_TOKEN,
+            param::EXPIRES,
+        ]
+        .into_iter()
+        .any(|param| params.get(param).is_some());
+        if invalid || unsupported {
+            let sub = self.remove_sub(&key).expect("known subscription");
+            let (code, reason) = if invalid {
+                (request_error::INVALID_RANGE, "invalid subscription update")
+            } else {
+                (
+                    request_error::NOT_SUPPORTED,
+                    "unsupported subscription parameter",
+                )
+            };
+            if let Some((s, ep)) = sessions.session(session) {
+                let _ = s.reject_update(ep, request_id, update_id, code, reason);
+                for stream in sub.open.values() {
+                    let _ = s.close_subgroup(ep, *stream);
+                }
+                let _ = s.publish_done(
+                    ep,
+                    request_id,
+                    publish_done::UPDATE_FAILED,
+                    sub.streams,
+                    reason,
+                );
+            }
+            return PublisherEvent::Unsubscribed {
+                session,
+                request_id,
+                track: name,
+            };
+        }
+        if let Some(filter) = filter.expect("validated filter") {
+            let (start, end) = match filter {
+                SubscriptionFilter::NextGroupStart => (
+                    Location::new(track.group.map_or(0, |g| g.saturating_add(1)), 0),
+                    None,
+                ),
+                SubscriptionFilter::LargestObject => (track.largest.unwrap_or_default(), None),
+                SubscriptionFilter::AbsoluteStart(start) => (start, None),
+                SubscriptionFilter::AbsoluteRange { start, end_group } => (start, Some(end_group)),
+            };
+            sub.start_group = start.group;
+            sub.start_object = start.object;
+            sub.end_group = end;
+        }
+        if let Some(forward) = forward {
+            sub.paused = forward == 0;
+        }
+        track.request_group(params);
+        let mut reply = Kvps::new();
+        if let Some(largest) = track.largest {
+            reply.set_largest_object(largest);
+        }
+        if let Some((s, ep)) = sessions.session(session) {
+            let _ = s.accept_update(ep, request_id, update_id, reply);
+        }
+        PublisherEvent::Updated {
+            session,
+            request_id,
+            track: name,
         }
     }
 
@@ -1014,7 +1228,17 @@ impl Publisher {
             if sub.paused
                 || sub.start_group > group
                 || (sub.start_group == group && o.id < sub.start_object)
+                || sub.end_group.is_some_and(|end| group > end)
             {
+                if !o.datagram {
+                    let key = (group, o.subgroup);
+                    if let Some(stream) = sub.open.remove(&key) {
+                        sub.skip.insert(key);
+                        if let Some((s, ep)) = sessions.session(session) {
+                            let _ = s.reset_subgroup(ep, stream, reset_code::CANCELLED);
+                        }
+                    }
+                }
                 continue;
             }
             if let Some((s, ep)) = sessions.session(session) {

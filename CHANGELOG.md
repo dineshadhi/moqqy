@@ -9,6 +9,9 @@ break the API).
 
 ### Added
 
+- Draft-18 track status queries and request updates, including subscription
+  filters, pause/resume, namespace prefixes and dynamic group feedback.
+
 - Rust now ships as three packages. `moqqy-proto` provides the sans-I/O
   protocol core. `moqqy-rs` provides drivers and reusable publishing,
   subscription and relay APIs under the `moqqy` import path.

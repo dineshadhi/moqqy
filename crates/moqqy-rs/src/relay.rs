@@ -66,9 +66,8 @@
 //! FETCH has its own upstream request. The two lookup maps let either
 //! peer cancel first, even when both peers chose the same numeric ID.
 //!
-//! Not yet supported, and refused with NOT_SUPPORTED: TRACK_STATUS.
 
-use crate::coding::{param, property, Kvps, Location, TrackNamespace};
+use crate::coding::{param, property, DecodeError, Kvps, Location, TrackNamespace};
 use crate::data::{FetchObject, FetchRecord};
 use crate::message::{request_error, FetchKind, GroupOrder, ParamsExt};
 use crate::pubsub::{
@@ -179,6 +178,8 @@ pub struct Relay {
     fetches: BTreeMap<(SessionId, u64), Fetching>,
     /// (subscriber session, FETCH request id) -> the upstream request.
     fetch_down: BTreeMap<(SessionId, u64), (SessionId, u64)>,
+    status_queries: BTreeMap<(SessionId, u64), (SessionId, u64)>,
+    group_feedback: BTreeMap<TrackKey, (u64, Option<u64>)>,
     events: VecDeque<RelayEvent>,
 }
 
@@ -265,6 +266,9 @@ impl Relay {
         session: SessionId,
         event: &SessionEvent,
     ) -> bool {
+        if self.handle_status_response(sessions, session, event) {
+            return true;
+        }
         match event {
             SessionEvent::NamespacePublished {
                 request_id,
@@ -299,6 +303,11 @@ impl Relay {
                 let Some((namespace, name)) = subscribed else {
                     return false;
                 };
+                let group = self
+                    .downstream
+                    .get_mut(&namespace)
+                    .and_then(|p| p.take_new_group_request(&name));
+                self.forward_group_request(sessions, &(namespace.clone(), name.clone()), group);
                 self.events.push_back(RelayEvent::Subscribed {
                     session,
                     namespace,
@@ -376,7 +385,13 @@ impl Relay {
                     .and_then(|p| u8::try_from(p).ok())
                     .unwrap_or(128);
                 let largest = params.largest_object().ok().flatten();
-                if !self.on_upstream_ok(sessions, session, *request_id, priority, largest) {
+                if !self.on_upstream_ok(
+                    sessions,
+                    (session, *request_id),
+                    priority,
+                    largest,
+                    track_properties,
+                ) {
                     return false;
                 }
             }
@@ -430,6 +445,7 @@ impl Relay {
                     };
                 };
                 if let Some(up) = self.upstream.remove(&key) {
+                    self.group_feedback.remove(&key);
                     for (s, e) in up.waiting {
                         self.refuse(sessions, s, &e, *code, reason);
                     }
@@ -463,33 +479,295 @@ impl Relay {
                 namespace,
                 name,
                 params,
+                track_properties,
                 ..
             } => {
-                self.on_publish(sessions, session, *request_id, namespace, name);
-                let ours = self
-                    .upstream
-                    .get(&(namespace.clone(), name.clone()))
-                    .is_some_and(|u| u.session == session && u.request_id == *request_id);
-                if let (true, Ok(Some(l))) = (ours, params.largest_object()) {
-                    if let Some(p) = self.downstream.get_mut(namespace) {
-                        p.set_largest(name, l);
+                self.on_publish(
+                    sessions,
+                    (session, *request_id),
+                    namespace,
+                    name,
+                    params,
+                    track_properties,
+                );
+            }
+            SessionEvent::TrackStatusRequested {
+                request_id,
+                namespace,
+                name,
+                ..
+            } => {
+                self.track_status(sessions, (session, *request_id), namespace, name);
+            }
+            SessionEvent::RequestUpdate {
+                request_id,
+                update_id,
+                params,
+            } => {
+                if self.update_namespace_subscription(
+                    sessions,
+                    (session, *request_id),
+                    *update_id,
+                    params,
+                ) {
+                    return true;
+                }
+                let mut handled = false;
+                for (namespace, publisher) in &mut self.downstream {
+                    match publisher.handle(sessions, session, event) {
+                        Some(PublisherEvent::Updated { track, .. }) => {
+                            let group = publisher.take_new_group_request(&track);
+                            let key = (namespace.clone(), track);
+                            self.forward_group_request(sessions, &key, group);
+                            handled = true;
+                            break;
+                        }
+                        Some(PublisherEvent::Unsubscribed { track, .. }) => {
+                            let key = (namespace.clone(), track);
+                            self.drop_if_idle(sessions, &key);
+                            handled = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if !handled {
+                    if let Some((s, ep)) = sessions.session(session) {
+                        let _ = s.reject_update(
+                            ep,
+                            *request_id,
+                            *update_id,
+                            request_error::NOT_SUPPORTED,
+                            "unsupported update",
+                        );
+                    }
+                    self.ns_subs.remove(&(session, *request_id));
+                    self.track_subs.remove(&(session, *request_id));
+                }
+            }
+            SessionEvent::UpdateOk {
+                request_id, params, ..
+            } => {
+                if let Some((ns, name)) = self.by_request.get(&(session, *request_id)) {
+                    if let (Some(p), Ok(Some(largest))) =
+                        (self.downstream.get_mut(ns), params.largest_object())
+                    {
+                        p.set_largest(name, largest);
                     }
                 }
             }
-            SessionEvent::TrackStatusRequested { request_id, .. } => {
-                if let Some((s, ep)) = sessions.session(session) {
-                    s.reject_request(
-                        ep,
-                        *request_id,
-                        request_error::NOT_SUPPORTED,
-                        "this relay does not support that yet",
-                    )
-                    .ok();
-                }
-            }
+            SessionEvent::UpdateError { .. } => {}
             _ => return false,
         }
         true
+    }
+
+    fn update_namespace_subscription(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        key: (SessionId, u64),
+        update: u64,
+        params: &Kvps,
+    ) -> bool {
+        let tracks = self.track_subs.contains_key(&key);
+        let current = self
+            .track_subs
+            .get(&key)
+            .map(|(prefix, _)| prefix)
+            .or_else(|| self.ns_subs.get(&key));
+        let Some(previous) = current else {
+            return false;
+        };
+        let Some((s, ep)) = sessions.session(key.0) else {
+            return true;
+        };
+        let parsed = params
+            .get_bytes(param::TRACK_NAMESPACE_PREFIX)
+            .map(|mut input| {
+                let prefix = TrackNamespace::decode_with_min(&mut input, 0)?;
+                if !input.is_empty() {
+                    return Err(DecodeError::Invalid("trailing namespace bytes"));
+                }
+                Ok(prefix)
+            })
+            .transpose();
+        let overlaps = |prefix: &TrackNamespace| {
+            let conflict = |other: &(SessionId, u64), p: &TrackNamespace| {
+                other.0 == key.0 && *other != key && (p.has_prefix(prefix) || prefix.has_prefix(p))
+            };
+            if tracks {
+                self.track_subs
+                    .iter()
+                    .any(|(other, (p, _))| conflict(other, p))
+            } else {
+                self.ns_subs.iter().any(|(other, p)| conflict(other, p))
+            }
+        };
+        let prefix = match parsed {
+            Err(_) => Err(request_error::INVALID_RANGE),
+            Ok(Some(prefix)) if overlaps(&prefix) => Err(request_error::PREFIX_OVERLAP),
+            Ok(Some(prefix)) => Ok(prefix),
+            Ok(None) => Ok(previous.clone()),
+        };
+        let Ok(prefix) = prefix else {
+            let _ = s.reject_update(
+                ep,
+                key.1,
+                update,
+                prefix.unwrap_err(),
+                "invalid namespace prefix update",
+            );
+            self.track_subs.remove(&key);
+            self.ns_subs.remove(&key);
+            return true;
+        };
+        if s.accept_update(ep, key.1, update, Kvps::new()).is_err() {
+            return true;
+        }
+        if tracks {
+            let entry = self.track_subs.get_mut(&key).expect("track subscription");
+            entry.0 = prefix;
+            if let Some(forward) = params.get_int(param::FORWARD) {
+                entry.1 = forward != 0;
+            }
+        } else if &prefix != previous {
+            for namespace in self
+                .announced
+                .keys()
+                .filter(|ns| ns.has_prefix(&prefix) && !ns.has_prefix(previous))
+            {
+                let _ = s.send_namespace(ep, key.1, suffix(namespace, &prefix));
+            }
+            self.ns_subs.insert(key, prefix);
+        }
+        true
+    }
+
+    fn track_status(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        down: (SessionId, u64),
+        namespace: &TrackNamespace,
+        name: &[u8],
+    ) {
+        if let Some((params, properties)) =
+            self.downstream.get(namespace).and_then(|p| p.status(name))
+        {
+            if let Some((s, ep)) = sessions.session(down.0) {
+                let _ = s.accept_track_status(ep, down.1, params, properties);
+            }
+            return;
+        }
+        let Some(publisher) = self.route(namespace) else {
+            reject_on(
+                sessions,
+                down.0,
+                down.1,
+                request_error::DOES_NOT_EXIST,
+                "no publisher for this namespace",
+            );
+            return;
+        };
+        if let Some((s, ep)) = sessions.session(publisher) {
+            if let Ok(rid) = s.track_status(ep, namespace.clone(), name, Kvps::new()) {
+                self.status_queries.insert((publisher, rid), down);
+                return;
+            }
+        }
+        reject_on(
+            sessions,
+            down.0,
+            down.1,
+            request_error::INTERNAL_ERROR,
+            "could not query publisher",
+        );
+    }
+
+    fn handle_status_response(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        session: SessionId,
+        event: &SessionEvent,
+    ) -> bool {
+        let request_id = match event {
+            SessionEvent::RequestOk { request_id, .. }
+            | SessionEvent::RequestError { request_id, .. }
+            | SessionEvent::RequestClosed { request_id } => *request_id,
+            _ => return false,
+        };
+        if let Some((down, rid)) = self.status_queries.remove(&(session, request_id)) {
+            match event {
+                SessionEvent::RequestOk {
+                    params,
+                    track_properties,
+                    ..
+                } => {
+                    if let Some((s, ep)) = sessions.session(down) {
+                        let _ = s.accept_track_status(
+                            ep,
+                            rid,
+                            params.clone(),
+                            track_properties.clone(),
+                        );
+                    }
+                }
+                SessionEvent::RequestError { code, reason, .. } => {
+                    reject_on(sessions, down, rid, *code, reason)
+                }
+                _ => reject_on(
+                    sessions,
+                    down,
+                    rid,
+                    request_error::INTERNAL_ERROR,
+                    "publisher closed track status request",
+                ),
+            }
+            return true;
+        }
+        if matches!(event, SessionEvent::RequestClosed { .. }) {
+            if let Some(&up) = self
+                .status_queries
+                .iter()
+                .find_map(|(up, &down)| (down == (session, request_id)).then_some(up))
+            {
+                self.status_queries.remove(&up);
+                if let Some((s, ep)) = sessions.session(up.0) {
+                    let _ = s.cancel_request(ep, up.1);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn forward_group_request(
+        &mut self,
+        sessions: &mut impl SessionSet,
+        key: &TrackKey,
+        group: Option<u64>,
+    ) {
+        let (Some(group), Some(up)) = (group, self.upstream.get(key)) else {
+            return;
+        };
+        let largest = self
+            .downstream
+            .get(&key.0)
+            .and_then(|p| p.largest(&key.1))
+            .map(|l| l.group);
+        if self
+            .group_feedback
+            .get(key)
+            .is_some_and(|&(requested, previous)| largest <= previous && requested >= group)
+        {
+            return;
+        }
+        if let Some((s, ep)) = sessions.session(up.session) {
+            let mut params = Kvps::new();
+            params.set_int(param::NEW_GROUP_REQUEST, group);
+            if s.update_request(ep, up.request_id, params).is_ok() {
+                self.group_feedback.insert(key.clone(), (group, largest));
+            }
+        }
     }
 
     fn on_announce(
@@ -539,10 +817,11 @@ impl Relay {
     fn on_publish(
         &mut self,
         sessions: &mut impl SessionSet,
-        session: SessionId,
-        request_id: u64,
+        (session, request_id): (SessionId, u64),
         namespace: &TrackNamespace,
         name: &[u8],
+        params: &Kvps,
+        properties: &Kvps,
     ) {
         let key = (namespace.clone(), name.to_vec());
         let Some((s, ep)) = sessions.session(session) else {
@@ -577,8 +856,14 @@ impl Relay {
             .downstream
             .entry(namespace.clone())
             .or_insert_with(|| Publisher::new(namespace.clone()).join_at(JoinAt::GroupStart));
-        if !p.has_track(name) {
-            p.add_track(name.to_vec(), 128);
+        let priority = properties
+            .get_int(property::DEFAULT_PUBLISHER_PRIORITY)
+            .and_then(|value| u8::try_from(value).ok())
+            .unwrap_or(128);
+        p.add_track(name.to_vec(), priority);
+        p.set_track_properties(name, properties);
+        if let Ok(Some(largest)) = params.largest_object() {
+            p.set_largest(name, largest);
         }
         self.events.push_back(RelayEvent::TrackOpened {
             namespace: namespace.clone(),
@@ -836,13 +1121,25 @@ impl Relay {
         // wrote before answering. Each downstream filter is applied here. A
         // Largest Object filter upstream would lose an object the publisher
         // wrote just before its SUBSCRIBE_OK.
-        let params = Kvps::new();
+        let mut params = Kvps::new();
+        let feedback = match event {
+            SessionEvent::SubscribeRequested { params, .. } => {
+                params.get_int(param::NEW_GROUP_REQUEST)
+            }
+            _ => None,
+        };
+        if let Some(value) = feedback {
+            params.set_int(param::NEW_GROUP_REQUEST, value);
+        }
         let upstream = sessions
             .session(publisher)
             .map(|(s, ep)| s.subscribe(ep, namespace.clone(), name.to_vec(), params));
         match upstream {
             Some(Ok(rid)) => {
                 self.by_request.insert((publisher, rid), key.clone());
+                if let Some(value) = feedback {
+                    self.group_feedback.insert(key.clone(), (value, None));
+                }
                 self.upstream.insert(
                     key,
                     Upstream {
@@ -878,6 +1175,8 @@ impl Relay {
         };
         match p.handle(sessions, session, event) {
             Some(PublisherEvent::Subscribed { .. }) => {
+                let group = p.take_new_group_request(name);
+                self.forward_group_request(sessions, &(namespace.clone(), name.clone()), group);
                 self.events.push_back(RelayEvent::Subscribed {
                     session,
                     namespace: namespace.clone(),
@@ -947,10 +1246,10 @@ impl Relay {
     fn on_upstream_ok(
         &mut self,
         sessions: &mut impl SessionSet,
-        session: SessionId,
-        request_id: u64,
+        (session, request_id): (SessionId, u64),
         priority: u8,
         largest: Option<Location>,
+        properties: &Kvps,
     ) -> bool {
         let Some(key) = self.by_request.get(&(session, request_id)).cloned() else {
             return false;
@@ -959,6 +1258,9 @@ impl Relay {
             return true;
         };
         up.live = true;
+        if let Some((_, baseline)) = self.group_feedback.get_mut(&key) {
+            *baseline = largest.map(|location| location.group);
+        }
         let waiting = std::mem::take(&mut up.waiting);
         let fetches = std::mem::take(&mut up.waiting_fetches);
         let p = self
@@ -966,6 +1268,7 @@ impl Relay {
             .entry(key.0.clone())
             .or_insert_with(|| Publisher::new(key.0.clone()).join_at(JoinAt::GroupStart));
         p.add_track(key.1.clone(), priority);
+        p.set_track_properties(&key.1, properties);
         if let Some(l) = largest {
             p.set_largest(&key.1, l);
         }
@@ -1266,6 +1569,23 @@ impl Relay {
     }
 
     fn on_closed(&mut self, sessions: &mut impl SessionSet, session: SessionId) {
+        self.status_queries
+            .retain(|&(up, upstream_id), &mut (down, downstream_id)| {
+                if up == session {
+                    reject_on(
+                        sessions,
+                        down,
+                        downstream_id,
+                        request_error::INTERNAL_ERROR,
+                        "publisher disconnected",
+                    );
+                } else if down == session {
+                    if let Some((s, ep)) = sessions.session(up) {
+                        let _ = s.cancel_request(ep, upstream_id);
+                    }
+                }
+                up != session && down != session
+            });
         // FETCHes it asked for, or was asked to answer.
         let gone: Vec<(SessionId, u64)> = self
             .fetches
@@ -1341,6 +1661,7 @@ impl Relay {
             return;
         };
         self.by_request.remove(&(up.session, up.request_id));
+        self.group_feedback.remove(key);
         if unsubscribe {
             if let Some((s, ep)) = sessions.session(up.session) {
                 s.unsubscribe(ep, up.request_id).ok();
