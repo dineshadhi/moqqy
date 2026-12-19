@@ -1,14 +1,16 @@
 [package]
-name = "moqqy-relay"
+name = "moqqy-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "A Media over QUIC (draft-18) relay built on moqqy"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
-# Built from the repository for now; not published to crates.io.
+description = "Publish and subscribe to FFmpeg byte streams over MoQ"
 publish = false
+
+[[bin]]
+name = "moqqy"
+path = "src/main.rs"
 
 [features]
 default = ["quinn"]
@@ -16,6 +18,7 @@ quinn = ["moqqy/quinn"]
 quiche = ["moqqy/quiche"]
 
 [dependencies]
-moqqy.workspace = true
-rcgen = "0.14"
+moqqy = { workspace = true, features = ["tokio"] }
+clap = { version = "4.5", features = ["derive"] }
 rustls-pki-types = { version = "1", features = ["std"] }
+tokio = { version = "1.38", features = ["rt", "macros", "sync", "time"] }

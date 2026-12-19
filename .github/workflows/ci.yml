@@ -43,6 +43,14 @@ jobs:
         with:
           key: ${{ matrix.features }}
       - run: cargo test --workspace --no-default-features --features ${{ matrix.features }},tokio
+      - name: FFmpeg round trips through the local relay
+        if: matrix.features == 'quinn,quiche'
+        env:
+          MOQQY_TEST_BACKENDS: quinn,quiche
+        run: |
+          sudo apt-get install -y ffmpeg
+          cargo build --locked -p moqqy-cli -p moqqy-service --all-features
+          python3 crates/moqqy-cli/tests/e2e.py
       # Both client examples (blocking and tokio) subscribe to both server
       # examples, over raw QUIC and WebTransport on one port.
       - name: Examples
@@ -64,7 +72,7 @@ jobs:
       # examples subscribe to it over each transport.
       - name: Relay
         run: |
-          cargo build -p moqqy-relay --no-default-features --features ${{ matrix.features }}
+          cargo build -p moqqy-service --no-default-features --features ${{ matrix.features }}
           ./target/debug/moqqy-relay --listen 127.0.0.1:4444 --seconds 60 &
           for _ in $(seq 50); do [ -f moqqy-relay-ca.pem ] && break; sleep 0.2; done
           for client in client tokio_client; do
@@ -97,7 +105,7 @@ jobs:
       - run: cargo check --workspace --all-targets --features quinn,quiche,tokio
 
   package:
-    # Verify both archives together so the driver can use an unpublished
+    # Verify all three archives together so downstream packages can use an unpublished
     # protocol version. Release jobs verify each against crates.io separately.
     runs-on: ubuntu-latest
     steps:
@@ -107,8 +115,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: package
-      - run: cargo publish -p moqqy-proto -p moqqy-rs --dry-run
-      - run: cargo doc -p moqqy-proto -p moqqy-rs --no-deps --features quinn,quiche,tokio
+      - run: cargo publish -p moqqy-proto -p moqqy-service -p moqqy-rs --dry-run
+      - run: cargo doc -p moqqy-proto -p moqqy-service -p moqqy-rs --no-deps --features quinn,quiche,tokio
         env:
           RUSTDOCFLAGS: -D warnings
 

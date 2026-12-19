@@ -1,5 +1,5 @@
 [package]
-name = "moqqy-test-client"
+name = "moq-interop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish = false
+
+[[bin]]
+name = "moqqy-test-client"
+path = "src/main.rs"
 
 [features]
 default = ["quinn"]

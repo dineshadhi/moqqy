@@ -68,17 +68,13 @@
 //!
 //! Not yet supported, and refused with NOT_SUPPORTED: TRACK_STATUS.
 
-use crate::coding::param;
-use crate::coding::Location;
-use crate::coding::{property, Kvps, TrackNamespace};
+use crate::coding::{param, property, Kvps, Location, TrackNamespace};
 use crate::data::{FetchObject, FetchRecord};
 use crate::message::{request_error, FetchKind, GroupOrder, ParamsExt};
 use crate::pubsub::{
     joining_range, JoinAt, Publisher, PublisherEvent, PushError, SessionId, SessionSet,
 };
-use crate::session::fetch_order;
-use crate::session::SessionError;
-use crate::session::SessionEvent;
+use crate::session::{fetch_order, SessionError, SessionEvent};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 

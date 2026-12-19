@@ -38,7 +38,11 @@ Use `moqqy-rs` for blocking or Tokio sockets. Its library name is `moqqy`
 and it re-exports the protocol modules, so the examples below use
 `moqqy::io` and `moqqy::session` together. For an application that already
 owns the socket and event loop, depend directly on `moqqy-proto` and import
-`moqqy_proto::quic` and `moqqy_proto::session`.
+`moqqy_proto::quic` and `moqqy_proto::session`. The `moqqy-rs` library exposes
+`Publisher`, `Subscriber` and `Relay` under `moqqy::pubsub` and
+`moqqy::relay`.
+
+For a command-line sender and receiver, see the [FFmpeg pipe examples](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli).
 
 ## Quick start
 
@@ -208,7 +212,7 @@ many subscribers it has, and starts late subscribers at the group in
 progress.
 
 ```text
-cargo run --release -p moqqy-relay -- --listen 0.0.0.0:4443 --cert cert.pem --key key.pem
+cargo run --release -p moqqy-service -- --listen 0.0.0.0:4443 --cert cert.pem --key key.pem
 ```
 
 Without `--cert` and `--key` it makes a throwaway certificate for
@@ -216,7 +220,7 @@ Without `--cert` and `--key` it makes a throwaway certificate for
 trying it out:
 
 ```text
-cargo run -p moqqy-relay -- --listen 127.0.0.1:4443
+cargo run -p moqqy-service -- --listen 127.0.0.1:4443
 cargo run --example client -- pub moqt://localhost:4443/ --ca moqqy-relay-ca.pem
 cargo run --example client -- sub https://localhost:4443/ --ca moqqy-relay-ca.pem
 ```
@@ -302,9 +306,10 @@ and moqqy.com, each in its own top-level folder:
 
 | Folder | What it is |
 |--------|------------|
-| [`crates/moqqy-proto`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-proto) | Sans-I/O core, both QUIC backends, WebTransport, sessions, pub/sub and relay |
+| [`crates/moqqy-proto`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-proto) | Sans-I/O core, both QUIC backends, WebTransport and sessions |
+| [`crates/moqqy-service`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-service) | Relay application built on moqqy-rs |
+| [`crates/moqqy-cli`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli) | File and FFmpeg pipe client |
 | [`crates/moqqy-rs`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-rs) | Blocking and Tokio drivers, protocol re-exports, integration tests and examples |
-| [`crates/moqqy-relay`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-relay) | The relay program built on `moqqy::relay` (not published) |
 | [`interop`](https://github.com/dineshadhi/moqqy/tree/main/interop) | Everything for the MoQ interop runner: the test client it drives, the Docker images and the report script |
 | [`web`](https://github.com/dineshadhi/moqqy/tree/main/web) | moqqy in the browser: the JavaScript MoQ client over WebTransport and the WebCodecs video and audio publishers and players |
 | [`site`](https://github.com/dineshadhi/moqqy/tree/main/site) | moqqy.com and its live demo, as one Cloudflare Worker built on `web`; Meet is at meet.moqqy.com, from [moqqy-meet](https://github.com/dineshadhi/moqqy-meet) |

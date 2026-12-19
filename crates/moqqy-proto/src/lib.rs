@@ -7,8 +7,6 @@ compile_error!("enable at least one QUIC backend: the `quinn` or `quiche` featur
 pub mod coding;
 pub mod data;
 pub mod message;
-pub mod pubsub;
 pub mod quic;
-pub mod relay;
 pub mod session;
 pub mod wt;

@@ -20,7 +20,9 @@
 //! tests drive both endpoints with [`quic::loopback::Loopback`]. Advancing
 //! its clock makes it possible to test deadlines without sleeping.
 
-pub use moqqy_proto::{coding, data, message, pubsub, quic, relay, session, wt};
+pub use moqqy_proto::{coding, data, message, quic, session, wt};
+pub mod pubsub;
+pub mod relay;
 
 pub mod io;
 #[cfg(feature = "tokio")]

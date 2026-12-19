@@ -15,9 +15,10 @@ should cite the section of the draft they implement.
 | Folder | What it is | Checked with |
 | --- | --- | --- |
 | `crates/moqqy-proto` | Sans-I/O core and both QUIC backends | `cargo test -p moqqy-proto` |
+| `crates/moqqy-service` | Relay application | `cargo test -p moqqy-service` |
+| `crates/moqqy-cli` | File and FFmpeg pipe client | [End-to-end tests](crates/moqqy-cli/README.md#end-to-end-tests) |
 | `crates/moqqy-rs` | Socket drivers, examples and integration tests | `cargo test -p moqqy-rs --features tokio` |
-| `crates/moqqy-relay` | The relay program | CI's Relay step, which runs both client examples through it |
-| `interop/` | The interop runner's test client (`interop/test-client`), Docker images and report script | The Interop workflow |
+| `crates/moq-interop` | Interop client, Docker images and report scripts | The Interop workflow |
 | `web/` | The browser library: plain JavaScript, no build step | `cd web && node --test` |
 | `site/` | moqqy.com: pages, Worker, browser tests | `cd site && node --test` |
 | `docs/` | Design notes | |
@@ -79,8 +80,8 @@ Apache-2.0, like the rest of the project, without any additional terms.
 
 ## Releasing (maintainers)
 
-Each library has its own version in its crate manifest and its own GitHub
-Actions workflow. Both use the repository secret `CARGO_REGISTRY_TOKEN`.
+Each published package has its own version in its crate manifest and its own GitHub
+Actions workflow. All three use the repository secret `CARGO_REGISTRY_TOKEN`.
 Manual runs default to a dry run. Clearing that option publishes only the
 selected package. Every successful publish creates a GitHub release for
 the published commit. Manual publishes create the matching tag if needed.
@@ -89,20 +90,21 @@ Dry runs skip both uploads and releases.
 | Workflow | Tag | Manifest |
 |---|---|---|
 | Publish moqqy-proto | `moqqy-proto-vX.Y.Z` | `crates/moqqy-proto/Cargo.toml` |
+| Publish moqqy-service | `moqqy-service-vX.Y.Z` | `crates/moqqy-service/Cargo.toml` |
 | Publish moqqy-rs | `moqqy-rs-vX.Y.Z` | `crates/moqqy-rs/Cargo.toml` |
 
-1. Update the package version and `Cargo.lock`. Update the dependency in
-   `moqqy-rs` when it needs a newer protocol API. Keep the workspace
-   dependency on `moqqy-rs` compatible with its version.
+1. Update the package version and `Cargo.lock`. Update the matching
+   dependency under `[workspace.dependencies]` in the root manifest
+   when a consumer needs the newer API.
 2. Add release notes under `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`.
    The workflow uses this section when present and asks GitHub to generate
    notes otherwise. Merge into `main` and push the matching crate tag or
    run the package workflow manually.
-3. For a coordinated release, publish `moqqy-proto` first. Wait until it is
-   available on crates.io before pushing the `moqqy-rs` tag. The driver
-   workflow verifies its registry dependency before uploading.
+3. For a coordinated release, publish `moqqy-proto`, then `moqqy-rs`,
+   then `moqqy-service`. Wait for each dependency to appear on crates.io before
+   pushing the next tag.
 
-Pull request CI verifies both packages together, including changes that
+Pull request CI verifies all three packages together, including changes that
 depend on a protocol version awaiting publication.
 
 If the GitHub release fails after crates.io accepts the upload, use

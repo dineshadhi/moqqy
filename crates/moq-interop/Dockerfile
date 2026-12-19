@@ -3,11 +3,11 @@
 # (https://github.com/englishm/moq-interop-runner). Build from the
 # repository root:
 #
-#   docker build -f interop/Dockerfile --target client -t moqqy-test-client .
-#   docker build -f interop/Dockerfile --target relay  -t moqqy-relay .
+#   docker build -f crates/moq-interop/Dockerfile --target client -t moqqy-test-client .
+#   docker build -f crates/moq-interop/Dockerfile --target relay  -t moqqy-relay .
 #
-# The client is built from interop/test-client and the relay from
-# crates/moqqy-relay.
+# The client is built from crates/moq-interop and the relay from
+# crates/moqqy-service.
 #
 # Both are built with quinn and quiche. The client uses quinn unless
 # MOQQY_BACKEND=quiche; the relay uses quinn.
@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake clang \
 WORKDIR /build
 COPY . .
 RUN cargo build --release --features quinn,quiche \
-        -p moqqy-test-client -p moqqy-relay
+        -p moq-interop -p moqqy-service
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
@@ -34,6 +34,6 @@ ENTRYPOINT ["moqqy-test-client"]
 # WebTransport, with the runner's certificate in /certs.
 FROM runtime AS relay
 COPY --from=builder /build/target/release/moqqy-relay /usr/local/bin/
-COPY interop/relay-entrypoint.sh /usr/local/bin/
+COPY crates/moq-interop/relay-entrypoint.sh /usr/local/bin/
 EXPOSE 4443/udp
 ENTRYPOINT ["relay-entrypoint.sh"]

@@ -35,7 +35,8 @@ quiche = ["moqqy-proto/quiche"]
 tokio = ["dep:tokio"]
 
 [dependencies]
-moqqy-proto = { path = "../moqqy-proto", version = "0.2.0", default-features = false }
+moqqy-proto.workspace = true
+bytes = "1"
 thiserror = "2"
 url = "2"
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -43,7 +44,6 @@ tokio = { version = "1.38", optional = true, default-features = false, features 
 
 [dev-dependencies]
 rcgen = "0.14"
-bytes = "1"
 rand = "0.10"
 tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 
