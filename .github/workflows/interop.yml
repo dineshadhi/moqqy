@@ -15,7 +15,9 @@ name: Interop
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 3 * * 1"
+    # Mondays 03:17 UTC (08:47 IST). Off the top of the hour, when GitHub
+    # most often delays or drops scheduled runs.
+    - cron: "17 3 * * 1"
   # Every PR gets a report; main runs provide the regression baseline.
   pull_request:
   push:
