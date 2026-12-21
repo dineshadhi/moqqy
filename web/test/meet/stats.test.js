@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RateMeter, Room, coloFromRay, coloName, findRelayLocation, parseTrace } from "../../src/meet/index.js";
+import { RateMeter, Room, coloFromRay, coloName, findRelayLocation, parseTrace, timeRelay } from "../../src/meet/index.js";
 import { FakeRelay, fakeDevices, fakeMedia, memoryServer, until } from "./fakes.js";
 
 const TRACE = "fl=123f45\nh=relay.example\nip=203.0.113.9\nts=1766300000.123\nvisit_scheme=https\nuag=test\ncolo=MAA\nsliver=none\nhttp=http/3\nloc=IN\ntls=TLSv1.3\nsni=plaintext\nwarp=off\ngateway=off\n";
@@ -50,6 +50,19 @@ test("findRelayLocation falls back to the page's host, and says so", async () =>
   assert.equal(await findRelayLocation("not a url", { fetch }), null);
 });
 
+test("timeRelay times a second request to the relay's host", async () => {
+  let clock = 0;
+  const { fetch, asked } = fakeFetch({ "https://relay.example": TRACE });
+  const timed = async (url, init) => {
+    clock += 37; // each request takes 37 ms
+    return fetch(url, init);
+  };
+  assert.equal(await timeRelay("https://relay.example/token", { fetch: timed, now: () => clock }), 37);
+  assert.deepEqual(asked, ["https://relay.example/cdn-cgi/trace", "https://relay.example/cdn-cgi/trace"]);
+  assert.equal(await timeRelay("https://relay.example/x", { fetch: fakeFetch({}).fetch }), null);
+  assert.equal(await timeRelay("nope", { fetch }), null);
+});
+
 test("RateMeter turns counters into per-second rates", () => {
   const meter = new RateMeter();
   const key = {};
@@ -58,6 +71,9 @@ test("RateMeter turns counters into per-second rates", () => {
   // A counter that went backwards belongs to something new: no rate.
   assert.deepEqual(meter.rates(key, { bytes: 10, frames: 41 }, 3000), { bytes: null, frames: 1 });
   assert.deepEqual(meter.rates({}, { bytes: 5 }, 4000), { bytes: null }, "another object starts afresh");
+  // A second look moments later gets the same rates, not a near-empty interval.
+  assert.deepEqual(meter.rates(key, { bytes: 1010, frames: 41 }, 3100), { bytes: null, frames: 1 });
+  assert.deepEqual(meter.rates(key, { bytes: 2010, frames: 51 }, 4000), { bytes: 2000, frames: 10 });
 });
 
 async function call() {
@@ -121,7 +137,7 @@ test("Room.getStats reports the connection, what you send and what you receive",
   adaSends.stats.bytes += 100_000;
   bobGets.stats.frames += 30;
   bobGets.stats.bytes += 100_000;
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 550));
   const a2 = await ada.getStats();
   const b2 = await bob.getStats();
   assert.ok(a2.send.video.bitrate > 0 && a2.send.video.fps > 0, JSON.stringify(a2.send.video));

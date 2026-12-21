@@ -133,26 +133,74 @@ export async function findRelayLocation(relayUrl, { fetch = globalThis.fetch, pa
 }
 
 /**
+ * Times a round trip to the relay's host where the browser reports none
+ * for the call (Chrome's WebTransport has no getStats()): two requests for
+ * /cdn-cgi/trace, timing the second, which reuses the first's connection.
+ * It is HTTP to the same host, on a connection of its own, so it is close
+ * to the call's round trip but not the same. Resolves with ms, or null.
+ *
+ * @param {string} relayUrl
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetch]
+ * @param {() => number} [options.now]  a clock in ms
+ * @param {number} [options.timeoutMs]
+ */
+export async function timeRelay(relayUrl, { fetch = globalThis.fetch, now = () => globalThis.performance?.now?.() ?? Date.now(), timeoutMs = 5000 } = {}) {
+  if (typeof fetch !== "function") return null;
+  let url;
+  try {
+    url = `${new URL(relayUrl).origin}/cdn-cgi/trace`;
+  } catch {
+    return null;
+  }
+  const once = async () => {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = setTimeout(() => controller?.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, { signal: controller?.signal, cache: "no-store", credentials: "omit" });
+      await r.text();
+      return r.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  if (!(await once())) return null;
+  const start = now();
+  if (!(await once())) return null;
+  return Math.max(0, now() - start);
+}
+
+/**
  * Turns running counters into rates between two looks. Keep one per stats
  * view and pass each counter set with the object it belongs to: a new
- * object (a new publisher after a reconnect, say) starts afresh.
+ * object (a new publisher after a reconnect, say) starts afresh. Looks
+ * closer together than `minIntervalMs` get the rates of the last full
+ * interval, so a second reader (a test, a second view) does not skew them.
  */
 export class RateMeter {
   #last = new WeakMap();
 
+  constructor({ minIntervalMs = 500 } = {}) {
+    this.minIntervalMs = minIntervalMs;
+  }
+
   /**
-   * Per-second rates of each field of `counters` since the last call for
-   * `key`, or nulls on the first call. `now` is in ms.
+   * Per-second rates of each field of `counters` since the last look for
+   * `key`, or nulls on the first look. `now` is in ms.
    */
   rates(key, counters, now = globalThis.performance?.now?.() ?? Date.now()) {
+    const keyed = key && typeof key === "object";
+    const prev = keyed ? this.#last.get(key) : null;
+    if (prev && now - prev.at < this.minIntervalMs) return { ...prev.rates };
     const out = {};
-    const prev = key && typeof key === "object" ? this.#last.get(key) : null;
     for (const [name, value] of Object.entries(counters)) {
       const before = prev?.counters[name];
       const seconds = prev ? (now - prev.at) / 1000 : 0;
       out[name] = prev && seconds > 0 && Number.isFinite(value) && Number.isFinite(before) && value >= before ? (value - before) / seconds : null;
     }
-    if (key && typeof key === "object") this.#last.set(key, { at: now, counters: { ...counters } });
+    if (keyed) this.#last.set(key, { at: now, counters: { ...counters }, rates: out });
     return out;
   }
 }
