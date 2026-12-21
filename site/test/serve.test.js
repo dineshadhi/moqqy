@@ -4,21 +4,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { serve } from "../serve.js";
 
-test("serves the site, the demo and the API through the Worker", async () => {
+test("serves the site and API and redirects the former demo through the Worker", async () => {
   const site = await serve(0);
   try {
     const home = await fetch(`${site.url}/`);
     assert.equal(home.status, 200);
-    assert.match(await home.text(), /moqqy/);
+    const html = await home.text();
+    assert.match(html, /href="https:\/\/meet\.moqqy\.com\/"[^>]*>/);
+    assert.doesNotMatch(html, /href="\/demo\//);
     assert.match(home.headers.get("Content-Security-Policy"), /script-src 'self'/);
     // The demo needs the camera, the microphone and screen capture.
     assert.match(home.headers.get("Permissions-Policy"), /camera=\(self\)/);
     assert.match(home.headers.get("Permissions-Policy"), /microphone=\(self\)/);
     assert.match(home.headers.get("Permissions-Policy"), /display-capture=\(self\)/);
     const demo = await fetch(`${site.url}/demo`, { redirect: "manual" });
-    assert.equal(demo.status, 307);
-    assert.equal(demo.headers.get("Location"), "/demo/");
-    assert.equal((await fetch(`${site.url}/demo/`)).status, 200);
+    assert.equal(demo.status, 302);
+    assert.equal(demo.headers.get("Location"), "https://meet.moqqy.com/");
     const js = await fetch(`${site.url}/js/moqqy/index.js`);
     assert.match(js.headers.get("Content-Type"), /javascript/);
     assert.equal((await (await fetch(`${site.url}/api/relay`)).json()).draft, "draft-ietf-moq-transport-18");
@@ -31,7 +32,7 @@ test("serves the site, the demo and the API through the Worker", async () => {
 });
 
 test("pages use no inline scripts or styles, so the CSP holds", async () => {
-  const site = await serve(0);
+  const site = await serve(0, { DEMO_TEST_FIXTURE: true });
   try {
     for (const path of ["/", "/demo/", "/404.html"]) {
       const html = await (await fetch(`${site.url}${path}`)).text();
@@ -45,7 +46,7 @@ test("pages use no inline scripts or styles, so the CSP holds", async () => {
 });
 
 test("every element the demo script looks up is on the demo page", async () => {
-  const site = await serve(0);
+  const site = await serve(0, { DEMO_TEST_FIXTURE: true });
   try {
     const html = await (await fetch(`${site.url}/demo/`)).text();
     const js = await (await fetch(`${site.url}/demo/demo.js`)).text();
@@ -59,7 +60,7 @@ test("every element the demo script looks up is on the demo page", async () => {
 });
 
 test("the demo offers no way to use a relay token of one's own", async () => {
-  const site = await serve(0);
+  const site = await serve(0, { DEMO_TEST_FIXTURE: true });
   try {
     const html = await (await fetch(`${site.url}/demo/`)).text();
     const js = await (await fetch(`${site.url}/demo/demo.js`)).text();
@@ -79,7 +80,7 @@ test("the demo offers no way to use a relay token of one's own", async () => {
 });
 
 test("pages only link to stylesheets, scripts and icons that exist", async () => {
-  const site = await serve(0);
+  const site = await serve(0, { DEMO_TEST_FIXTURE: true });
   try {
     for (const path of ["/", "/demo/", "/404.html"]) {
       const html = await (await fetch(`${site.url}${path}`)).text();

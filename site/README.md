@@ -34,7 +34,7 @@ npx wrangler dev         # the same Worker under wrangler, http://localhost:8787
 `localhost` counts as a secure origin, so camera capture and WebTransport work
 without a certificate.
 
-The homepage illustrates the transport stack with an SVG diagram that automatically alternates between WebTransport and raw QUIC. The guide is at `/#start`. Publishing and viewing are available on the dedicated `/demo/` page. Legacy `/#demo` links redirect there. Legacy guide links redirect to the corresponding section. DM Sans is served locally with its Open Font License. The diagram respects reduced motion.
+The homepage illustrates the transport stack with an SVG diagram that automatically alternates between WebTransport and raw QUIC. The guide is at `/#start`. The homepage opens [Moqqy Meet](https://meet.moqqy.com/). The deployed site redirects legacy `/demo/` and `/#demo` links to Meet. Browser tests enable the legacy fixture at `/demo/` on their local server. Legacy guide links redirect to the corresponding section. DM Sans is served locally with its Open Font License. The diagram respects reduced motion.
 
 ## Deploy to Cloudflare
 

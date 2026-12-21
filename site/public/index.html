@@ -31,8 +31,7 @@
       <svg class="close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
     <nav class="nav" id="nav" aria-label="Main">
-      <a href="/demo/">Live demo</a>
-      <a href="https://meet.moqqy.com/">Meet</a>
+      <a href="https://meet.moqqy.com/">Moqqy Meet</a>
       <a href="#design">Architecture</a>
       <a href="#start">Guide</a>
       <a href="#api">API docs</a>
@@ -53,14 +52,14 @@
       <p class="descriptor">Next-generation real-time media</p>
       <p>Moqqy implements Media over QUIC in Rust. Stream live audio, video, and data to native applications and browsers with a sans-I/O core built on quinn or quiche.</p>
       <div class="commands">
-        <a class="demo-action" href="/demo/">
+        <a class="demo-action" href="https://meet.moqqy.com/">
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 3.5a1 1 0 0 1 1.5-.87l11 6.5a1 1 0 0 1 0 1.74l-11 6.5A1 1 0 0 1 4 16.5z"/></svg>
-          Live demo
+          Open Moqqy Meet
         </a>
         <a class="guide-action" href="#start">Quick start</a>
       </div>
       <div class="release-meta" aria-label="Release and protocol">
-        <a href="https://crates.io/crates/moqqy">crates.io <b>v0.2.0</b></a>
+        <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-rs">Rust crate <b>moqqy-rs</b></a>
         <a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">MoQT <b>draft 18</b></a>
       </div>
     </div>
@@ -137,9 +136,9 @@
     <span class="eyebrow">Meet</span>
     <div class="meet-intro">
       <div>
-        <h2>Video calls that actually work</h2>
-        <p>Meet is a video call app built on moqqy. Open meet.moqqy.com, start a call, and send the link to whoever you want to talk to. They join from their browser. There is nothing to install and no account to make.</p>
-        <p>It is not a mock-up. Every camera, microphone and shared screen goes through Cloudflare's Media over QUIC relay, using the same browser client as the live demo and moqqy's meet library. The app is open source as <a href="https://github.com/dineshadhi/moqqy-meet">moqqy-meet</a>, so you can run your own on Cloudflare.</p>
+        <h2>Video calls with Moqqy Meet</h2>
+        <p>Meet is a video call app built on moqqy. Open meet.moqqy.com, start a call, and send the link to whoever you want to talk to. They join from their browser and can chat during the call.</p>
+        <p>Camera, microphone and screen sharing use Moqqy’s browser library and Cloudflare’s Media over QUIC relay. The app is open source as <a href="https://github.com/dineshadhi/moqqy-meet">moqqy-meet</a>, so you can run your own on Cloudflare.</p>
         <div class="commands">
           <a class="demo-action" href="https://meet.moqqy.com/">
             <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M2.5 6.5A2 2 0 0 1 4.5 4.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zm12 2.2 2.9-2a.7.7 0 0 1 1.1.6v5.4a.7.7 0 0 1-1.1.6l-2.9-2z"/></svg>
@@ -147,12 +146,10 @@
           </a>
         </div>
       </div>
-      <ul class="meet-points">
-        <li><b>Camera, microphone and screen sharing</b><span>Turn each one on or off during the call, and pick your camera and microphone before you join.</span></li>
-        <li><b>Chat beside the call</b><span>Messages, plus a note when someone joins or leaves.</span></li>
-        <li><b>Codes you can read out loud</b><span>Each call gets a short code like kfr-tmb-wad. Share the link or just say the code.</span></li>
-        <li><b>Everyone in view</b><span>Other people fill the screen and your own video sits in the corner. Anyone else's video can be made bigger or go full screen.</span></li>
-      </ul>
+      <figure class="meet-preview">
+        <img src="/meet-call.png" width="1440" height="900" loading="lazy" alt="A Moqqy Meet test call with two participants, call controls, and the chat panel open">
+        <figcaption>A Moqqy Meet test call with chat open.</figcaption>
+      </figure>
     </div>
   </section>
   <section class="section" id="design">
@@ -168,11 +165,37 @@
       </div>
     </div>
   </section>
-  <section class="section tint" id="start" data-tabs>
+  <section class="section tint" id="start">
+    <h2>Stream with FFmpeg</h2>
+    <p>Install FFmpeg with ffplay. Build from the repository root, then use three terminals for the remaining commands. The relay writes a local CA certificate. Start the subscriber before sending media.</p>
+    <div class="code quick-command">
+      <div class="code-bar"><span class="file sh">Build once</span><button class="copy" type="button" aria-label="Copy build once command"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
+<pre><code>cargo build -p moqqy-service -p moqqy-cli</code></pre>
+    </div>
+    <div class="code quick-command">
+      <div class="code-bar"><span class="file sh">1. Start the relay</span><button class="copy" type="button" aria-label="Copy start the relay command"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
+<pre><code>target/debug/moqqy-relay --listen 127.0.0.1:4443</code></pre>
+    </div>
+    <div class="code quick-command">
+      <div class="code-bar"><span class="file sh">2. Start the viewer</span><button class="copy" type="button" aria-label="Copy start the viewer command"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
+<pre><code>target/debug/moqqy subscribe https://localhost:4443/ \
+  --ca moqqy-relay-ca.pem --wait-seconds 30 | ffplay -i pipe:0</code></pre>
+    </div>
+    <div class="code quick-command">
+      <div class="code-bar"><span class="file sh">3. Publish audio and video</span><button class="copy" type="button" aria-label="Copy publish audio and video command"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
+<pre><code>ffmpeg -re -f lavfi -i testsrc2=size=320x180:rate=25 \
+  -f lavfi -i sine=frequency=440:sample_rate=48000 -t 15 \
+  -c:v mpeg2video -c:a mp2 -f mpegts pipe:1 | \
+  target/debug/moqqy publish moqt://localhost:4443/ \
+    --ca moqqy-relay-ca.pem</code></pre>
+    </div>
+    <p><a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli">FFmpeg options and file transfers</a></p>
+  </section>
+  <section class="section tint" id="clock" data-tabs>
     <div class="sample-head">
       <div>
         <span class="eyebrow">Guide</span>
-        <h2>Clock subscriber</h2>
+        <h2>Subscribe from Rust or the browser</h2>
       </div>
       <div class="sample-tabs" role="tablist" aria-label="Example language"><button type="button" role="tab" id="tab-rust-example" aria-controls="rust-example" aria-selected="true" tabindex="0">Rust</button><button type="button" role="tab" id="tab-ts-example" aria-controls="ts-example" aria-selected="false" tabindex="-1">TypeScript</button></div>
     </div>
@@ -185,7 +208,7 @@
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>
-<pre><code>cargo run --example client -- pub <span class="s">"$RELAY"</span></code></pre>
+<pre><code>cargo run -p moqqy-rs --example client -- pub <span class="s">"$RELAY"</span></code></pre>
         </div>
         <h3>Run the Rust subscriber</h3>
         <p>In a second terminal, set <code>RELAY</code> to a URL with subscribe access. Run the repository client to print incoming timestamps.</p>
@@ -194,9 +217,9 @@
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>
-<pre><code>cargo run --example client -- sub <span class="s">"$RELAY"</span></code></pre>
+<pre><code>cargo run -p moqqy-rs --example client -- sub <span class="s">"$RELAY"</span></code></pre>
         </div>
-        <p>For a standalone project, run <code>cargo add moqqy</code>, save the example as <code>src/main.rs</code>, and run <code>cargo run</code>.</p>
+        <p>For a standalone project, run <code>cargo add moqqy-rs --git https://github.com/dineshadhi/moqqy --rename moqqy</code>, save the example as <code>src/main.rs</code>, and run <code>cargo run</code>.</p>
         <details><summary>QUIC backend configuration</summary>
           <p>quinn is the default. Building quiche requires CMake and Clang. Enable both to choose a backend per connection.</p>
             <div class="code" data-tabs>
@@ -212,13 +235,13 @@
                 </button>
               </div>
 <pre id="dep-quinn" role="tabpanel" aria-labelledby="tab-quinn" data-tabpanel><code><span class="k">[dependencies]</span>
-moqqy = <span class="s">"0.2"</span>  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
+moqqy = { package = "moqqy-rs", git = "https://github.com/dineshadhi/moqqy" }  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
 <pre id="dep-quiche" role="tabpanel" aria-labelledby="tab-quiche" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># quiche and BoringSSL</span>
-moqqy = { version = <span class="s">"0.2"</span>, default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { package = "moqqy-rs", git = "https://github.com/dineshadhi/moqqy", default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
 <pre id="dep-both" role="tabpanel" aria-labelledby="tab-both" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># both stacks; pick one per connection</span>
-moqqy = { version = <span class="s">"0.2"</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { package = "moqqy-rs", git = "https://github.com/dineshadhi/moqqy", features = [<span class="s">"quiche"</span>] }</code></pre>
             </div>
         </details>
       </div>
@@ -272,7 +295,7 @@ moqqy = { version = <span class="s">"0.2"</span>, features = [<span class="s">"q
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>
-<pre><code>cargo run --example client -- pub <span class="s">"$RELAY"</span></code></pre>
+<pre><code>cargo run -p moqqy-rs --example client -- pub <span class="s">"$RELAY"</span></code></pre>
         </div>
         <h3>Compile the browser subscriber</h3>
         <p>Compile the example from the repository root. The first line copies the JavaScript client from <code>web/src</code> next to the example, and TypeScript reads <code>session.d.ts</code> alongside it. The browser loads the compiled module directly.</p>
@@ -392,41 +415,30 @@ session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, p
         </div></div>
     </div>
     <div class="reference-links">
-      <a href="https://docs.rs/moqqy">Rust API reference</a>
       <a href="/js/moqqy/session.d.ts" download>Download TypeScript declarations</a>
       <a href="/examples/clock.ts" download>Download clock.ts</a>
     </div>
-    <details class="module-list">
-      <summary>Rust module index</summary>
+    <h3>Find the API for your task</h3>
     <div class="modules">
-      <a href="https://docs.rs/moqqy/latest/moqqy/io/"><code>moqqy::io</code><span>Blocking clients and servers over UDP</span></a>
-      <a href="https://docs.rs/moqqy/latest/moqqy/tokio/"><code>moqqy::tokio</code><span>Asynchronous clients and servers with the tokio feature</span></a>
-      <a href="https://docs.rs/moqqy/latest/moqqy/pubsub/"><code>moqqy::pubsub</code><span>Track publication, subscription filters, and object delivery</span></a>
-      <a href="https://docs.rs/moqqy/latest/moqqy/session/"><code>moqqy::session</code><span>MoQT session state, request handling, and events</span></a>
-      <a href="https://docs.rs/moqqy/latest/moqqy/relay/"><code>moqqy::relay</code><span>Namespace discovery and subscription forwarding</span></a>
-      <a href="https://docs.rs/moqqy/latest/moqqy/quic/"><code>moqqy::quic</code><span>Transport endpoints backed by quinn or quiche</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy-rs/src/pubsub.rs"><b>Publish and subscribe</b><span><code>moqqy-rs</code> publisher, subscriber, and track filters</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy-rs/src/io.rs"><b>Drive a connection</b><span><code>moqqy-rs</code> blocking socket API. <code>moqqy::tokio</code> provides async drivers.</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-service"><b>Run a relay</b><span><code>moqqy-service</code> relay, publisher, and subscriber commands</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-proto"><b>Drive the sans-I/O core</b><span><code>moqqy-proto</code> session and endpoint APIs, with an event loop guide</span></a>
     </div>
-    </details>
+    <p>Build the Rust API reference locally with <code>cargo doc -p moqqy-rs -p moqqy-proto --features tokio --no-deps --open</code>.</p>
   </section>
   <section class="section tint" id="status">
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">Status</span>
         <h2>Protocol coverage</h2>
-        <p>Version 0.2.0 implements <a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">MoQT draft 18</a> for compatibility with Cloudflare’s draft 18 relay. Later revisions of the <a href="https://datatracker.ietf.org/doc/draft-ietf-moq-transport/">IETF specification</a> may introduce incompatible wire formats.</p>
+        <p>The repository targets <a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">MoQT draft 18</a> for compatibility with Cloudflare’s draft 18 relay. Later revisions of the <a href="https://datatracker.ietf.org/doc/draft-ietf-moq-transport/">IETF specification</a> may introduce incompatible wire formats.</p>
       </div>
       <div class="status-board">
-        <div class="status-row"><b>SETUP, GOAWAY and session close</b><span class="state">Supported</span><span class="note">Raw QUIC and WebTransport</span></div>
-        <div class="status-row"><b>PUBLISH_NAMESPACE, SUBSCRIBE, PUBLISH, TRACK_STATUS</b><span class="state">Supported</span><span class="note">Each request on its own stream</span></div>
-        <div class="status-row"><b>Subgroup streams and datagrams</b><span class="state">Supported</span><span class="note">Objects with properties and status</span></div>
-        <div class="status-row"><b>quinn and quiche backends</b><span class="state">Supported</span><span class="note">All four client and server pairings tested</span></div>
-        <div class="status-row"><b>Interop with other implementations</b><span class="state">Tested</span><span class="note">Cloudflare relay and <a href="#interop">interoperability matrix</a></span></div>
-        <div class="status-row"><b>Server, publisher and subscriber</b><span class="state">Supported</span><span class="note">Both transports on one port; late joiners start at the group in progress</span></div>
-        <div class="status-row"><b>Relay and moqqy-relay program</b><span class="state">Supported</span><span class="note">SUBSCRIBE, PUBLISH, namespaces, track discovery and FETCH. The standalone relay does not implement authentication.</span></div>
-        <div class="status-row"><b>Async drivers on tokio</b><span class="state">Supported</span><span class="note">Behind the <code>tokio</code> feature</span></div>
-        <div class="status-row"><b>Browser client and video and audio demo</b><span class="state">Supported</span><span class="note">WebTransport and WebCodecs</span></div>
-        <div class="status-row"><b>Meet video calls</b><span class="state">Live</span><span class="note"><a href="https://meet.moqqy.com/">meet.moqqy.com</a>: calls, screen sharing and chat through the Cloudflare relay, built on the meet library</span></div>
-        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Supported</span><span class="note">Standalone and joining FETCH; a PUBLISH per track for SUBSCRIBE_TRACKS</span></div>
+        <div class="status-row"><b>SETUP, namespace lifecycle, subscribe and delivery</b><span class="state">Interop tested</span><span class="note">Covered by the <a href="https://github.com/dineshadhi/moqqy/actions/workflows/interop.yml">interop workflow</a> over raw QUIC and WebTransport. Results vary by peer.</span></div>
+        <div class="status-row"><b>TRACK_STATUS, REQUEST_UPDATE, NEW_GROUP_REQUEST</b><span class="state">Local tests</span><span class="note">Publisher and relay scenarios run on Quinn and Quiche. The current interop matrix does not exercise these features. <a href="https://github.com/dineshadhi/moqqy/pull/66">Implementation and test results</a></span></div>
+        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Local tests</span><span class="note">Standalone and joining FETCH, plus track discovery through PUBLISH. <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy-rs/tests/moqqy_relay.rs">Relay test cases</a></span></div>
+        <div class="status-row"><b>GOAWAY</b><span class="state">Partial</span><span class="note">URI signaling is implemented. The draft-18 timeout and session draining are open work.</span></div>
       </div>
     </div>
   </section>
@@ -436,7 +448,7 @@ session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, p
       <div class="section-head">
         <span class="eyebrow">Interop</span>
         <h2>Interoperability results</h2>
-        <p>The <a href="https://github.com/englishm/moq-interop-runner">MoQ interoperability runner</a> tests draft 18 over raw QUIC and WebTransport. The results below show passed cases over total cases for the December 15, 2026 run. Ranges reflect differences between backends.</p>
+        <p>The <a href="https://github.com/englishm/moq-interop-runner">MoQ interoperability runner</a> tests draft 18 over raw QUIC and WebTransport. The results below show passed cases over total cases for the December 15, 2026 run. Ranges reflect differences between backends. For newer runs, see the <a href="https://github.com/dineshadhi/moqqy/actions/workflows/interop.yml">interop reports</a>.</p>
       </div>
       <div class="interop-grid">
         <div>
@@ -483,5 +495,5 @@ session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, p
     </div>
   </section>
 </main>
-<footer><a class="brand" href="/"><img src="/favicon.svg" alt="">moqqy</a><span>MIT or Apache-2.0</span><a href="https://crates.io/crates/moqqy">Crates.io</a><a href="https://github.com/dineshadhi/moqqy">GitHub</a><a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">IETF draft 18</a></footer>
+<footer><a class="brand" href="/"><img src="/favicon.svg" alt="">moqqy</a><span>MIT or Apache-2.0</span><a href="https://github.com/dineshadhi/moqqy/tree/main/crates">Rust crates</a><a href="https://github.com/dineshadhi/moqqy">GitHub</a><a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">IETF draft 18</a></footer>
 </body></html>

@@ -43,7 +43,11 @@ test("old Meet links go to meet.moqqy.com, meeting links to the same call code",
   assert.equal(to("/meet/meet.js"), "https://meet.moqqy.com/");
   assert.equal(to("/meet/a/b"), "https://meet.moqqy.com/");
   assert.equal(to("/meeting"), null);
-  assert.equal(to("/demo/"), null);
+  for (const path of ["/demo", "/demo/?watch=old", "/demo/index.html"]) {
+    const demo = await worker.fetch(new Request(`https://moqqy.com${path}`), { ASSETS: assets });
+    assert.equal(demo.status, 302);
+    assert.equal(demo.headers.get("Location"), "https://meet.moqqy.com/");
+  }
   const r = await worker.fetch(new Request("https://moqqy.com/meet/kfr-tmb-wad?x=1"), { ASSETS: assets });
   assert.equal(r.status, 302);
   assert.equal(r.headers.get("Location"), "https://meet.moqqy.com/r/kfr-tmb-wad");
@@ -61,7 +65,7 @@ test("unknown API paths are 404s", async () => {
 });
 
 test("pages allow Turnstile's script and frame, and nothing else new", async () => {
-  const r = await worker.fetch(new Request("https://moqqy.com/demo/"), { ASSETS: assets });
+  const r = await worker.fetch(new Request("https://moqqy.com/"), { ASSETS: assets });
   const csp = r.headers.get("Content-Security-Policy");
   assert.match(csp, /script-src 'self' https:\/\/challenges\.cloudflare\.com;/);
   assert.match(csp, /frame-src https:\/\/challenges\.cloudflare\.com;/);

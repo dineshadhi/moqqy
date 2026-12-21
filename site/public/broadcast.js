@@ -3,12 +3,12 @@ const style = new URLSearchParams(location.search).get("style");
 if (style === "blue" || style === "mono") document.querySelector(".pitch").dataset.style = style;
 
 // Preserve links to the former embedded demo.
-if (location.hash === "#demo") location.replace("/demo/" + location.search);
+if (location.hash === "#demo") location.replace("https://meet.moqqy.com/");
 
 // Keep the current section highlighted during both scrolling and anchor jumps.
 const sections = [...document.querySelectorAll("main > section[id]")];
 const tabs = document.querySelectorAll('#nav a[href^="#"]');
-const parentTab = { status: "api", interop: "api" };
+const parentTab = { clock: "start", status: "api", interop: "api" };
 function highlightSection() {
   const active = sections.findLast(section => section.getBoundingClientRect().top <= 100);
   const id = parentTab[active?.id] ?? active?.id;
