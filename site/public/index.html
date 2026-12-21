@@ -137,13 +137,17 @@
         <p>Meet is a video call app built on moqqy. Open meet.moqqy.com, start a call, and send the link to whoever you want to talk to. They join from their browser and can chat during the call.</p>
         <p>Camera, microphone and screen sharing use Moqqy’s browser library and Cloudflare’s Media over QUIC relay. The app is open source as <a href="https://github.com/dineshadhi/moqqy-meet">moqqy-meet</a>, so you can run your own on Cloudflare.</p>
       </div>
-      <figure class="meet-preview">
-        <img src="/meet-call.png" width="1440" height="900" loading="lazy" alt="A Moqqy Meet test call with two participants, call controls, and the chat panel open">
-        <figcaption>A Moqqy Meet test call with chat open.</figcaption>
+      <div class="meet-preview">
+        <figure>
+          <img src="/meet-call.png" width="1440" height="900" loading="lazy" alt="A Moqqy Meet test call with two participants, call controls, and the chat panel open">
+          <figcaption>A Moqqy Meet test call with chat open.</figcaption>
+        </figure>
+        <h3>Deploy your own Moqqy Meet</h3>
+        <p>Create a MoQ relay in your Cloudflare dashboard and copy a token with publish and subscribe access. Use the button below to start the Cloudflare Worker setup, and set <code>MOQ_RELAY_URL</code> to your relay token. When deployment finishes, open your new <code>workers.dev</code> address to start a call.</p>
         <a class="deploy-action" href="https://deploy.workers.cloudflare.com/?url=https://github.com/dineshadhi/moqqy-meet">
           <img src="/deploy-to-cloudflare.svg" alt="Deploy to Cloudflare" width="184" height="39">
         </a>
-      </figure>
+      </div>
     </div>
   </section>
   <section class="section" id="design">
