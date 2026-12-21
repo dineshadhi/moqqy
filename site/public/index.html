@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Moqqy · Media over QUIC for Rust</title>
-  <meta name="description" content="moqqy is a sans-io Rust implementation of IETF Media over QUIC Transport (draft-18). One API on quinn or quiche, over raw QUIC and WebTransport, with a browser client.">
+  <title>Moqqy · Media over QUIC for Rust and TypeScript</title>
+  <meta name="description" content="Moqqy provides Rust and TypeScript SDKs for Media over QUIC Transport (draft-18), with native QUIC and browser WebTransport support.">
   <meta name="theme-color" content="#090d14">
-  <meta property="og:title" content="Moqqy · Media over QUIC for Rust">
-  <meta property="og:description" content="Sans-io MoQ Transport (draft-18) on quinn or quiche, over raw QUIC and WebTransport. Tested live on Cloudflare's relay.">
+  <meta property="og:title" content="Moqqy · Media over QUIC for Rust and TypeScript">
+  <meta property="og:description" content="Stream live audio, video, and data over Media over QUIC with the Moqqy Rust and TypeScript SDKs.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://moqqy.com/">
   <meta name="twitter:card" content="summary">
@@ -50,12 +50,9 @@
     <div class="pitch">
       <h1>Moqqy</h1>
       <p class="descriptor">Next-generation real-time media</p>
-      <p>Moqqy implements Media over QUIC in Rust. Stream live audio, video, and data to native applications and browsers with a sans-I/O core built on quinn or quiche.</p>
+      <p>Moqqy provides Rust and TypeScript SDKs for streaming live audio, video, and data over Media over QUIC. Use the Rust SDK with raw QUIC or WebTransport, or the TypeScript SDK with WebTransport in the browser.</p>
       <div class="commands">
-        <a class="demo-action" href="https://meet.moqqy.com/">
-          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 3.5a1 1 0 0 1 1.5-.87l11 6.5a1 1 0 0 1 0 1.74l-11 6.5A1 1 0 0 1 4 16.5z"/></svg>
-          Open Moqqy Meet
-        </a>
+        <a class="demo-action" href="https://meet.moqqy.com/">Open Moqqy Meet</a>
         <a class="guide-action" href="#start">Quick start</a>
       </div>
       <div class="release-meta" aria-label="Release and protocol">
@@ -139,17 +136,18 @@
         <h2>Video calls with Moqqy Meet</h2>
         <p>Meet is a video call app built on moqqy. Open meet.moqqy.com, start a call, and send the link to whoever you want to talk to. They join from their browser and can chat during the call.</p>
         <p>Camera, microphone and screen sharing use Moqqy’s browser library and Cloudflare’s Media over QUIC relay. The app is open source as <a href="https://github.com/dineshadhi/moqqy-meet">moqqy-meet</a>, so you can run your own on Cloudflare.</p>
-        <div class="commands">
-          <a class="demo-action" href="https://meet.moqqy.com/">
-            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M2.5 6.5A2 2 0 0 1 4.5 4.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zm12 2.2 2.9-2a.7.7 0 0 1 1.1.6v5.4a.7.7 0 0 1-1.1.6l-2.9-2z"/></svg>
-            Start a call
-          </a>
-        </div>
       </div>
-      <figure class="meet-preview">
-        <img src="/meet-call.png" width="1440" height="900" loading="lazy" alt="A Moqqy Meet test call with two participants, call controls, and the chat panel open">
-        <figcaption>A Moqqy Meet test call with chat open.</figcaption>
-      </figure>
+      <div class="meet-preview">
+        <figure>
+          <img src="/meet-call.png" width="1440" height="900" loading="lazy" alt="A Moqqy Meet test call with two participants, call controls, and the chat panel open">
+          <figcaption>A Moqqy Meet test call with chat open.</figcaption>
+        </figure>
+        <h3>Deploy your own Moqqy Meet</h3>
+        <p>Create a Cloudflare MoQ relay and enter its publish-and-subscribe token during setup.</p>
+        <a class="deploy-action" href="https://deploy.workers.cloudflare.com/?url=https://github.com/dineshadhi/moqqy-meet">
+          <img src="/deploy-to-cloudflare.svg" alt="Deploy to Cloudflare" width="184" height="39">
+        </a>
+      </div>
     </div>
   </section>
   <section class="section" id="design">
