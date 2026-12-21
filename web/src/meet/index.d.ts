@@ -424,5 +424,6 @@ export function findRelayLocation(
 
 /** Per-second rates of running counters between two looks. */
 export class RateMeter {
+  constructor(options?: { minIntervalMs?: number });
   rates<K extends string>(key: object, counters: Record<K, number | null | undefined>, now?: number): Record<K, number | null>;
 }

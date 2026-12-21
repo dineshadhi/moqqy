@@ -58,6 +58,9 @@ test("RateMeter turns counters into per-second rates", () => {
   // A counter that went backwards belongs to something new: no rate.
   assert.deepEqual(meter.rates(key, { bytes: 10, frames: 41 }, 3000), { bytes: null, frames: 1 });
   assert.deepEqual(meter.rates({}, { bytes: 5 }, 4000), { bytes: null }, "another object starts afresh");
+  // A second look moments later gets the same rates, not a near-empty interval.
+  assert.deepEqual(meter.rates(key, { bytes: 1010, frames: 41 }, 3100), { bytes: null, frames: 1 });
+  assert.deepEqual(meter.rates(key, { bytes: 2010, frames: 51 }, 4000), { bytes: 2000, frames: 10 });
 });
 
 async function call() {
@@ -121,7 +124,7 @@ test("Room.getStats reports the connection, what you send and what you receive",
   adaSends.stats.bytes += 100_000;
   bobGets.stats.frames += 30;
   bobGets.stats.bytes += 100_000;
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 550));
   const a2 = await ada.getStats();
   const b2 = await bob.getStats();
   assert.ok(a2.send.video.bitrate > 0 && a2.send.video.fps > 0, JSON.stringify(a2.send.video));

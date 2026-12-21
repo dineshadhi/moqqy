@@ -135,24 +135,32 @@ export async function findRelayLocation(relayUrl, { fetch = globalThis.fetch, pa
 /**
  * Turns running counters into rates between two looks. Keep one per stats
  * view and pass each counter set with the object it belongs to: a new
- * object (a new publisher after a reconnect, say) starts afresh.
+ * object (a new publisher after a reconnect, say) starts afresh. Looks
+ * closer together than `minIntervalMs` get the rates of the last full
+ * interval, so a second reader (a test, a second view) does not skew them.
  */
 export class RateMeter {
   #last = new WeakMap();
 
+  constructor({ minIntervalMs = 500 } = {}) {
+    this.minIntervalMs = minIntervalMs;
+  }
+
   /**
-   * Per-second rates of each field of `counters` since the last call for
-   * `key`, or nulls on the first call. `now` is in ms.
+   * Per-second rates of each field of `counters` since the last look for
+   * `key`, or nulls on the first look. `now` is in ms.
    */
   rates(key, counters, now = globalThis.performance?.now?.() ?? Date.now()) {
+    const keyed = key && typeof key === "object";
+    const prev = keyed ? this.#last.get(key) : null;
+    if (prev && now - prev.at < this.minIntervalMs) return { ...prev.rates };
     const out = {};
-    const prev = key && typeof key === "object" ? this.#last.get(key) : null;
     for (const [name, value] of Object.entries(counters)) {
       const before = prev?.counters[name];
       const seconds = prev ? (now - prev.at) / 1000 : 0;
       out[name] = prev && seconds > 0 && Number.isFinite(value) && Number.isFinite(before) && value >= before ? (value - before) / seconds : null;
     }
-    if (key && typeof key === "object") this.#last.set(key, { at: now, counters: { ...counters } });
+    if (keyed) this.#last.set(key, { at: now, counters: { ...counters }, rates: out });
     return out;
   }
 }
