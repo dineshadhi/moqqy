@@ -155,7 +155,6 @@ body .nav .sep { height: 21px; width: 1px; background: var(--border); margin: 0 
 .meet-intro { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4vw; align-items: start; margin-top: .9rem }
 .landing .meet-intro h2 { font-size: clamp(1.6rem, 2.3vw, 2.1rem); margin-bottom: .75rem }
 .meet-intro p { color: var(--muted); font-size: 1.08rem; line-height: 1.65; max-width: 52ch; margin: 0 0 .9rem }
-.meet-intro .commands { margin-top: 1.3rem }
 .landing .section .demo-action { color: white }
 .meet-preview { margin: 0; min-width: 0 }
 .meet-preview img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px }
