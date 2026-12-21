@@ -193,6 +193,25 @@ fn pub_sub(relay: &Relay, pb: Backend, sb: Backend) {
         }
     }
     eprintln!("received {got:?}");
+    // What a stats view of a call shows, from the live relay: who answered
+    // (its SETUP and, over WebTransport, its CONNECT response, where a
+    // Cloudflare data center names itself in cf-ray) and the path.
+    for (role, client) in [("publisher", &p), ("subscriber", &c)] {
+        let stats = client.stats().expect("stats");
+        eprintln!(
+            "{role}: relay software {:?}, response headers {:?}, rtt {:?}, sent {} packets, lost {}",
+            client.peer_implementation(),
+            client.response_headers(),
+            stats.rtt,
+            stats.sent_packets,
+            stats.lost_packets,
+        );
+        assert!(
+            stats.sent_packets > 0 && stats.recv_packets > 0,
+            "{stats:?}"
+        );
+        assert!(!stats.rtt.is_zero(), "{stats:?}");
+    }
     // In order, with no gaps once they start.
     let first: u64 = got[0].trim_start_matches("object ").parse().unwrap();
     for (i, g) in got.iter().enumerate() {

@@ -80,6 +80,22 @@ interface SessionOptions {
   role?: "client" | "server";
 }
 
+/** What MoqSession.getStats() reports. Times in ms, sendRate in bits per second. */
+export interface SessionStats {
+  queuedBytes: number;
+  droppedGroups: number;
+  rttMs: number | null;
+  minRttMs: number | null;
+  rttVariationMs: number | null;
+  bytesSent: number | null;
+  bytesReceived: number | null;
+  bytesLost: number | null;
+  packetsSent: number | null;
+  packetsReceived: number | null;
+  packetsLost: number | null;
+  sendRate: number | null;
+}
+
 export class MoqSession {
   constructor(transport: WebTransport, options?: SessionOptions);
   static connect(url: string, options?: SessionOptions & {
@@ -90,6 +106,16 @@ export class MoqSession {
     webTransportOptions?: WebTransportOptions & { protocols?: string[] };
   }): Promise<MoqSession>;
   readonly closed: Promise<string>;
+  /** The URL connect() opened, or null. */
+  readonly url: string | null;
+  /** The software the peer named in its SETUP, once known. */
+  readonly peerImplementation: string | null;
+  /** Object bytes handed to WebTransport and not yet taken by it. */
+  readonly queuedBytes: number;
+  /** Groups given up for a subscriber who could not keep up. */
+  readonly droppedGroups: number;
+  /** Round trip, loss and traffic from WebTransport's getStats(); null where the browser does not report a field. */
+  getStats(): Promise<SessionStats>;
   start(): Promise<this>;
   publishNamespace(namespace: Namespace, params?: readonly [number, unknown][]): Promise<Announcement>;
   publishTrack(namespace: Namespace, name: Name): TrackPublisher;

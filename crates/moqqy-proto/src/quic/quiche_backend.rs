@@ -596,6 +596,25 @@ impl EndpointImpl for QuicheEndpoint {
         self.conns.get(&h.0)?.conn.dgram_max_writable_len()
     }
 
+    fn stats(&self, h: ConnectionHandle) -> Option<ConnectionStats> {
+        let c = self.conns.get(&h.0)?;
+        let s = c.conn.stats();
+        let path = c.conn.path_stats().find(|p| p.active);
+        Some(ConnectionStats {
+            rtt: path.as_ref().map(|p| p.rtt).unwrap_or_default(),
+            min_rtt: path.as_ref().and_then(|p| p.min_rtt),
+            cwnd: path.as_ref().map_or(0, |p| p.cwnd as u64),
+            sent_packets: s.sent as u64,
+            recv_packets: s.recv as u64,
+            lost_packets: s.lost as u64,
+            sent_bytes: s.sent_bytes,
+            recv_bytes: s.recv_bytes,
+            lost_bytes: s.lost_bytes,
+            retransmitted_bytes: Some(s.stream_retrans_bytes),
+            estimated_send_rate: path.as_ref().map(|p| p.delivery_rate).filter(|&r| r > 0),
+        })
+    }
+
     fn close(&mut self, _now: Instant, h: ConnectionHandle, code: u64, reason: &[u8]) {
         if let Some(c) = self.conns.get_mut(&h.0) {
             if c.closed {

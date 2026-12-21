@@ -1,7 +1,7 @@
 // Not run: compiled by tsc (test/meet/types/tsconfig.json) so a change that
 // breaks moqqy meet's declarations for an app fails CI.
 
-import { Room, MeetError, openRelaySession, parseCode, type RemoteParticipant, type RemoteTrack, type ChatMessage } from "../../../src/meet/index.js";
+import { Room, MeetError, openRelaySession, parseCode, findRelayLocation, coloName, type RemoteParticipant, type RemoteTrack, type ChatMessage, type RoomStats } from "../../../src/meet/index.js";
 import { MemoryServer, RoomCore, MemoryStorage, type RoomHost } from "../../../src/meet/server/index.js";
 import { MeetRoom, createMeetHandler, createMeetRoom, verifyTurnstile } from "../../../src/meet/server/cloudflare.js";
 
@@ -44,6 +44,21 @@ async function client(grid: HTMLElement) {
   await room.leave();
 }
 
+async function stats(room: Room) {
+  const s: RoomStats = await room.getStats();
+  const rtt: number | null = s.connection.rttMs;
+  const fps: number | null | undefined = s.send.video?.fps;
+  for (const person of s.receive) {
+    const delay: number | null | undefined = person.tracks.video?.delayMs;
+    void delay;
+  }
+  const where = room.relay ? await findRelayLocation(room.relay) : null;
+  const label: string | null = where ? `${where.name} (${where.source})` : coloName("MAA");
+  void rtt;
+  void fps;
+  void label;
+}
+
 async function server() {
   const rooms = new MemoryServer<{ send(t: string): void; close(c?: number, r?: string): void }>({ options: { maxParticipants: 8 } });
   const id = await rooms.create();
@@ -78,3 +93,4 @@ void Custom;
 void FromEnv;
 void MeetRoom;
 void handler;
+void stats;

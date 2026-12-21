@@ -17,6 +17,8 @@ import { Reader, Writer, fromUtf8, utf8 } from "./wire.js";
 export const VIDEO_TRACK = "video";
 export const FLAG_KEY = 0x01;
 export const FLAG_CONFIG = 0x02;
+/** A gap between two pictures longer than this, in ms, counts as a freeze. */
+export const FREEZE_MS = 600;
 
 /** Microseconds since the Unix epoch. */
 export const nowMicros = () => Math.round((performance.timeOrigin + performance.now()) * 1000);
@@ -236,7 +238,9 @@ export class VideoPublisher {
     this.group = null;
     this.lastKey = 0;
     this.forceKey = false;
-    this.stats = { frames: 0, bytes: 0, groups: 0, dropped: 0, codec: null, width: 0, height: 0 };
+    // dropped: frames skipped before encoding because the encoder was
+    // behind; encodeQueue: frames waiting in the encoder now.
+    this.stats = { frames: 0, bytes: 0, groups: 0, dropped: 0, encodeQueue: 0, codec: null, width: 0, height: 0 };
     this.onerror = null; // (Error) => void, when capture or encoding fails
     this.failed = false;
     // A new viewer gets a fresh keyframe instead of waiting for the next GOP.
@@ -278,6 +282,7 @@ export class VideoPublisher {
 
   onFrame(frame) {
     if (!this.encoder || this.encoder.state !== "configured") return frame.close();
+    this.stats.encodeQueue = this.encoder.encodeQueueSize;
     if (this.encoder.encodeQueueSize > 4) {
       // The encoder is behind; skip this frame.
       this.stats.dropped++;
@@ -355,7 +360,29 @@ export class VideoPlayer {
     this.codec = null;
     this.group = -1;
     this.waitingForKey = true;
-    this.stats = { received: 0, frames: 0, dropped: 0, delayMs: null, codec: null, width: 0, height: 0, fps: 0 };
+    // received/bytes: objects that arrived; frames: pictures shown;
+    // dropped: objects not decoded (waiting for a keyframe, or behind);
+    // lateGroups: objects of a group older than the one playing;
+    // skippedGroups: groups that never arrived between two that did;
+    // freezes/freezeMs: gaps of over FREEZE_MS between pictures while the
+    // video kept coming; buffered: pictures decoding or held for their sound;
+    // delayMs: capture to screen, by the sender's and this device's clocks.
+    this.stats = {
+      received: 0,
+      bytes: 0,
+      frames: 0,
+      dropped: 0,
+      lateGroups: 0,
+      skippedGroups: 0,
+      freezes: 0,
+      freezeMs: 0,
+      buffered: 0,
+      delayMs: null,
+      codec: null,
+      width: 0,
+      height: 0,
+      fps: 0,
+    };
     this.frameTimes = [];
     this.onerror = null; // (Error) => void, when the video cannot be decoded
   }
@@ -373,8 +400,12 @@ export class VideoPlayer {
 
   onObject(o) {
     if (o.status !== null && o.status !== 0) return;
-    if (o.group < this.group) return; // an old group arrived late
+    if (o.group < this.group) {
+      this.stats.lateGroups++; // an old group arrived late
+      return;
+    }
     this.stats.received++;
+    this.stats.bytes += o.payload?.length ?? 0;
     let frame;
     try {
       frame = unpackFrame(o.payload);
@@ -383,6 +414,7 @@ export class VideoPlayer {
       return;
     }
     if (o.group > this.group) {
+      if (this.group >= 0 && o.group - this.group > 1) this.stats.skippedGroups += o.group - this.group - 1;
       this.group = o.group;
       this.waitingForKey = true;
     }
@@ -400,6 +432,7 @@ export class VideoPlayer {
     }
     this.waitingForKey = false;
     this.lastTimestamp = frame.timestamp;
+    this.stats.buffered = this.decoder.decodeQueueSize + 1 + this.waiting.size;
     this.decoder.decode(new EncodedVideoChunk({ type: frame.keyframe ? "key" : "delta", timestamp: frame.timestamp, data: frame.data }));
   }
 
@@ -471,6 +504,13 @@ export class VideoPlayer {
     frame.close();
     this.stats.frames++;
     const t = performance.now();
+    const gap = this.lastPaint === undefined ? 0 : t - this.lastPaint;
+    this.lastPaint = t;
+    if (gap > FREEZE_MS) {
+      this.stats.freezes++;
+      this.stats.freezeMs += Math.round(gap);
+    }
+    this.stats.buffered = (this.decoder?.decodeQueueSize ?? 0) + this.waiting.size;
     this.frameTimes.push(t);
     while (this.frameTimes.length && t - this.frameTimes[0] > 1000) this.frameTimes.shift();
     this.stats.fps = this.frameTimes.length;

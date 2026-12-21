@@ -123,6 +123,8 @@ pub struct WtConnection {
     events: VecDeque<WtEvent>,
     /// Send a reserved frame ahead of the request or response headers.
     grease: bool,
+    /// Client: the header fields of the server's final CONNECT response.
+    response_headers: Vec<(String, String)>,
 }
 
 const CHUNK: usize = 1024;
@@ -177,6 +179,7 @@ impl WtConnection {
             held: Vec::new(),
             events: VecDeque::new(),
             grease: false,
+            response_headers: Vec::new(),
         }
     }
 
@@ -192,6 +195,14 @@ impl WtConnection {
 
     pub fn is_ready(&self) -> bool {
         self.state == State::Ready
+    }
+
+    /// Client: the header fields of the server's answer to the CONNECT, once
+    /// the session is ready, `:status` included, in the order they came.
+    /// A CDN in front of the server may add its own, such as Cloudflare's
+    /// `cf-ray`, whose suffix names the data center that answered.
+    pub fn response_headers(&self) -> &[(String, String)] {
+        &self.response_headers
     }
 
     /// The peer's HTTP/3 SETTINGS, once received.
@@ -654,11 +665,13 @@ impl WtConnection {
                     }
                 }
                 let resp = ConnectResponse::decode(payload)?;
+                let fields = h3::response_fields(payload);
                 self.connect_buf.drain(..used);
                 if resp.status < 200 {
                     continue;
                 }
                 if (200..300).contains(&resp.status) {
+                    self.response_headers = fields;
                     self.ready(ep, resp.protocol);
                 } else {
                     self.state = State::Closed;

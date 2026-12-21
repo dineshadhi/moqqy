@@ -153,6 +153,7 @@ export class MoqSession {
           throw new Error(`relay chose subprotocol ${wt.protocol}`);
         }
         session = new MoqSession(wt, { role: "client", ...options });
+        session.url = url;
         await session.start();
         if (cancelled) throw new DOMException("Connection cancelled", "AbortError");
         return session;
@@ -182,6 +183,12 @@ export class MoqSession {
     this.onannounce = null; // (namespace) => boolean, server role
     this.ongoaway = null;
     this.closedReason = null;
+    /** The URL connect() opened, for a stats view. */
+    this.url = null;
+    /** Object bytes handed to WebTransport and not yet taken by it. */
+    this.queuedBytes = 0;
+    /** Groups given up for a subscriber who could not keep up. */
+    this.droppedGroups = 0;
     this.peerSetup = new Promise((resolve, reject) => {
       this.resolveSetup = resolve;
       this.rejectSetup = reject;
@@ -192,6 +199,42 @@ export class MoqSession {
       (info) => this.shutdown(info?.reason ? `closed: ${info.reason}` : "closed"),
       (e) => this.shutdown(`connection lost: ${e?.message ?? e}`),
     );
+  }
+
+  /** The software the peer named in its SETUP (MOQT_IMPLEMENTATION), once known. */
+  get peerImplementation() {
+    const value = this.peerOptions ? getKvp(this.peerOptions, SetupOption.MOQT_IMPLEMENTATION) : null;
+    return value instanceof Uint8Array ? fromUtf8(value) : null;
+  }
+
+  /**
+   * The connection's round trip, loss and traffic, from the browser's
+   * WebTransport getStats(), and what this session has queued and given
+   * up. Fields the browser does not report are null. Times are in ms,
+   * sendRate in bits per second.
+   */
+  async getStats() {
+    let s = null;
+    try {
+      if (typeof this.wt.getStats === "function") s = await this.wt.getStats();
+    } catch {
+      // Closed, or not supported here: the counters below still count.
+    }
+    const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "bigint" ? Number(v) : null);
+    return {
+      queuedBytes: this.queuedBytes,
+      droppedGroups: this.droppedGroups,
+      rttMs: num(s?.smoothedRtt),
+      minRttMs: num(s?.minRtt),
+      rttVariationMs: num(s?.rttVariation),
+      bytesSent: num(s?.bytesSent),
+      bytesReceived: num(s?.bytesReceived),
+      bytesLost: num(s?.bytesLost),
+      packetsSent: num(s?.packetsSent),
+      packetsReceived: num(s?.packetsReceived),
+      packetsLost: num(s?.packetsLost),
+      sendRate: num(s?.estimatedSendRate),
+    };
   }
 
   /** Sends our SETUP and waits for the peer's. */
@@ -704,13 +747,23 @@ export class GroupWriter {
       if (e.queued >= this.track.maxQueuedWrites) {
         // This subscriber cannot keep up: give up on the rest of the group.
         e.dropped = true;
+        this.track.session.droppedGroups++;
         e.writer.abort().catch(() => {});
         return;
       }
       e.queued++;
-      e.writer.write(encode(e)).then(
-        () => e.queued--,
-        () => (e.dropped = true),
+      const bytes = encode(e);
+      const session = this.track.session;
+      session.queuedBytes += bytes.length;
+      e.writer.write(bytes).then(
+        () => {
+          e.queued--;
+          session.queuedBytes -= bytes.length;
+        },
+        () => {
+          e.dropped = true;
+          session.queuedBytes -= bytes.length;
+        },
       );
     });
   }

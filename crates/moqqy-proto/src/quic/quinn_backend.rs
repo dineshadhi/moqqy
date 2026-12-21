@@ -49,6 +49,12 @@ fn transport(t: &TransportConfig) -> Result<qp::TransportConfig, Error> {
     Ok(tc)
 }
 
+/// What a congestion window carries per round trip, in bytes per second.
+fn rate(cwnd: u64, rtt: Duration) -> Option<u64> {
+    let micros = rtt.as_micros() as u64;
+    (micros > 0 && cwnd > 0).then(|| cwnd.saturating_mul(1_000_000) / micros)
+}
+
 fn close_reason(e: qp::ConnectionError) -> CloseReason {
     use qp::ConnectionError as E;
     match e {
@@ -485,6 +491,24 @@ impl EndpointImpl for QuinnEndpoint {
 
     fn max_datagram_size(&mut self, h: ConnectionHandle) -> Option<usize> {
         self.conn(h).ok()?.datagrams().max_size()
+    }
+
+    fn stats(&self, h: ConnectionHandle) -> Option<ConnectionStats> {
+        let c = self.conns.get(&h.0)?;
+        let s = c.conn.stats();
+        Some(ConnectionStats {
+            rtt: c.conn.rtt(),
+            min_rtt: Some(s.path.min_rtt).filter(|d| !d.is_zero()),
+            cwnd: s.path.cwnd,
+            sent_packets: s.path.sent_packets,
+            recv_packets: s.udp_rx.datagrams,
+            lost_packets: s.path.lost_packets,
+            sent_bytes: s.udp_tx.bytes,
+            recv_bytes: s.udp_rx.bytes,
+            lost_bytes: s.path.lost_bytes,
+            retransmitted_bytes: None,
+            estimated_send_rate: rate(s.path.cwnd, c.conn.rtt()),
+        })
     }
 
     fn close(&mut self, now: Instant, h: ConnectionHandle, code: u64, reason: &[u8]) {

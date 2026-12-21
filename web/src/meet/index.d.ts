@@ -325,4 +325,104 @@ export class Room extends Emitter<RoomEvents> {
   sendSignal(data: unknown, options?: { to?: string | RemoteParticipant }): boolean;
   /** Starts sound after a click, where the browser blocks it until then. */
   startAudio(): Promise<void>;
+  /** Times media connected again after it had connected in this call. */
+  readonly mediaReconnects: number;
+  /**
+   * The relay connection, what you send and what you receive from each
+   * person. Rates are since the previous call (null on the first), so call
+   * it about once a second.
+   */
+  getStats(): Promise<RoomStats>;
+}
+
+/** The relay connection, in Room.getStats(). Times in ms, rates per second, sendRate in bits per second. */
+export interface ConnectionStats {
+  state: MediaState;
+  relayUrl: string | null;
+  relayHost: string | null;
+  draft: string;
+  transport: "WebTransport" | null;
+  relaySoftware: string | null;
+  connectedForMs: number | null;
+  reconnects: number;
+  rttMs: number | null;
+  minRttMs: number | null;
+  packetsSent: number | null;
+  packetsLost: number | null;
+  /** Lost over sent packets since the connection opened. */
+  lossRate: number | null;
+  /** Lost over sent packets since the previous getStats(). */
+  recentLossRate: number | null;
+  sendRate: number | null;
+  queuedBytes: number | null;
+  droppedGroups: number | null;
+}
+
+/** One track you send, in Room.getStats(). bitrate in bits per second. */
+export interface SendStats {
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  bitrate: number | null;
+  frames: number | null;
+  /** Frames skipped before encoding because the encoder was behind. */
+  dropped: number | null;
+  droppedPerSecond: number | null;
+  /** Frames waiting in the encoder. */
+  encodeQueue: number | null;
+}
+
+/** One track you receive, in Room.getStats(). */
+export interface ReceiveStats {
+  state: string;
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  bitrate: number | null;
+  /** Capture to screen or speaker, by the sender's and this device's clocks. */
+  delayMs: number | null;
+  lateGroups: number | null;
+  skippedGroups: number | null;
+  /** Audio packets that came too late to play. */
+  late: number | null;
+  dropped: number | null;
+  freezes: number | null;
+  freezeMs: number | null;
+  buffered: number | null;
+}
+
+export interface RoomStats {
+  at: number;
+  connection: ConnectionStats;
+  send: Partial<Record<TrackKind, SendStats>>;
+  receive: { id: string; name: string; tracks: Partial<Record<TrackKind, ReceiveStats>> }[];
+}
+
+/** Where a relay on Cloudflare meets this browser, from findRelayLocation(). */
+export interface RelayLocation {
+  /** The data center's airport code, like "MAA". */
+  colo: string;
+  city: string | null;
+  /** "MAA, Chennai", or the code alone. */
+  name: string;
+  /** "relay": asked the relay's host; "page": asked this page's host, a likely match only. */
+  source: "relay" | "page";
+}
+
+/** Cities of Cloudflare data centers, by airport code. */
+export const COLO_CITIES: Readonly<Record<string, string>>;
+export function coloName(colo: string | null | undefined): string | null;
+export function parseTrace(text: string): string | null;
+export function coloFromRay(ray: string | null | undefined): string | null;
+/** Asks the relay's host (then the page's) for Cloudflare's /cdn-cgi/trace: a separate request from the call. */
+export function findRelayLocation(
+  relayUrl: string,
+  options?: { fetch?: typeof fetch; pageOrigin?: string | null; timeoutMs?: number },
+): Promise<RelayLocation | null>;
+
+/** Per-second rates of running counters between two looks. */
+export class RateMeter {
+  rates<K extends string>(key: object, counters: Record<K, number | null | undefined>, now?: number): Record<K, number | null>;
 }

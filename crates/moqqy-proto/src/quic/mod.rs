@@ -24,7 +24,7 @@ pub use config::*;
 use bytes::Bytes;
 use std::fmt;
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Which QUIC stack an endpoint runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -163,6 +163,40 @@ pub struct Transmit {
     pub len: usize,
 }
 
+/// What a connection has measured about its path and traffic so far, from
+/// [`Endpoint::stats`]. Counters run from the start of the connection.
+///
+/// Fields that are `Option` are `None` until the stack has a value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ConnectionStats {
+    /// Smoothed round-trip time.
+    pub rtt: Duration,
+    /// The lowest round-trip time seen.
+    pub min_rtt: Option<Duration>,
+    /// The congestion window, in bytes: how much may be in flight.
+    pub cwnd: u64,
+    /// QUIC packets sent.
+    pub sent_packets: u64,
+    /// QUIC packets received.
+    pub recv_packets: u64,
+    /// Sent packets declared lost.
+    pub lost_packets: u64,
+    /// UDP payload bytes sent.
+    pub sent_bytes: u64,
+    /// UDP payload bytes received.
+    pub recv_bytes: u64,
+    /// Bytes in packets declared lost.
+    pub lost_bytes: u64,
+    /// Stream bytes sent again after a loss, where the stack counts them
+    /// (quiche does; quinn does not, and a lost packet's stream data is
+    /// what it sends again).
+    pub retransmitted_bytes: Option<u64>,
+    /// How fast this side can send now, in bytes per second: quiche's
+    /// measured delivery rate, or quinn's congestion window per round trip.
+    pub estimated_send_rate: Option<u64>,
+}
+
 /// Errors from stream and connection calls.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -228,6 +262,7 @@ pub(crate) trait EndpointImpl: Send {
     fn send_datagram(&mut self, conn: ConnectionHandle, data: Bytes) -> Result<(), Error>;
     fn recv_datagram(&mut self, conn: ConnectionHandle) -> Option<Bytes>;
     fn max_datagram_size(&mut self, conn: ConnectionHandle) -> Option<usize>;
+    fn stats(&self, conn: ConnectionHandle) -> Option<ConnectionStats>;
     fn close(&mut self, now: Instant, conn: ConnectionHandle, code: u64, reason: &[u8]);
 }
 
@@ -409,6 +444,12 @@ impl Endpoint {
     /// Largest datagram payload the connection can send now, if datagrams work.
     pub fn max_datagram_size(&mut self, conn: ConnectionHandle) -> Option<usize> {
         self.inner.max_datagram_size(conn)
+    }
+
+    /// The connection's round-trip time, loss and traffic counters, or
+    /// `None` for an unknown connection. Cheap enough to call every second.
+    pub fn stats(&self, conn: ConnectionHandle) -> Option<ConnectionStats> {
+        self.inner.stats(conn)
     }
 
     /// Closes a connection with an application error code.

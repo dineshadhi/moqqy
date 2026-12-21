@@ -535,6 +535,8 @@ pub struct Session {
     pending_done: Vec<PendingDone>,
     /// The time of the event being handled.
     now: Option<Instant>,
+    /// The options of the peer's SETUP, once it has arrived.
+    peer_options: Option<Kvps>,
 }
 
 /// How long a PUBLISH_DONE waits for the data streams it counts. A peer
@@ -597,6 +599,7 @@ impl Session {
             scratch: vec![0; READ_CHUNK],
             alias_streams: HashMap::new(),
             pending_done: Vec::new(),
+            peer_options: None,
             now: None,
         }
     }
@@ -607,6 +610,21 @@ impl Session {
 
     pub fn transport(&self) -> &Transport {
         &self.transport
+    }
+
+    /// The options of the peer's SETUP, once the session is ready.
+    pub fn peer_options(&self) -> Option<&Kvps> {
+        self.peer_options.as_ref()
+    }
+
+    /// The software the peer named in its SETUP (MOQT_IMPLEMENTATION), if
+    /// it named any.
+    pub fn peer_implementation(&self) -> Option<String> {
+        let bytes = self
+            .peer_options
+            .as_ref()?
+            .get_bytes(setup_option::MOQT_IMPLEMENTATION)?;
+        Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
     pub fn is_ready(&self) -> bool {
@@ -916,6 +934,7 @@ impl Session {
                             self.send_setup(ep).map_err(|e| e.to_string())?;
                         }
                         self.state = State::Ready;
+                        self.peer_options = Some(setup.options.clone());
                         self.events.push_back(SessionEvent::Ready {
                             peer_options: setup.options,
                         });

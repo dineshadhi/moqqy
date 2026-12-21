@@ -14,6 +14,7 @@ import {
   annexBNalTypes,
   avccParameterSets,
   normalizeAnnexB,
+  VideoPlayer,
 } from "../src/media.js";
 
 test("a keyframe with its config round-trips", () => {
@@ -92,4 +93,19 @@ test("normalizeAnnexB adds missing parameter sets to keyframes", () => {
 test("normalizeAnnexB rewrites length-prefixed frames", () => {
   assert.deepEqual(normalizeAnnexB(lp(IDR), { keyframe: true, parameterSets: avccParameterSets(AVCC) }), sc(SPS, PPS, IDR));
   assert.deepEqual(normalizeAnnexB(lp(SLICE, SLICE)), sc(SLICE, SLICE));
+});
+
+test("a video player counts late and skipped groups and the bytes it got", () => {
+  const player = new VideoPlayer({ getContext: () => ({}) });
+  const obj = (group, keyframe = true) => ({ status: null, group, payload: packFrame({ keyframe, timestamp: 1, data: new Uint8Array(10) }) });
+  player.onObject(obj(5));
+  player.onObject(obj(4)); // an older group, late
+  player.onObject(obj(8)); // groups 6 and 7 never came
+  player.onObject(obj(9, false)); // waits for a keyframe: not decodable
+  assert.equal(player.stats.received, 3);
+  assert.equal(player.stats.bytes, 3 * obj(5).payload.length);
+  assert.equal(player.stats.lateGroups, 1);
+  assert.equal(player.stats.skippedGroups, 2);
+  assert.equal(player.stats.dropped, 1);
+  assert.equal(player.stats.freezes, 0);
 });
