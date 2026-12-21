@@ -11,6 +11,7 @@ test("serves the site and API and redirects the former demo through the Worker",
     assert.equal(home.status, 200);
     const html = await home.text();
     assert.match(html, /href="https:\/\/meet\.moqqy\.com\/"[^>]*>/);
+    assert.match(html, /href="https:\/\/deploy\.workers\.cloudflare\.com\/\?url=https:\/\/github\.com\/dineshadhi\/moqqy-meet"/);
     assert.doesNotMatch(html, /href="\/demo\//);
     assert.match(home.headers.get("Content-Security-Policy"), /script-src 'self'/);
     // The demo needs the camera, the microphone and screen capture.

@@ -98,8 +98,8 @@ body .nav .sep { height: 21px; width: 1px; background: var(--border); margin: 0 
 .commands { display: grid; grid-template-columns: auto auto; justify-content: start; gap: .8rem; margin-top: 1.8rem }
 .commands a { display: flex; align-items: center; justify-content: center; border-radius: 5px; height: 48px; gap: .55rem; padding: 0 1.4rem; font-weight: 600 }
 .commands a:hover { text-decoration: none }
-.demo-action { color: white; background: var(--action); box-shadow: 0 4px 12px #245be645 }
-.demo-action:hover { background: #3066ed }
+.landing .commands .deploy-action { padding: 0 }
+.deploy-action img { display: block }
 .guide-action { border: 1px solid var(--line-strong); background: var(--surface) }
 .guide-action:hover { border-color: var(--blue); color: var(--blue) }
 .commands .copy { grid-column: 1 / -1; justify-self: start; padding: 0; gap: .65rem; color: var(--muted); font: .9rem var(--mono) }
@@ -155,7 +155,6 @@ body .nav .sep { height: 21px; width: 1px; background: var(--border); margin: 0 
 .meet-intro { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4vw; align-items: start; margin-top: .9rem }
 .landing .meet-intro h2 { font-size: clamp(1.6rem, 2.3vw, 2.1rem); margin-bottom: .75rem }
 .meet-intro p { color: var(--muted); font-size: 1.08rem; line-height: 1.65; max-width: 52ch; margin: 0 0 .9rem }
-.landing .section .demo-action { color: white }
 .meet-preview { margin: 0; min-width: 0 }
 .meet-preview img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px }
 .meet-preview figcaption { margin-top: .6rem; color: var(--muted); font-size: .88rem }
