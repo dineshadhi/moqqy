@@ -193,7 +193,8 @@ export default {
       return json(relayInfo(env));
     }
     if (url.pathname === "/api/publish") return publish(request, env);
-    const meet = meetRedirect(url);
+    const demo = ["/demo", "/demo/", "/demo/index.html"].includes(url.pathname);
+    const meet = demo && env.DEMO_TEST_FIXTURE !== true ? `${MEET_URL}/` : meetRedirect(url);
     // 302, not 301, so browsers don't keep it if the move is ever undone.
     if (meet) return withHeaders(Response.redirect(meet, 302));
     if (url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);

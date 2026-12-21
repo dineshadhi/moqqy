@@ -33,6 +33,7 @@ await mkdir(OUT, { recursive: true });
 // stand-ins (and Turnstile's always-pass test keys) to show it as visitors
 // see it. Nothing connects to a relay while the screenshots are taken.
 const site = await serve(0, {
+  DEMO_TEST_FIXTURE: true,
   MOQQY_RELAY_SUB_TOKEN: "screenshot",
   MOQQY_RELAY_PUB_SUB_TOKEN: "screenshot",
   TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
