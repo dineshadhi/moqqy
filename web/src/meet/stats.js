@@ -133,6 +133,46 @@ export async function findRelayLocation(relayUrl, { fetch = globalThis.fetch, pa
 }
 
 /**
+ * Times a round trip to the relay's host where the browser reports none
+ * for the call (Chrome's WebTransport has no getStats()): two requests for
+ * /cdn-cgi/trace, timing the second, which reuses the first's connection.
+ * It is HTTP to the same host, on a connection of its own, so it is close
+ * to the call's round trip but not the same. Resolves with ms, or null.
+ *
+ * @param {string} relayUrl
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetch]
+ * @param {() => number} [options.now]  a clock in ms
+ * @param {number} [options.timeoutMs]
+ */
+export async function timeRelay(relayUrl, { fetch = globalThis.fetch, now = () => globalThis.performance?.now?.() ?? Date.now(), timeoutMs = 5000 } = {}) {
+  if (typeof fetch !== "function") return null;
+  let url;
+  try {
+    url = `${new URL(relayUrl).origin}/cdn-cgi/trace`;
+  } catch {
+    return null;
+  }
+  const once = async () => {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = setTimeout(() => controller?.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, { signal: controller?.signal, cache: "no-store", credentials: "omit" });
+      await r.text();
+      return r.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  if (!(await once())) return null;
+  const start = now();
+  if (!(await once())) return null;
+  return Math.max(0, now() - start);
+}
+
+/**
  * Turns running counters into rates between two looks. Keep one per stats
  * view and pass each counter set with the object it belongs to: a new
  * object (a new publisher after a reconnect, say) starts afresh. Looks

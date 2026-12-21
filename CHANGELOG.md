@@ -31,7 +31,9 @@ break the API).
   delay, freezes and buffering, for a stats view. `findRelayLocation(url)`
   finds the Cloudflare data center serving the relay from its
   `/cdn-cgi/trace` (a separate request from the call), and `coloName("MAA")`
-  gives "MAA, Chennai".
+  gives "MAA, Chennai". `timeRelay(url)` times a round trip to the relay's
+  host over HTTP, for browsers whose WebTransport reports none (Chrome has
+  no `getStats()` yet).
 
 - Draft-18 track status queries and request updates, including subscription
   filters, pause/resume, namespace prefixes and dynamic group feedback.

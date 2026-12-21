@@ -422,6 +422,9 @@ export function findRelayLocation(
   options?: { fetch?: typeof fetch; pageOrigin?: string | null; timeoutMs?: number },
 ): Promise<RelayLocation | null>;
 
+/** A round trip to the relay's host over HTTP, in ms: for browsers that report none for the call. */
+export function timeRelay(relayUrl: string, options?: { fetch?: typeof fetch; now?: () => number; timeoutMs?: number }): Promise<number | null>;
+
 /** Per-second rates of running counters between two looks. */
 export class RateMeter {
   constructor(options?: { minIntervalMs?: number });

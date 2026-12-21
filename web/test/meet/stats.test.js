@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RateMeter, Room, coloFromRay, coloName, findRelayLocation, parseTrace } from "../../src/meet/index.js";
+import { RateMeter, Room, coloFromRay, coloName, findRelayLocation, parseTrace, timeRelay } from "../../src/meet/index.js";
 import { FakeRelay, fakeDevices, fakeMedia, memoryServer, until } from "./fakes.js";
 
 const TRACE = "fl=123f45\nh=relay.example\nip=203.0.113.9\nts=1766300000.123\nvisit_scheme=https\nuag=test\ncolo=MAA\nsliver=none\nhttp=http/3\nloc=IN\ntls=TLSv1.3\nsni=plaintext\nwarp=off\ngateway=off\n";
@@ -48,6 +48,19 @@ test("findRelayLocation falls back to the page's host, and says so", async () =>
   const none = await findRelayLocation("https://relay.example/x", { fetch: fakeFetch({}).fetch, pageOrigin: "https://meet.example" });
   assert.equal(none, null);
   assert.equal(await findRelayLocation("not a url", { fetch }), null);
+});
+
+test("timeRelay times a second request to the relay's host", async () => {
+  let clock = 0;
+  const { fetch, asked } = fakeFetch({ "https://relay.example": TRACE });
+  const timed = async (url, init) => {
+    clock += 37; // each request takes 37 ms
+    return fetch(url, init);
+  };
+  assert.equal(await timeRelay("https://relay.example/token", { fetch: timed, now: () => clock }), 37);
+  assert.deepEqual(asked, ["https://relay.example/cdn-cgi/trace", "https://relay.example/cdn-cgi/trace"]);
+  assert.equal(await timeRelay("https://relay.example/x", { fetch: fakeFetch({}).fetch }), null);
+  assert.equal(await timeRelay("nope", { fetch }), null);
 });
 
 test("RateMeter turns counters into per-second rates", () => {

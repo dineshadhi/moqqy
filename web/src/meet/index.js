@@ -13,4 +13,4 @@ export { isMediaSupported, defaultMedia, CAMERA_ENCODING, SCREEN_ENCODING, AUDIO
 export { CODE_LETTERS, CODE_PATTERN, meetingCode, parseCode } from "./codes.js";
 export { CloseCodes, LIMITS, PROTOCOL_VERSION, TRACKS } from "./protocol.js";
 export { socketUrl } from "./signaling.js";
-export { COLO_CITIES, RateMeter, coloFromRay, coloName, findRelayLocation, parseTrace } from "./stats.js";
+export { COLO_CITIES, RateMeter, coloFromRay, coloName, findRelayLocation, parseTrace, timeRelay } from "./stats.js";
