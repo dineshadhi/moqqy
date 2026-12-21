@@ -328,6 +328,11 @@ impl ConnectResponse {
     }
 }
 
+/// Every field of a HEADERS payload, or none if it does not decode.
+pub(crate) fn response_fields(payload: &[u8]) -> Vec<(String, String)> {
+    Fields::decode(payload).map(|f| f.0).unwrap_or_default()
+}
+
 fn headers_frame(f: &Fields) -> Vec<u8> {
     let mut block = Vec::new();
     f.encode(&mut block);

@@ -316,7 +316,9 @@ export class AudioPlayer {
     this.configKey = null;
     this.group = -1;
     this.next = 0;
-    this.stats = { received: 0, decoded: 0, played: 0, late: 0, dropped: 0, codec: null, peak: 0 };
+    // late: packets that came too late to play; delayMs: capture to
+    // speaker, by the sender's and this device's clocks.
+    this.stats = { received: 0, bytes: 0, decoded: 0, played: 0, late: 0, dropped: 0, delayMs: null, codec: null, peak: 0 };
     this.onerror = null; // (Error) => void, when the audio cannot be decoded
   }
 
@@ -351,6 +353,7 @@ export class AudioPlayer {
     if (o.group < this.group) return;
     this.group = o.group;
     this.stats.received++;
+    this.stats.bytes += o.payload?.length ?? 0;
     let frame;
     try {
       frame = unpackFrame(o.payload);
@@ -425,6 +428,7 @@ export class AudioPlayer {
       source.start(when);
       this.next = when + buffer.duration;
       this.stats.played++;
+      this.stats.delayMs = Math.round((nowMicros() - data.timestamp) / 1000 + (when - now) * 1000);
       this.playout.lastAudio = this.playout.now();
     } finally {
       data.close();

@@ -193,6 +193,75 @@ fn datagrams() {
 }
 
 #[test]
+fn stats_count_traffic_and_loss() {
+    // 512 KiB up while every seventh client packet is dropped: the client
+    // must count what it sent and what it lost, the server what it received.
+    let payload = vec![7u8; 512 * 1024];
+    for (cb, sb) in backend_pairs() {
+        let Conn {
+            mut lo,
+            ch,
+            sh,
+            mut cev,
+            mut sev,
+        } = connected(cb, sb);
+        assert!(lo.a.stats(ConnectionHandle(u64::MAX)).is_none());
+        let before = lo.a.stats(ch).expect("client stats");
+        assert!(
+            before.sent_packets > 0 && before.recv_packets > 0,
+            "{cb:?}->{sb:?} {before:?}"
+        );
+        assert!(
+            before.sent_bytes > 0 && before.recv_bytes > 0,
+            "{cb:?}->{sb:?} {before:?}"
+        );
+        assert!(before.cwnd > 0, "{cb:?}->{sb:?} {before:?}");
+        let mut n = 0u32;
+        let client = addr(CLIENT_ADDR);
+        lo.filter = Some(Box::new(move |from, _, _| {
+            if from != client {
+                return true;
+            }
+            n += 1;
+            !n.is_multiple_of(7)
+        }));
+        let id = lo.a.open_stream(ch, Dir::Uni).unwrap().unwrap();
+        let (mut sent, mut got, mut fin) = (0, Vec::new(), false);
+        run_until(&mut lo, &mut cev, &mut sev, |lo, _, _| {
+            if sent < payload.len() {
+                sent += lo.a.write(ch, id, &payload[sent..], true).unwrap();
+            }
+            if !fin {
+                fin = drain(lo, true, sh, id, &mut got).unwrap_or(false);
+            }
+            fin
+        });
+        assert_eq!(got.len(), payload.len(), "{cb:?}->{sb:?}");
+        let after = lo.a.stats(ch).unwrap();
+        assert!(
+            after.sent_bytes >= before.sent_bytes + payload.len() as u64,
+            "{cb:?}->{sb:?} {after:?}"
+        );
+        assert!(
+            after.lost_packets > 0 && after.lost_bytes > 0,
+            "{cb:?}->{sb:?} {after:?}"
+        );
+        assert!(
+            after.lost_packets < after.sent_packets,
+            "{cb:?}->{sb:?} {after:?}"
+        );
+        if let Some(resent) = after.retransmitted_bytes {
+            assert!(resent > 0, "{cb:?}->{sb:?} {after:?}");
+        }
+        let server = lo.b.stats(sh).unwrap();
+        assert!(
+            server.recv_bytes >= payload.len() as u64,
+            "{cb:?}->{sb:?} {server:?}"
+        );
+    }
+}
+
+#[test]
 fn reset_reaches_the_reader() {
     for (cb, sb) in backend_pairs() {
         let Conn {

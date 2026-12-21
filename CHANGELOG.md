@@ -9,6 +9,30 @@ break the API).
 
 ### Added
 
+- Connection statistics. `Endpoint::stats` gives a connection's round-trip
+  time, congestion window, packets and bytes sent, received and lost, and
+  the send rate the stack estimates, on quinn and quiche alike. The
+  blocking and Tokio clients add `stats()`, `queued_bytes()` (bytes the
+  session holds that QUIC has not taken yet), `is_webtransport()`,
+  `remote_address()`, `peer_implementation()` (the server's
+  MOQT_IMPLEMENTATION) and `response_headers()` (the WebTransport CONNECT
+  response's fields, where a CDN such as Cloudflare names its data center
+  in `cf-ray`); servers add `stats(id)`. `Session::peer_options` and
+  `Session::peer_implementation` keep what the peer's SETUP said.
+- Browser: `MoqSession.getStats()` reports round trip, loss and the
+  estimated send rate from WebTransport's `getStats()`, with the session's
+  queued bytes and dropped groups; `peerImplementation` names the relay's
+  software. Video players count bytes, late and skipped groups, freezes and
+  buffered pictures; audio players count bytes and capture-to-speaker delay;
+  video publishers report the encoder's queue.
+- Meet: `room.getStats()` gathers the relay connection (state, host, draft,
+  transport, relay software, time connected, reconnects, RTT, loss, send
+  rate, queued bytes) and per-track send and receive rates, sizes, codecs,
+  delay, freezes and buffering, for a stats view. `findRelayLocation(url)`
+  finds the Cloudflare data center serving the relay from its
+  `/cdn-cgi/trace` (a separate request from the call), and `coloName("MAA")`
+  gives "MAA, Chennai".
+
 - Draft-18 track status queries and request updates, including subscription
   filters, pause/resume, namespace prefixes and dynamic group feedback.
 

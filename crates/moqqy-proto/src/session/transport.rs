@@ -119,6 +119,15 @@ impl Transport {
         matches!(self, Transport::WebTransport(_))
     }
 
+    /// WebTransport client: the header fields of the server's answer to the
+    /// CONNECT (see [`WtConnection::response_headers`]). Empty over raw QUIC.
+    pub fn response_headers(&self) -> &[(String, String)] {
+        match self {
+            Transport::Quic { .. } => &[],
+            Transport::WebTransport(w) => w.response_headers(),
+        }
+    }
+
     /// Turns one QUIC event into transport events.
     pub fn handle(
         &mut self,

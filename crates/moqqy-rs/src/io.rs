@@ -9,7 +9,8 @@
 //! [`Session`] themselves; this file shows how.
 
 use crate::quic::{
-    Backend, ClientConfig, ConnectionHandle, Endpoint, Event, ServerConfig, Transmit,
+    Backend, ClientConfig, ConnectionHandle, ConnectionStats, Endpoint, Event, ServerConfig,
+    Transmit,
 };
 use crate::session::{Session, SessionConfig, SessionEvent, Transport, ALPN, H3_ALPN};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -237,6 +238,38 @@ impl Client {
     /// The session's id, as [`crate::pubsub`] names it.
     pub fn id(&self) -> SessionId {
         self.session.connection()
+    }
+
+    /// The connection's round-trip time, loss and traffic counters.
+    pub fn stats(&self) -> Option<ConnectionStats> {
+        self.ep.stats(self.session.connection())
+    }
+
+    /// Bytes the session holds for its streams that QUIC flow control has
+    /// not taken yet: how far sending is behind.
+    pub fn queued_bytes(&self) -> usize {
+        self.session.buffered_total()
+    }
+
+    /// Whether the session runs over WebTransport rather than raw QUIC.
+    pub fn is_webtransport(&self) -> bool {
+        self.session.transport().is_webtransport()
+    }
+
+    /// The address of the server or relay.
+    pub fn remote_address(&self) -> Option<SocketAddr> {
+        self.ep.remote_address(self.session.connection())
+    }
+
+    /// WebTransport: the header fields of the server's answer to the
+    /// CONNECT, such as a CDN's `cf-ray`. Empty over raw QUIC.
+    pub fn response_headers(&self) -> &[(String, String)] {
+        self.session.transport().response_headers()
+    }
+
+    /// The software the server named in its SETUP, if any.
+    pub fn peer_implementation(&self) -> Option<String> {
+        self.session.peer_implementation()
     }
 
     /// Runs the connection until an event arrives or `timeout` passes.
@@ -480,6 +513,11 @@ impl Server {
     /// Whether the session runs over WebTransport rather than raw QUIC.
     pub fn is_webtransport(&self, id: SessionId) -> Option<bool> {
         Some(self.st.sessions.get(&id)?.transport().is_webtransport())
+    }
+
+    /// A session's round-trip time, loss and traffic counters.
+    pub fn stats(&self, id: SessionId) -> Option<ConnectionStats> {
+        self.st.ep.stats(id)
     }
 
     /// Runs the socket until any session has an event or `timeout` passes.

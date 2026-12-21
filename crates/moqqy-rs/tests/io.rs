@@ -263,6 +263,32 @@ fn server_takes_raw_quic_and_webtransport_on_one_port() {
         );
         assert_eq!(read_three(&mut wt, rids[1]), ["wt 0", "wt 1", "wt 2"]);
 
+        // What a stats view reads: the transport, the server's software,
+        // the CONNECT response and the connection's counters.
+        assert!(!quic.is_webtransport() && wt.is_webtransport());
+        let server_software = format!("moqqy/{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(quic.peer_implementation(), Some(server_software.clone()));
+        assert_eq!(wt.peer_implementation(), Some(server_software));
+        assert!(quic.response_headers().is_empty());
+        let headers = wt.response_headers();
+        assert!(
+            headers.iter().any(|(n, v)| n == ":status" && v == "200"),
+            "{headers:?}"
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(n, v)| n == "wt-protocol" && v.contains("moqt-18")),
+            "{headers:?}"
+        );
+        for c in [&quic, &wt] {
+            assert_eq!(c.remote_address().map(|a| a.port()), Some(port));
+            let stats = c.stats().expect("stats");
+            assert!(stats.recv_packets > 0 && stats.recv_bytes > 0, "{stats:?}");
+            assert!(stats.sent_packets > 0 && !stats.rtt.is_zero(), "{stats:?}");
+        }
+        assert_eq!(wt.queued_bytes(), 0);
+
         match Client::connect(
             &format!("https://localhost:{port}/private"),
             client_options(),

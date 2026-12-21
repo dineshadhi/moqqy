@@ -31,6 +31,7 @@ import { LocalParticipant, RemoteParticipant } from "./participant.js";
 import { LIMITS, PROTOCOL_VERSION, TRACKS, cleanText } from "./protocol.js";
 import { LocalTrack } from "./tracks.js";
 import { Signaling } from "./signaling.js";
+import { RateMeter } from "./stats.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const IMPLEMENTATION = "moqqy-meet/1";
@@ -130,6 +131,8 @@ export class Room extends Emitter {
   #stallArmed = true; // a stall may restart media (once, until media arrives again)
   #awayTimers = new Map(); // id -> timer that drops someone away too long
   #relaySession = null; // opened before joining, until the first media start takes it
+  #rates = new RateMeter(); // for getStats()
+  #mediaConnectedAt = null; // performance.now() when the current media session connected
 
   /**
    * @param {object} options
@@ -181,6 +184,95 @@ export class Room extends Emitter {
     this.mediaError = null;
     this.relay = null;
     this.prefix = null;
+    /** Times media connected again after it had connected in this call. */
+    this.mediaReconnects = 0;
+  }
+
+  // --- Statistics ------------------------------------------------------------
+
+  /**
+   * What a stats view shows: the relay connection, what you send and what
+   * you receive from each person. Rates (bits and frames per second, recent
+   * loss) are since the previous call, so call it on a timer, about once a
+   * second; on the first call they are null. Fields a browser or a custom
+   * media implementation does not report are null.
+   */
+  async getStats() {
+    const now = performance.now();
+    const session = this.#moq.session;
+    const net = session && typeof session.getStats === "function" ? await session.getStats().catch(() => null) : null;
+    let relayHost = null;
+    try {
+      relayHost = this.relay ? new URL(this.relay).host : null;
+    } catch {
+      relayHost = null;
+    }
+    const netRates = net ? this.#rates.rates(session, { sent: net.packetsSent, lost: net.packetsLost }, now) : {};
+    const recentLoss = netRates.sent > 0 && netRates.lost !== null ? netRates.lost / netRates.sent : netRates.sent === 0 ? 0 : null;
+    const connection = {
+      state: this.mediaState,
+      relayUrl: this.relay,
+      relayHost,
+      draft: "draft-18",
+      transport: session ? "WebTransport" : null,
+      relaySoftware: session?.peerImplementation ?? null,
+      connectedForMs: this.#mediaConnectedAt === null ? null : Math.round(now - this.#mediaConnectedAt),
+      reconnects: this.mediaReconnects,
+      rttMs: net?.rttMs ?? null,
+      minRttMs: net?.minRttMs ?? null,
+      packetsSent: net?.packetsSent ?? null,
+      packetsLost: net?.packetsLost ?? null,
+      lossRate: net?.packetsSent > 0 && net?.packetsLost !== null ? net.packetsLost / net.packetsSent : null,
+      recentLossRate: recentLoss,
+      sendRate: net?.sendRate ?? null,
+      queuedBytes: net?.queuedBytes ?? session?.queuedBytes ?? null,
+      droppedGroups: net?.droppedGroups ?? session?.droppedGroups ?? null,
+    };
+    const send = {};
+    for (const [kind, entry] of this.#pubs) {
+      if (!entry.live) continue;
+      const st = entry.pub.stats ?? {};
+      const r = this.#rates.rates(st, { bytes: st.bytes, frames: st.frames, dropped: st.dropped }, now);
+      send[kind] = {
+        codec: st.codec ?? null,
+        width: st.width || null,
+        height: st.height || null,
+        fps: kind === "audio" ? null : r.frames,
+        bitrate: r.bytes === null ? null : r.bytes * 8,
+        frames: st.frames ?? null,
+        dropped: st.dropped ?? null,
+        droppedPerSecond: r.dropped,
+        encodeQueue: st.encodeQueue ?? null,
+      };
+    }
+    const receive = [];
+    for (const p of this.participants.values()) {
+      const tracks = {};
+      for (const kind of TRACKS) {
+        const track = p.tracks.get(kind);
+        const st = track?.player?.stats;
+        if (!track?.run || !st) continue;
+        const r = this.#rates.rates(st, { bytes: st.bytes, frames: st.frames ?? st.played, received: st.received }, now);
+        tracks[kind] = {
+          state: track.state,
+          codec: st.codec ?? null,
+          width: st.width || null,
+          height: st.height || null,
+          fps: kind === "audio" ? null : (r.frames ?? st.fps ?? null),
+          bitrate: r.bytes === null ? null : r.bytes * 8,
+          delayMs: st.delayMs ?? null,
+          lateGroups: st.lateGroups ?? null,
+          skippedGroups: st.skippedGroups ?? null,
+          late: st.late ?? null,
+          dropped: st.dropped ?? null,
+          freezes: st.freezes ?? null,
+          freezeMs: st.freezeMs ?? null,
+          buffered: st.buffered ?? null,
+        };
+      }
+      receive.push({ id: p.id, name: p.name, tracks });
+    }
+    return { at: now, connection, send, receive };
   }
 
   // --- Joining and leaving -----------------------------------------------
@@ -652,6 +744,8 @@ export class Room extends Emitter {
         if (!current()) { session.close(0, "obsolete connection"); return; }
         moq.announced = announced;
         moq.session = session;
+        if (this.#mediaConnected) this.mediaReconnects++;
+        this.#mediaConnectedAt = performance.now();
         this.#mediaConnected = true;
         this.mediaFailures = 0;
         this.mediaError = null;
@@ -763,6 +857,7 @@ export class Room extends Emitter {
     moq.session = null;
     moq.announced = null;
     moq.starting = null; // invalidate before abort/close callbacks run
+    this.#mediaConnectedAt = null;
     // Retire producers before closing their transport: teardown errors must
     // not be mistaken for capture failures that release the user's devices.
     for (const kind of [...this.#pubs.keys()]) this.#retire(kind, { quiet: true });

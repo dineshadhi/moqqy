@@ -27,6 +27,29 @@ test("SETUP is exchanged both ways", async () => {
   client.close();
 });
 
+test("a session names the peer's software and reports its traffic", async () => {
+  const { client, server } = await connected();
+  assert.equal(client.peerImplementation, "server-test");
+  assert.equal(server.peerImplementation, "client-test");
+  // Without a browser's getStats(), only the session's own counters.
+  let stats = await client.getStats();
+  assert.equal(stats.rttMs, null);
+  assert.equal(stats.queuedBytes, 0);
+  assert.equal(stats.droppedGroups, 0);
+  // With one, its fields as the WebTransport spec names them.
+  client.wt.getStats = async () => ({ smoothedRtt: 41.5, minRtt: 30, rttVariation: 4, bytesSent: 9000n, packetsSent: 12, packetsLost: 1, bytesReceived: 800, packetsReceived: 9, estimatedSendRate: 2_500_000 });
+  stats = await client.getStats();
+  assert.equal(stats.rttMs, 41.5);
+  assert.equal(stats.minRttMs, 30);
+  assert.equal(stats.bytesSent, 9000);
+  assert.equal(stats.packetsLost, 1);
+  assert.equal(stats.sendRate, 2_500_000);
+  assert.equal(stats.bytesLost, null);
+  client.wt.getStats = async () => { throw new Error("closed"); };
+  assert.equal((await client.getStats()).rttMs, null);
+  client.close();
+});
+
 test("a publisher's objects reach a subscriber, in order within each group", async () => {
   const { client: publisher, server: subscriber } = await connected();
   const track = publisher.publishTrack("demo/cam", "video");

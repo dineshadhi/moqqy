@@ -55,7 +55,7 @@ use crate::io::{
     bare_host, closed_reason, is_unreachable, prefer_ipv4, pump_client, ClientOptions, IoError,
     ServerOptions, ServerState, SessionId, Target,
 };
-use crate::quic::{Endpoint, Transmit};
+use crate::quic::{ConnectionStats, Endpoint, Transmit};
 use crate::session::{Session, SessionEvent};
 use ::tokio::net::UdpSocket;
 use std::collections::VecDeque;
@@ -215,6 +215,38 @@ impl Client {
         self.session.connection()
     }
 
+    /// The connection's round-trip time, loss and traffic counters.
+    pub fn stats(&self) -> Option<ConnectionStats> {
+        self.ep.stats(self.session.connection())
+    }
+
+    /// Bytes the session holds for its streams that QUIC flow control has
+    /// not taken yet: how far sending is behind.
+    pub fn queued_bytes(&self) -> usize {
+        self.session.buffered_total()
+    }
+
+    /// Whether the session runs over WebTransport rather than raw QUIC.
+    pub fn is_webtransport(&self) -> bool {
+        self.session.transport().is_webtransport()
+    }
+
+    /// The address of the server or relay.
+    pub fn remote_address(&self) -> Option<SocketAddr> {
+        self.ep.remote_address(self.session.connection())
+    }
+
+    /// WebTransport: the header fields of the server's answer to the
+    /// CONNECT, such as a CDN's `cf-ray`. Empty over raw QUIC.
+    pub fn response_headers(&self) -> &[(String, String)] {
+        self.session.transport().response_headers()
+    }
+
+    /// The software the server named in its SETUP, if any.
+    pub fn peer_implementation(&self) -> Option<String> {
+        self.session.peer_implementation()
+    }
+
     /// Runs the connection until the session has an event. After the
     /// session closes (its last event is [`SessionEvent::Closed`]), this
     /// returns [`IoError::Closed`]. Cancel-safe; wrap it in
@@ -303,6 +335,11 @@ impl Server {
     /// Whether the client came over WebTransport (rather than raw QUIC).
     pub fn is_webtransport(&self, id: SessionId) -> Option<bool> {
         Some(self.st.sessions.get(&id)?.transport().is_webtransport())
+    }
+
+    /// A session's round-trip time, loss and traffic counters.
+    pub fn stats(&self, id: SessionId) -> Option<ConnectionStats> {
+        self.st.ep.stats(id)
     }
 
     /// Runs the socket until any session has an event. Cancel-safe; wrap
