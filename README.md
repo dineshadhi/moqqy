@@ -169,7 +169,7 @@ replaces `poll(timeout)`; it is cancel-safe, so it sits in a
 anything. Nothing is spawned, and any runtime flavour works.
 
 ```toml
-moqqy = { version = "0.2", features = ["tokio"] }
+moqqy = { version = "0.3", features = ["tokio"] }
 ```
 
 ```rust,ignore
