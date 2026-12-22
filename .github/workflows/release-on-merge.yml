@@ -1,0 +1,90 @@
+name: Release on merge
+
+# Publishes moqqy and moqqy-cli when a merge to main carries a version that
+# isn't released yet, so a release is just a merged PR that raises the
+# version. For each crate, the version in its manifest counts as released
+# when crates.io has it or its tag (moqqy-vX.Y.Z, moqqy-cli-vX.Y.Z) exists.
+# An unreleased version goes through release.yml, the same steps as a tag
+# push: tests, a packaging check against crates.io, the upload, then the
+# GitHub release, which creates the tag on the merged commit.
+#
+# moqqy goes first; moqqy-cli waits for it, because its packaging check
+# builds against the moqqy that is on crates.io.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/moqqy/Cargo.toml
+      - crates/moqqy-cli/Cargo.toml
+      - .github/workflows/release-on-merge.yml
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release-on-merge
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      moqqy: ${{ steps.unreleased.outputs.moqqy }}
+      moqqy-cli: ${{ steps.unreleased.outputs.moqqy-cli }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Find versions that aren't released
+        id: unreleased
+        run: |
+          # crates.io's sparse index lists every version uploaded, one JSON
+          # line each (index.crates.io/mo/qq/<name>).
+          for crate in moqqy moqqy-cli; do
+            version=$(cargo metadata --locked --no-deps --format-version 1 |
+              jq -er --arg name "$crate" '.packages[] | select(.name == $name) | .version')
+            tag="$crate-v$version"
+            index=$(curl -sf "https://index.crates.io/mo/qq/$crate" || true)
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              echo "$crate $version: tag $tag exists"
+              echo "$crate=false" >> "$GITHUB_OUTPUT"
+            elif jq -s -e --arg v "$version" 'any(.[]; .vers == $v)' <<< "$index" >/dev/null 2>&1; then
+              echo "$crate $version: already on crates.io"
+              echo "$crate=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$crate $version: not released yet, publishing"
+              echo "$crate=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+  moqqy:
+    needs: check
+    if: needs.check.outputs.moqqy == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      crate: moqqy
+      dry_run: false
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  moqqy-cli:
+    needs: [check, moqqy]
+    # Runs when moqqy was published now or didn't need publishing.
+    if: >-
+      always() && needs.check.result == 'success' &&
+      needs.check.outputs.moqqy-cli == 'true' &&
+      (needs.moqqy.result == 'success' || needs.moqqy.result == 'skipped')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      crate: moqqy-cli
+      dry_run: false
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
