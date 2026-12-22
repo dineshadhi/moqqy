@@ -51,7 +51,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: relay
-      - run: cargo test -p moqqy-rs --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }}_ -- --nocapture --test-threads=1
+      - run: cargo test -p moqqy --no-default-features --features quinn,quiche --test relay ${{ matrix.transport }}_ -- --nocapture --test-threads=1
 
   browser:
     # The moqqy.com video demo in headless Chrome and Firefox, each way round:

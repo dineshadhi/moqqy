@@ -724,21 +724,12 @@ dependencies = [
 name = "moq-interop"
 version = "0.2.0"
 dependencies = [
- "moqqy-rs",
+ "moqqy",
  "rand",
 ]
 
 [[package]]
-name = "moqqy-cli"
-version = "0.2.0"
-dependencies = [
- "clap",
- "moqqy-service",
- "tokio",
-]
-
-[[package]]
-name = "moqqy-proto"
+name = "moqqy"
 version = "0.2.0"
 dependencies = [
  "boring",
@@ -746,9 +737,11 @@ dependencies = [
  "quiche",
  "quinn-proto",
  "rand",
+ "rcgen",
  "rustls",
  "rustls-pki-types",
  "thiserror",
+ "tokio",
  "tracing",
  "url",
  "webpki-root-certs",
@@ -756,25 +749,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "moqqy-rs"
-version = "0.2.0"
-dependencies = [
- "bytes",
- "moqqy-proto",
- "rand",
- "rcgen",
- "rustls-pki-types",
- "thiserror",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "moqqy-service"
+name = "moqqy-cli"
 version = "0.2.0"
 dependencies = [
  "clap",
- "moqqy-rs",
+ "moqqy",
  "rcgen",
  "rustls-pki-types",
  "tokio",

@@ -42,8 +42,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: python3 -m unittest discover -s crates/moq-interop -p 'test_*.py'
-      - run: node --test crates/moq-interop/test-post-comment.cjs
+      - run: python3 -m unittest discover -s interop -p 'test_*.py'
+      - run: node --test interop/test-post-comment.cjs
 
   interop:
     runs-on: ubuntu-latest
@@ -53,8 +53,8 @@ jobs:
 
       - name: Build moqqy's images
         run: |
-          docker build -f crates/moq-interop/Dockerfile --target client -t moqqy-test-client:latest .
-          docker build -f crates/moq-interop/Dockerfile --target relay -t moqqy-relay:latest .
+          docker build -f interop/Dockerfile --target client -t moqqy-test-client:latest .
+          docker build -f interop/Dockerfile --target relay -t moqqy-relay:latest .
           printf 'FROM moqqy-test-client:latest\nENV MOQQY_BACKEND=quiche\n' \
             | docker build -t moqqy-test-client-quiche:latest -
 
@@ -134,14 +134,14 @@ jobs:
             echo
             echo "Runner revision \`${RUNNER_REF:0:12}\`."
             echo
-            python3 ../crates/moq-interop/summarize.py results/*
+            python3 ../interop/summarize.py results/*
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build data-only PR report
         if: always()
         run: |
           mkdir -p interop-report
-          python3 crates/moq-interop/pr_report.py --runner-ref "$RUNNER_REF" runner/results/* > interop-report/report.json
+          python3 interop/pr_report.py --runner-ref "$RUNNER_REF" runner/results/* > interop-report/report.json
 
       - uses: actions/upload-artifact@v7
         if: always()

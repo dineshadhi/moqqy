@@ -56,7 +56,7 @@
         <a class="guide-action" href="#start">Quick start</a>
       </div>
       <div class="release-meta" aria-label="Release and protocol">
-        <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-rs">Rust crate <b>moqqy-rs</b></a>
+        <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy">Rust crate <b>moqqy</b></a>
         <a href="https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html">MoQT <b>draft 18</b></a>
       </div>
     </div>
@@ -168,11 +168,11 @@
     <p>Install FFmpeg with ffplay. Build from the repository root, then use three terminals for the remaining commands. The relay writes a local CA certificate. Start the subscriber before sending media.</p>
     <div class="code quick-command">
       <div class="code-bar"><span class="file sh">Build once</span><button class="copy" type="button" aria-label="Copy build once command"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
-<pre><code>cargo build -p moqqy-service -p moqqy-cli</code></pre>
+<pre><code>cargo build -p moqqy-cli</code></pre>
     </div>
     <div class="code quick-command">
       <div class="code-bar"><span class="file sh">1. Start the relay</span><button class="copy" type="button" aria-label="Copy start the relay command"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
-<pre><code>target/debug/moqqy-relay --listen 127.0.0.1:4443</code></pre>
+<pre><code>target/debug/moqqy relay --listen 127.0.0.1:4443</code></pre>
     </div>
     <div class="code quick-command">
       <div class="code-bar"><span class="file sh">2. Start the viewer</span><button class="copy" type="button" aria-label="Copy start the viewer command"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
@@ -206,7 +206,7 @@
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>
-<pre><code>cargo run -p moqqy-rs --example client -- pub <span class="s">"$RELAY"</span></code></pre>
+<pre><code>cargo run -p moqqy --example client -- pub <span class="s">"$RELAY"</span></code></pre>
         </div>
         <h3>Run the Rust subscriber</h3>
         <p>In a second terminal, set <code>RELAY</code> to a URL with subscribe access. Run the repository client to print incoming timestamps.</p>
@@ -215,9 +215,9 @@
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>
-<pre><code>cargo run -p moqqy-rs --example client -- sub <span class="s">"$RELAY"</span></code></pre>
+<pre><code>cargo run -p moqqy --example client -- sub <span class="s">"$RELAY"</span></code></pre>
         </div>
-        <p>For a standalone project, run <code>cargo add moqqy-rs --git https://github.com/dineshadhi/moqqy --rename moqqy</code>, save the example as <code>src/main.rs</code>, and run <code>cargo run</code>.</p>
+        <p>For a standalone project, run <code>cargo add moqqy --git https://github.com/dineshadhi/moqqy</code>, save the example as <code>src/main.rs</code>, and run <code>cargo run</code>.</p>
         <details><summary>QUIC backend configuration</summary>
           <p>quinn is the default. Building quiche requires CMake and Clang. Enable both to choose a backend per connection.</p>
             <div class="code" data-tabs>
@@ -233,13 +233,13 @@
                 </button>
               </div>
 <pre id="dep-quinn" role="tabpanel" aria-labelledby="tab-quinn" data-tabpanel><code><span class="k">[dependencies]</span>
-moqqy = { package = "moqqy-rs", git = "https://github.com/dineshadhi/moqqy" }  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
+moqqy = { git = "https://github.com/dineshadhi/moqqy" }  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
 <pre id="dep-quiche" role="tabpanel" aria-labelledby="tab-quiche" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># quiche and BoringSSL</span>
-moqqy = { package = "moqqy-rs", git = "https://github.com/dineshadhi/moqqy", default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { git = "https://github.com/dineshadhi/moqqy", default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
 <pre id="dep-both" role="tabpanel" aria-labelledby="tab-both" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># both stacks; pick one per connection</span>
-moqqy = { package = "moqqy-rs", git = "https://github.com/dineshadhi/moqqy", features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { git = "https://github.com/dineshadhi/moqqy", features = [<span class="s">"quiche"</span>] }</code></pre>
             </div>
         </details>
       </div>
@@ -293,7 +293,7 @@ moqqy = { package = "moqqy-rs", git = "https://github.com/dineshadhi/moqqy", fea
                   <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
                   <svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
                 </button></div>
-<pre><code>cargo run -p moqqy-rs --example client -- pub <span class="s">"$RELAY"</span></code></pre>
+<pre><code>cargo run -p moqqy --example client -- pub <span class="s">"$RELAY"</span></code></pre>
         </div>
         <h3>Compile the browser subscriber</h3>
         <p>Compile the example from the repository root. The first line copies the JavaScript client from <code>web/src</code> next to the example, and TypeScript reads <code>session.d.ts</code> alongside it. The browser loads the compiled module directly.</p>
@@ -418,12 +418,12 @@ session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, p
     </div>
     <h3>Find the API for your task</h3>
     <div class="modules">
-      <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy-rs/src/pubsub.rs"><b>Publish and subscribe</b><span><code>moqqy-rs</code> publisher, subscriber, and track filters</span></a>
-      <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy-rs/src/io.rs"><b>Drive a connection</b><span><code>moqqy-rs</code> blocking socket API. <code>moqqy::tokio</code> provides async drivers.</span></a>
-      <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-service"><b>Run a relay</b><span><code>moqqy-service</code> relay, publisher, and subscriber commands</span></a>
-      <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-proto"><b>Drive the sans-I/O core</b><span><code>moqqy-proto</code> session and endpoint APIs, with an event loop guide</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy/src/pubsub.rs"><b>Publish and subscribe</b><span><code>moqqy</code> publisher, subscriber, and track filters</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy/src/io.rs"><b>Drive a connection</b><span><code>moqqy</code> blocking socket API. <code>moqqy::tokio</code> provides async drivers.</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli"><b>Run a relay</b><span><code>moqqy-cli</code> relay, publisher, and subscriber commands</span></a>
+      <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy/src/lib.rs"><b>Drive the sans-I/O core</b><span><code>moqqy</code> session and endpoint APIs, with an event loop guide</span></a>
     </div>
-    <p>Build the Rust API reference locally with <code>cargo doc -p moqqy-rs -p moqqy-proto --features tokio --no-deps --open</code>.</p>
+    <p>Build the Rust API reference locally with <code>cargo doc -p moqqy --features tokio --no-deps --open</code>.</p>
   </section>
   <section class="section tint" id="status">
     <div class="wrap">
@@ -435,7 +435,7 @@ session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, p
       <div class="status-board">
         <div class="status-row"><b>SETUP, namespace lifecycle, subscribe and delivery</b><span class="state">Interop tested</span><span class="note">Covered by the <a href="https://github.com/dineshadhi/moqqy/actions/workflows/interop.yml">interop workflow</a> over raw QUIC and WebTransport. Results vary by peer.</span></div>
         <div class="status-row"><b>TRACK_STATUS, REQUEST_UPDATE, NEW_GROUP_REQUEST</b><span class="state">Local tests</span><span class="note">Publisher and relay scenarios run on Quinn and Quiche. The current interop matrix does not exercise these features. <a href="https://github.com/dineshadhi/moqqy/pull/66">Implementation and test results</a></span></div>
-        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Local tests</span><span class="note">Standalone and joining FETCH, plus track discovery through PUBLISH. <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy-rs/tests/moqqy_relay.rs">Relay test cases</a></span></div>
+        <div class="status-row"><b>FETCH and SUBSCRIBE_TRACKS</b><span class="state">Local tests</span><span class="note">Standalone and joining FETCH, plus track discovery through PUBLISH. <a href="https://github.com/dineshadhi/moqqy/blob/main/crates/moqqy/tests/moqqy_relay.rs">Relay test cases</a></span></div>
         <div class="status-row"><b>GOAWAY</b><span class="state">Partial</span><span class="note">URI signaling is implemented. The draft-18 timeout and session draining are open work.</span></div>
       </div>
     </div>
@@ -450,7 +450,7 @@ session.<span class="f">subscribe</span>(ep, ns, <span class="s">"now"</span>, p
       </div>
       <div class="interop-grid">
         <div>
-          <h3 class="board-title">External clients with moqqy-relay</h3>
+          <h3 class="board-title">External clients with moqqy relay</h3>
           <div class="status-board">
           <div class="status-row"><b>aiomoqt</b><span class="state">37/37</span><span class="note">Raw QUIC and WebTransport, FETCH included</span></div>
           <div class="status-row"><b>imquic</b><span class="state">7/7</span><span class="note">Raw QUIC and WebTransport</span></div>

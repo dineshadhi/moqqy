@@ -1,8 +1,8 @@
-name: Publish moqqy-rs
+name: Publish moqqy
 
 on:
   push:
-    tags: ["moqqy-rs-v*"]
+    tags: ["moqqy-v*"]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -17,7 +17,7 @@ jobs:
   publish:
     uses: ./.github/workflows/release.yml
     with:
-      crate: moqqy-rs
+      crate: moqqy
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
     secrets:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

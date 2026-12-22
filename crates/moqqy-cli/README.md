@@ -1,18 +1,19 @@
 # moqqy-cli
 
-The `moqqy` binary sends a byte stream through a MoQ relay. FFmpeg handles
+The `moqqy` command sends a byte stream through a MoQ relay, and runs one
+(`moqqy relay`). Install it with `cargo install moqqy-cli`. FFmpeg handles
 encoding, multiplexing and decoding. The CLI reads stdin and writes stdout,
 so the same commands work with other programs that use binary pipes.
 Diagnostics go to stderr.
 
 ## Local audio and video
 
-Build both programs at the repository root and start the relay. It writes a
+Build the command at the repository root and start the relay. It writes a
 temporary CA certificate in the current directory.
 
 ```sh
-cargo build -p moqqy-cli -p moqqy-service
-target/debug/moqqy-relay --listen 127.0.0.1:4443
+cargo build -p moqqy-cli
+target/debug/moqqy relay --listen 127.0.0.1:4443
 ```
 
 In a second terminal, publish a synthetic video with a test tone. The
@@ -41,8 +42,8 @@ Use `set -o pipefail` in Bash to detect a failure on either side of a pipe.
 
 ## Configuration
 
-Run `moqqy publish --help` or `moqqy subscribe --help` for all options.
-The short commands are `pub` and `sub`.
+Run `moqqy publish --help`, `moqqy subscribe --help` or `moqqy relay --help`
+for all options. The short commands are `pub` and `sub`.
 
 - Both ends must agree on `--namespace` (default `moqqy/media`) and
   `--track` (default `stream`). Each can use either `moqt://` or `https://`.
@@ -75,7 +76,7 @@ or implement codec-specific MoQ track formats.
 With Python 3 and FFmpeg on PATH, run from the repository root.
 
 ```sh
-cargo build -p moqqy-cli -p moqqy-service --all-features
+cargo build -p moqqy-cli --all-features
 MOQQY_TEST_BACKENDS=quinn,quiche python3 crates/moqqy-cli/tests/e2e.py
 ```
 

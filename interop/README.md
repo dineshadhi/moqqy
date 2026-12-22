@@ -17,8 +17,8 @@ results are in the main README.
 Build the images from the repository root:
 
 ```sh
-docker build -f crates/moq-interop/Dockerfile --target client -t moqqy-test-client .
-docker build -f crates/moq-interop/Dockerfile --target relay  -t moqqy-relay .
+docker build -f interop/Dockerfile --target client -t moqqy-test-client .
+docker build -f interop/Dockerfile --target relay  -t moqqy-relay .
 ```
 
 Run the test client by hand against any draft-18 relay:
@@ -57,6 +57,6 @@ heads cannot replace the current comment. Cancelled runs do not post.
 Test the reporting code without Docker or GitHub credentials:
 
 ```sh
-python3 -m unittest discover -s crates/moq-interop -p 'test_*.py'
-node --test crates/moq-interop/test-post-comment.cjs
+python3 -m unittest discover -s interop -p 'test_*.py'
+node --test interop/test-post-comment.cjs
 ```

@@ -49,9 +49,8 @@ jobs:
           MOQQY_TEST_BACKENDS: quinn,quiche
         run: |
           sudo apt-get install -y ffmpeg
-          cargo build --locked -p moqqy-cli -p moqqy-service --all-features
+          cargo build --locked -p moqqy-cli --all-features
           python3 crates/moqqy-cli/tests/e2e.py
-          MOQQY_TEST_SERVICE_BINS=1 python3 crates/moqqy-cli/tests/e2e.py
       # Both client examples (blocking and tokio) subscribe to both server
       # examples, over raw QUIC and WebTransport on one port.
       - name: Examples
@@ -69,12 +68,12 @@ jobs:
             done
             wait
           done
-      # Each client example publishes through moqqy-relay, and both client
+      # Each client example publishes through `moqqy relay`, and both client
       # examples subscribe to it over each transport.
       - name: Relay
         run: |
-          cargo build -p moqqy-service --no-default-features --features ${{ matrix.features }}
-          ./target/debug/moqqy-relay --listen 127.0.0.1:4444 --seconds 60 &
+          cargo build -p moqqy-cli --no-default-features --features ${{ matrix.features }}
+          ./target/debug/moqqy relay --listen 127.0.0.1:4444 --seconds 60 &
           for _ in $(seq 50); do [ -f moqqy-relay-ca.pem ] && break; sleep 0.2; done
           for client in client tokio_client; do
             ./target/debug/examples/$client pub moqt://localhost:4444/ --ca moqqy-relay-ca.pem --namespace demo/$client --seconds 40 &
@@ -106,8 +105,8 @@ jobs:
       - run: cargo check --workspace --all-targets --features quinn,quiche,tokio
 
   package:
-    # Verify all three archives together so downstream packages can use an unpublished
-    # protocol version. Release jobs verify each against crates.io separately.
+    # Verify both archives together, so moqqy-cli can build against an
+    # unpublished moqqy. Release jobs verify each against crates.io separately.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -116,14 +115,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: package
-      - run: cargo publish -p moqqy-proto -p moqqy-service -p moqqy-rs --dry-run
-      - run: cargo doc -p moqqy-proto -p moqqy-service -p moqqy-rs --no-deps --features quinn,quiche,tokio
+      - run: cargo publish -p moqqy -p moqqy-cli --dry-run
+      - run: cargo doc -p moqqy -p moqqy-cli --no-deps --features quinn,quiche,tokio
         env:
           RUSTDOCFLAGS: -D warnings
 
   web:
     # The browser library in web/. The shared wire vectors are also checked
-    # from Rust by crates/moqqy-rs/tests/web_vectors.rs.
+    # from Rust by crates/moqqy/tests/web_vectors.rs.
     runs-on: ubuntu-latest
     defaults:
       run:

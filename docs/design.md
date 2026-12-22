@@ -1,10 +1,11 @@
 # moqqy design notes
 
-The protocol modules live in `crates/moqqy-proto/src/`. They own protocol
-state and expose events, timers and packets. The publisher, subscriber and
-relay APIs in `crates/moqqy-rs/src/` consume those events through a
-`SessionSet`. The socket drivers implement that trait. The relay binary
-in `moqqy-service` and the FFmpeg pipe client both use those drivers.
+The library lives in `crates/moqqy/src/`. Its protocol modules own
+protocol state and expose events, timers and packets. The publisher,
+subscriber and relay APIs (`pubsub`, `relay`) consume those events through a
+`SessionSet`. The socket drivers (`io`, `tokio`) implement that trait. The
+`moqqy` command in `crates/moqqy-cli` (`moqqy relay`, `moqqy publish`,
+`moqqy subscribe`) uses those drivers.
 
 ## Draft version
 
@@ -213,7 +214,7 @@ session driven by hand) implement. `tests/pubsub.rs` runs a publisher on an
 `io::Server` with raw QUIC and WebTransport subscribers, on every backend
 pair.
 
-## The relay (`relay`, `moqqy-relay`)
+## The relay (`relay`, `moqqy relay`)
 
 `moqqy::relay::Relay` is a relay with no I/O of its own: it takes every
 session event from every session and reaches sessions through `SessionSet`,
@@ -240,9 +241,10 @@ like the `pubsub` types.
 Track aliases come from one counter for the process, so the relay's
 publishers (one per namespace) never hand out the same alias on a session.
 
-`crates/moqqy-service/` is a small program around it: an `io::Server`, a `Relay`,
-WebTransport requests accepted at any path, and a log line per relay event.
-It sits in its own crate so the library does not depend on `rcgen`.
+`moqqy relay` (`crates/moqqy-cli/src/relay.rs`) is a small program around
+it: an `io::Server`, a `Relay`, WebTransport requests accepted at any path,
+and a log line per relay event. It sits in the command's crate so the
+library does not depend on `rcgen` or `clap`.
 `tests/moqqy_relay.rs` runs a publisher, a raw QUIC subscriber and a
 WebTransport subscriber through it on every backend pair, and the Relay CI
 step publishes through the program with both client examples and

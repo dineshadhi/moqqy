@@ -18,7 +18,7 @@
 //! with [`Relay::handle`], and give it the sessions through a
 //! [`SessionSet`], such as `moqqy::io::Server`. It leaves the WebTransport
 //! [`SessionEvent::Requested`] to the caller, which can accept or refuse by
-//! path. The `moqqy-relay` program runs one on a `moqqy::io::Server`.
+//! path. The `moqqy relay` command (in moqqy-cli) runs one on a `moqqy::io::Server`.
 //!
 //! SUBSCRIBE_NAMESPACE is answered with a NAMESPACE for every announced
 //! namespace under the prefix, then a NAMESPACE or NAMESPACE_DONE as

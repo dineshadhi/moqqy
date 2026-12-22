@@ -9,13 +9,9 @@ import unittest
 
 BIN = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
 CLI = BIN / "moqqy"
-if os.environ.get("MOQQY_TEST_SERVICE_BINS"):
-    PUBLISH = [BIN / "moqqy-pub"]
-    SUBSCRIBE = [BIN / "moqqy-sub"]
-else:
-    PUBLISH = [CLI, "publish"]
-    SUBSCRIBE = [CLI, "subscribe"]
-RELAY = BIN / "moqqy-relay"
+PUBLISH = [CLI, "publish"]
+SUBSCRIBE = [CLI, "subscribe"]
+RELAY = [CLI, "relay"]
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror"]
 
 
@@ -44,7 +40,7 @@ class StreamTest(unittest.TestCase):
         self.folder = Path(tmp.name)
         ca = self.folder / "ca.pem"
         relay = sp.Popen(
-            [RELAY, "--listen", "127.0.0.1:0", "--ca-out", ca, "--seconds", "40"],
+            [*RELAY, "--listen", "127.0.0.1:0", "--ca-out", ca, "--seconds", "40"],
             stderr=sp.PIPE,
         )
         self.addCleanup(stop, relay)

@@ -1,8 +1,8 @@
-name: Publish moqqy-proto
+name: Publish moqqy-cli
 
 on:
   push:
-    tags: ["moqqy-proto-v*"]
+    tags: ["moqqy-cli-v*"]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -17,7 +17,7 @@ jobs:
   publish:
     uses: ./.github/workflows/release.yml
     with:
-      crate: moqqy-proto
+      crate: moqqy-cli
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
     secrets:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

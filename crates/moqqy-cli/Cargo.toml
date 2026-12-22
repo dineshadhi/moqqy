@@ -5,8 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Publish and subscribe to FFmpeg byte streams over MoQ"
-publish = false
+homepage.workspace = true
+description = "The moqqy command: publish and subscribe to FFmpeg byte streams over MoQ, and run a MoQ relay"
+readme = "README.md"
+keywords = ["moq", "quic", "webtransport", "relay", "ffmpeg"]
+categories = ["command-line-utilities", "network-programming", "multimedia"]
+include = ["/src/**/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/NOTICE"]
 
 [[bin]]
 name = "moqqy"
@@ -14,10 +18,12 @@ path = "src/main.rs"
 
 [features]
 default = ["quinn"]
-quinn = ["moqqy-service/quinn"]
-quiche = ["moqqy-service/quiche"]
+quinn = ["moqqy/quinn"]
+quiche = ["moqqy/quiche"]
 
 [dependencies]
-moqqy-service = { path = "../moqqy-service", default-features = false }
+moqqy = { workspace = true, features = ["tokio"] }
 clap = { version = "4.5", features = ["derive"] }
-tokio = { version = "1.38", features = ["rt", "macros"] }
+tokio = { version = "1.38", features = ["rt", "macros", "sync", "time"] }
+rcgen = "0.14"
+rustls-pki-types = { version = "1", features = ["std"] }
