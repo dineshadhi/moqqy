@@ -79,7 +79,7 @@ Apache-2.0, like the rest of the project, without any additional terms.
 ## Releasing (maintainers)
 
 Each published package has its own version in its crate manifest and its own GitHub
-Actions workflow. All three use the repository secret `CARGO_REGISTRY_TOKEN`.
+Actions workflow. Every release uses the repository secret `CARGO_REGISTRY_TOKEN`.
 Manual runs default to a dry run. Clearing that option publishes only the
 selected package. Every successful publish creates a GitHub release for
 the published commit. Manual publishes create the matching tag if needed.
@@ -95,10 +95,15 @@ Dry runs skip both uploads and releases.
    when a consumer needs the newer API.
 2. Add release notes under `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`.
    The workflow uses this section when present and asks GitHub to generate
-   notes otherwise. Merge into `main` and push the matching crate tag or
-   run the package workflow manually.
-3. For a coordinated release, publish `moqqy`, then `moqqy-cli`. Wait for
-   `moqqy` to appear on crates.io before pushing the `moqqy-cli` tag.
+   notes otherwise.
+3. Merge into `main`. **Release on merge** sees a version that has neither
+   its tag nor a copy on crates.io and publishes it: `moqqy` first, then
+   `moqqy-cli` once `moqqy` is on crates.io. Each publish creates its tag
+   and GitHub release on the merged commit, so there is no tag to push.
+   A merge that leaves the versions alone publishes nothing.
+
+Pushing a crate tag by hand, or running a package workflow manually, still
+works. A version released that way is skipped by the next merge.
 
 Pull request CI verifies both packages together, including changes to
 `moqqy-cli` that depend on a `moqqy` version awaiting publication.

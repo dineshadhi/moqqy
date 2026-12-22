@@ -40,7 +40,7 @@ jobs:
           version=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -er --arg name "$CRATE" '.packages[] | select(.name == $name) | .version')
           tag="$CRATE-v$version"
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "$tag" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
             echo "::error::Expected tag $tag"
             exit 1
           fi
