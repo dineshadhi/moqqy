@@ -217,7 +217,7 @@
                 </button></div>
 <pre><code>cargo run -p moqqy --example client -- sub <span class="s">"$RELAY"</span></code></pre>
         </div>
-        <p>For a standalone project, run <code>cargo add moqqy --git https://github.com/dineshadhi/moqqy</code>, save the example as <code>src/main.rs</code>, and run <code>cargo run</code>.</p>
+        <p>For a standalone project, run <code>cargo add moqqy</code>, save the example as <code>src/main.rs</code>, and run <code>cargo run</code>.</p>
         <details><summary>QUIC backend configuration</summary>
           <p>quinn is the default. Building quiche requires CMake and Clang. Enable both to choose a backend per connection.</p>
             <div class="code" data-tabs>
@@ -233,13 +233,13 @@
                 </button>
               </div>
 <pre id="dep-quinn" role="tabpanel" aria-labelledby="tab-quinn" data-tabpanel><code><span class="k">[dependencies]</span>
-moqqy = { git = "https://github.com/dineshadhi/moqqy" }  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
+moqqy = <span class="s">"0.3"</span>  <span class="c"># quinn, rustls + aws-lc-rs</span></code></pre>
 <pre id="dep-quiche" role="tabpanel" aria-labelledby="tab-quiche" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># quiche and BoringSSL</span>
-moqqy = { git = "https://github.com/dineshadhi/moqqy", default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { version = <span class="s">"0.3"</span>, default-features = <span class="n">false</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
 <pre id="dep-both" role="tabpanel" aria-labelledby="tab-both" data-tabpanel hidden><code><span class="k">[dependencies]</span>
 <span class="c"># both stacks; pick one per connection</span>
-moqqy = { git = "https://github.com/dineshadhi/moqqy", features = [<span class="s">"quiche"</span>] }</code></pre>
+moqqy = { version = <span class="s">"0.3"</span>, features = [<span class="s">"quiche"</span>] }</code></pre>
             </div>
         </details>
       </div>
