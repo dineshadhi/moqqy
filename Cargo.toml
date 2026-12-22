@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -24,4 +24,4 @@ repository = "https://github.com/dineshadhi/moqqy"
 homepage = "https://moqqy.com"
 
 [workspace.dependencies]
-moqqy = { path = "crates/moqqy", version = "0.2.0", default-features = false }
+moqqy = { path = "crates/moqqy", version = "0.3.0", default-features = false }

@@ -7,6 +7,8 @@ break the API).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added
 
 - Connection statistics. `Endpoint::stats` gives a connection's round-trip
@@ -368,6 +370,7 @@ First release.
 - moqqy.com: the project site, a JavaScript port of the session for browsers
   and a WebCodecs video demo, kept compatible through shared wire vectors.
 
-[Unreleased]: https://github.com/dineshadhi/moqqy/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/dineshadhi/moqqy/compare/moqqy-v0.3.0...HEAD
+[0.3.0]: https://github.com/dineshadhi/moqqy/compare/v0.2.0...moqqy-v0.3.0
 [0.2.0]: https://github.com/dineshadhi/moqqy/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/dineshadhi/moqqy/releases/tag/v0.1.0
