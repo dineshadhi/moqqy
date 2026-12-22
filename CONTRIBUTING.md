@@ -14,11 +14,9 @@ should cite the section of the draft they implement.
 
 | Folder | What it is | Checked with |
 | --- | --- | --- |
-| `crates/moqqy-proto` | Sans-I/O core and both QUIC backends | `cargo test -p moqqy-proto` |
-| `crates/moqqy-service` | Relay application | `cargo test -p moqqy-service` |
-| `crates/moqqy-cli` | File and FFmpeg pipe client | [End-to-end tests](crates/moqqy-cli/README.md#end-to-end-tests) |
-| `crates/moqqy-rs` | Socket drivers, examples and integration tests | `cargo test -p moqqy-rs --features tokio` |
-| `crates/moq-interop` | Interop client, Docker images and report scripts | The Interop workflow |
+| `crates/moqqy` | The library: sans-I/O core, both QUIC backends, pub/sub, relay, socket drivers, examples and integration tests | `cargo test -p moqqy --features tokio` |
+| `crates/moqqy-cli` | The `moqqy` command: publish, subscribe and relay | [End-to-end tests](crates/moqqy-cli/README.md#end-to-end-tests) |
+| `interop/` | Interop client, Docker images and report scripts | The Interop workflow |
 | `web/` | The browser library: plain JavaScript, no build step | `cd web && node --test` |
 | `site/` | moqqy.com: pages, Worker, browser tests | `cd site && node --test` |
 | `docs/` | Design notes | |
@@ -54,7 +52,7 @@ cargo test --features quinn,quiche
 (cd site && node --test)
 ```
 
-The live relay tests (`crates/moqqy-rs/tests/relay.rs`, `site/e2e/browser.mjs`) run only when
+The live relay tests (`crates/moqqy/tests/relay.rs`, `site/e2e/browser.mjs`) run only when
 `MOQQY_RELAY_PUB_SUB_TOKEN` and `MOQQY_RELAY_SUB_TOKEN` are set; see the
 README. Never paste a relay token into an issue, a log or a commit.
 
@@ -66,7 +64,7 @@ README. Never paste a relay token into an issue, a log or a commit.
 - Wire format changes need a unit test with bytes taken from the draft or
   checked against another implementation. If the JavaScript client is
   affected, regenerate `web/test/vectors.json` with
-  `MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy-rs --test web_vectors` and update
+  `MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy --test web_vectors` and update
   `web/src`.
 - Add a line to `CHANGELOG.md` under Unreleased for anything a user would
   notice.
@@ -89,9 +87,8 @@ Dry runs skip both uploads and releases.
 
 | Workflow | Tag | Manifest |
 |---|---|---|
-| Publish moqqy-proto | `moqqy-proto-vX.Y.Z` | `crates/moqqy-proto/Cargo.toml` |
-| Publish moqqy-service | `moqqy-service-vX.Y.Z` | `crates/moqqy-service/Cargo.toml` |
-| Publish moqqy-rs | `moqqy-rs-vX.Y.Z` | `crates/moqqy-rs/Cargo.toml` |
+| Publish moqqy | `moqqy-vX.Y.Z` | `crates/moqqy/Cargo.toml` |
+| Publish moqqy-cli | `moqqy-cli-vX.Y.Z` | `crates/moqqy-cli/Cargo.toml` |
 
 1. Update the package version and `Cargo.lock`. Update the matching
    dependency under `[workspace.dependencies]` in the root manifest
@@ -100,12 +97,11 @@ Dry runs skip both uploads and releases.
    The workflow uses this section when present and asks GitHub to generate
    notes otherwise. Merge into `main` and push the matching crate tag or
    run the package workflow manually.
-3. For a coordinated release, publish `moqqy-proto`, then `moqqy-rs`,
-   then `moqqy-service`. Wait for each dependency to appear on crates.io before
-   pushing the next tag.
+3. For a coordinated release, publish `moqqy`, then `moqqy-cli`. Wait for
+   `moqqy` to appear on crates.io before pushing the `moqqy-cli` tag.
 
-Pull request CI verifies all three packages together, including changes that
-depend on a protocol version awaiting publication.
+Pull request CI verifies both packages together, including changes to
+`moqqy-cli` that depend on a `moqqy` version awaiting publication.
 
 If the GitHub release fails after crates.io accepts the upload, use
 **Re-run failed jobs** in Actions to retry just the release job.

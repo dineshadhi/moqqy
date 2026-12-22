@@ -38,12 +38,13 @@ break the API).
 - Draft-18 track status queries and request updates, including subscription
   filters, pause/resume, namespace prefixes and dynamic group feedback.
 
-- Rust now ships as three packages. `moqqy-proto` provides the sans-I/O
-  protocol core. `moqqy-rs` provides drivers and reusable publishing,
-  subscription and relay APIs under the `moqqy` import path.
-  `moqqy-service` ships the relay application. Each package releases independently.
-- `moqqy-cli` publishes and receives files and FFmpeg pipes over raw QUIC
-  or WebTransport through a MoQ relay.
+- Rust ships as two packages. `moqqy` stays the library, now with the
+  publishing, subscription and relay APIs (`moqqy::pubsub`, `moqqy::relay`)
+  next to the sans-I/O protocol modules and the blocking and Tokio drivers;
+  code on 0.2 keeps its `moqqy::` imports. `moqqy-cli` is new and installs
+  the `moqqy` command: `moqqy publish` and `moqqy subscribe` send files and
+  FFmpeg pipes over raw QUIC or WebTransport through a MoQ relay, and
+  `moqqy relay` runs one.
 
 - Meet: `openRelaySession(url)` opens the call's relay session before joining,
   a real check that the relay can be reached, and a `Room` takes it as its
@@ -79,6 +80,11 @@ break the API).
 
 ### Changed
 
+- The relay program is now `moqqy relay`, part of the `moqqy` command in
+  `moqqy-cli`, with the same options as `moqqy-relay`. The separate
+  `moqqy-pub` and `moqqy-sub` programs are gone; use `moqqy publish` and
+  `moqqy subscribe`. The interop runner's test client moved from
+  `crates/moq-interop` to `interop/`.
 - Meet moved from moqqy.com/meet to its own app at meet.moqqy.com
   ([moqqy-meet](https://github.com/dineshadhi/moqqy-meet)), built on the meet
   library in `web/src/meet/`. moqqy.com is now the site and the demo only;

@@ -1,4 +1,4 @@
-//! `moqqy-relay`: a Media over QUIC relay on one UDP port.
+//! `moqqy relay`: a Media over QUIC relay on one UDP port.
 //!
 //! Publishers announce namespaces with PUBLISH_NAMESPACE and subscribers
 //! SUBSCRIBE to tracks in them; clients may use raw QUIC (`moqt://`) or
@@ -6,8 +6,8 @@
 //! tracks are routed and fanned out.
 //!
 //! ```text
-//! moqqy-relay --listen 0.0.0.0:4443 --cert cert.pem --key key.pem
-//! moqqy-relay --listen 127.0.0.1:4443          # throwaway certificate
+//! moqqy relay --listen 0.0.0.0:4443 --cert cert.pem --key key.pem
+//! moqqy relay --listen 127.0.0.1:4443          # throwaway certificate
 //! ```
 //!
 //! With no `--cert` and `--key`, the relay makes a throwaway CA and a
@@ -18,83 +18,61 @@
 
 use moqqy::io::{Server, ServerOptions};
 use moqqy::quic::Backend;
-use moqqy::relay::{Relay, RelayEvent};
+use moqqy::relay::RelayEvent;
 use moqqy::session::SessionEvent;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::net::SocketAddr;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: moqqy-relay [--listen addr:port] [--cert cert.pem --key key.pem] \
-                     [--ca-out ca.pem] [--backend quinn|quiche] [--seconds n] [--quiet]";
-
-struct Args {
+/// Run a MoQ relay for raw QUIC and WebTransport on one UDP port.
+#[derive(clap::Args)]
+pub struct Relay {
+    /// UDP address to listen on.
+    #[arg(long, default_value = "127.0.0.1:4443")]
     listen: SocketAddr,
+    /// PEM certificate chain. Without --cert and --key the relay makes a
+    /// throwaway CA and certificate for localhost.
+    #[arg(long, requires = "key")]
     cert: Option<String>,
+    /// PEM private key for --cert.
+    #[arg(long, requires = "cert")]
     key: Option<String>,
+    /// Where to write the throwaway CA for clients to trust.
+    #[arg(long, default_value = "moqqy-relay-ca.pem")]
     ca_out: String,
+    /// QUIC implementation compiled into this binary.
+    #[arg(long, value_parser = backend)]
     backend: Option<Backend>,
+    /// Stop after this many seconds.
+    #[arg(long)]
     seconds: Option<u64>,
+    /// Log only startup and errors.
+    #[arg(long)]
     quiet: bool,
 }
 
-fn args() -> Args {
-    let mut a = Args {
-        listen: "127.0.0.1:4443".parse().unwrap(),
-        cert: None,
-        key: None,
-        ca_out: "moqqy-relay-ca.pem".into(),
-        backend: None,
-        seconds: None,
-        quiet: false,
-    };
-    let mut it = std::env::args().skip(1);
-    while let Some(flag) = it.next() {
-        if flag == "--quiet" {
-            a.quiet = true;
-            continue;
-        }
-        if flag == "--help" || flag == "-h" {
-            println!("{USAGE}");
-            std::process::exit(0);
-        }
-        let v = it.next().unwrap_or_else(|| fail(USAGE));
-        match flag.as_str() {
-            "--listen" => {
-                a.listen = v
-                    .parse()
-                    .unwrap_or_else(|_| fail("--listen takes addr:port"))
-            }
-            "--cert" => a.cert = Some(v),
-            "--key" => a.key = Some(v),
-            "--ca-out" => a.ca_out = v,
-            "--backend" => {
-                a.backend = Some(
-                    Backend::all()
-                        .into_iter()
-                        .find(|b| b.name() == v)
-                        .unwrap_or_else(|| fail(&format!("backend {v} is not built in"))),
-                )
-            }
-            "--seconds" => {
-                a.seconds = Some(
-                    v.parse()
-                        .unwrap_or_else(|_| fail("--seconds takes a number")),
-                )
-            }
-            _ => fail(USAGE),
-        }
-    }
-    a
+fn backend(name: &str) -> Result<Backend, String> {
+    Backend::all()
+        .into_iter()
+        .find(|b| b.name() == name)
+        .ok_or_else(|| format!("backend {name} is not built in"))
 }
 
 fn fail(msg: &str) -> ! {
-    eprintln!("{msg}");
+    eprintln!("moqqy relay: {msg}");
     std::process::exit(2)
 }
 
-fn main() {
-    let a = args();
+impl Relay {
+    pub fn run(self) -> ExitCode {
+        serve(self);
+        ExitCode::SUCCESS
+    }
+}
+
+fn serve(a: Relay) {
     let (chain, key) = match (&a.cert, &a.key) {
         (Some(c), Some(k)) => (
             CertificateDer::pem_file_iter(c)
@@ -102,19 +80,18 @@ fn main() {
                 .unwrap_or_else(|e| fail(&format!("--cert {c}: {e}"))),
             PrivateKeyDer::from_pem_file(k).unwrap_or_else(|e| fail(&format!("--key {k}: {e}"))),
         ),
-        (None, None) => throwaway_certificate(&a.ca_out),
-        _ => fail("give both --cert and --key, or neither"),
+        _ => throwaway_certificate(&a.ca_out),
     };
     let mut options = ServerOptions::new(chain, key);
     options.backend = a.backend;
     let mut server = Server::bind(a.listen, options)
         .unwrap_or_else(|e| fail(&format!("bind {}: {e}", a.listen)));
     eprintln!(
-        "moqqy-relay listening on {} (raw QUIC and WebTransport)",
+        "moqqy relay listening on {} (raw QUIC and WebTransport)",
         server.local_addr().unwrap()
     );
 
-    let mut relay = Relay::new();
+    let mut relay = moqqy::relay::Relay::new();
     let stop_at = a.seconds.map(|s| Instant::now() + Duration::from_secs(s));
     while stop_at.is_none_or(|t| Instant::now() < t) {
         // Server::poll drives QUIC and session timers internally. The

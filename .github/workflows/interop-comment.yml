@@ -26,5 +26,5 @@ jobs:
       - uses: actions/github-script@v9
         with:
           script: |
-            const { postComment } = require('./crates/moq-interop/post-comment.cjs');
+            const { postComment } = require('./interop/post-comment.cjs');
             await postComment({ github, context, core });

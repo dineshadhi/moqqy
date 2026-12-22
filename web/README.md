@@ -127,7 +127,7 @@ npm run typecheck    # the meet library's .d.ts files
 
 The vectors in `test/vectors.json` are written by the Rust crate. After a
 deliberate wire format change, rewrite them from the repository root with
-`MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy-rs --test web_vectors`, then make
+`MOQQY_UPDATE_VECTORS=1 cargo test -p moqqy --test web_vectors`, then make
 these tests pass again.
 
 ## Use it

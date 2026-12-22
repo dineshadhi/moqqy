@@ -1,7 +1,7 @@
 # moqqy
 
-[![crates.io](https://img.shields.io/crates/v/moqqy-rs.svg)](https://crates.io/crates/moqqy-rs)
-[![docs.rs](https://img.shields.io/docsrs/moqqy-rs)](https://docs.rs/moqqy-rs)
+[![crates.io](https://img.shields.io/crates/v/moqqy.svg)](https://crates.io/crates/moqqy)
+[![docs.rs](https://img.shields.io/docsrs/moqqy)](https://docs.rs/moqqy)
 [![CI](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/ci.yml)
 [![Live relay](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml/badge.svg)](https://github.com/dineshadhi/moqqy/actions/workflows/relay.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
@@ -34,15 +34,16 @@ Website and live video and audio demo: **[moqqy.com](https://moqqy.com)**
 
 ## Choosing a Rust crate
 
-Use `moqqy-rs` for blocking or Tokio sockets. Its library name is `moqqy`
-and it re-exports the protocol modules, so the examples below use
-`moqqy::io` and `moqqy::session` together. For an application that already
-owns the socket and event loop, depend directly on `moqqy-proto` and import
-`moqqy_proto::quic` and `moqqy_proto::session`. The `moqqy-rs` library exposes
-`Publisher`, `Subscriber` and `Relay` under `moqqy::pubsub` and
-`moqqy::relay`.
+The library is one crate, `moqqy`. Its protocol modules (`quic`,
+`session`, `message`, `data`, `coding`, `wt`) and the `Publisher`,
+`Subscriber` and `Relay` in `moqqy::pubsub` and `moqqy::relay` are all
+sans-I/O, so an application that owns its socket and event loop uses them
+directly. `moqqy::io` adds a blocking client and server on a UDP socket,
+and `moqqy::tokio` (the `tokio` feature) adds async ones.
 
-For a command-line sender and receiver, see the [FFmpeg pipe examples](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli).
+For the command line, `cargo install moqqy-cli` gives the `moqqy` command:
+`moqqy publish` and `moqqy subscribe` send files and FFmpeg pipes through a
+relay, and `moqqy relay` runs one. See the [FFmpeg pipe examples](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli).
 
 ## Quick start
 
@@ -168,7 +169,7 @@ replaces `poll(timeout)`; it is cancel-safe, so it sits in a
 anything. Nothing is spawned, and any runtime flavour works.
 
 ```toml
-moqqy = { package = "moqqy-rs", version = "0.2", features = ["tokio"] }
+moqqy = { version = "0.2", features = ["tokio"] }
 ```
 
 ```rust,ignore
@@ -204,7 +205,7 @@ cargo run --example tokio_client --features tokio -- sub https://localhost:4443/
 
 ### Running a relay
 
-`moqqy-relay` is a relay program in this repository, built on
+`moqqy relay` (from the `moqqy-cli` crate) is a relay program built on
 `moqqy::relay`. Publishers announce a namespace (PUBLISH_NAMESPACE) and
 subscribers subscribe to its tracks, over raw QUIC or WebTransport on one
 port. The relay holds one subscription to the publisher per track, however
@@ -212,7 +213,7 @@ many subscribers it has, and starts late subscribers at the group in
 progress.
 
 ```text
-cargo run --release -p moqqy-service -- --listen 0.0.0.0:4443 --cert cert.pem --key key.pem
+cargo run --release -p moqqy-cli -- relay --listen 0.0.0.0:4443 --cert cert.pem --key key.pem
 ```
 
 Without `--cert` and `--key` it makes a throwaway certificate for
@@ -220,7 +221,7 @@ Without `--cert` and `--key` it makes a throwaway certificate for
 trying it out:
 
 ```text
-cargo run -p moqqy-service -- --listen 127.0.0.1:4443
+cargo run -p moqqy-cli -- relay --listen 127.0.0.1:4443
 cargo run --example client -- pub moqt://localhost:4443/ --ca moqqy-relay-ca.pem
 cargo run --example client -- sub https://localhost:4443/ --ca moqqy-relay-ca.pem
 ```
@@ -238,8 +239,8 @@ of it. TRACK_STATUS is refused for now.
 | Live interop with Cloudflare's draft-18 relay | Passing in CI on every backend pair |
 | Blocking client and server (`io::Client`, `io::Server`) | Done; the server takes both transports on one port |
 | Publisher and subscriber helpers (`pubsub`) | Done; fan-out, late joiners at the group in progress |
-| Relay (`relay`, `moqqy-relay`) | Done for SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, FETCH (passed to the publisher, joining included) and RENDEZVOUS_TIMEOUT; no auth |
-| [MoQ interop runner](https://github.com/englishm/moq-interop-runner) | 16 other clients pass every case they run through `moqqy-relay`; see [Interoperability](#interoperability) |
+| Relay (`relay`, `moqqy relay`) | Done for SUBSCRIBE, PUBLISH, PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, FETCH (passed to the publisher, joining included) and RENDEZVOUS_TIMEOUT; no auth |
+| [MoQ interop runner](https://github.com/englishm/moq-interop-runner) | 16 other clients pass every case they run through `moqqy relay`; see [Interoperability](#interoperability) |
 | REQUEST_UPDATE | Session APIs correlate replies in stream order. Publisher and relay support subscription forward state, filters and dynamic-group feedback. |
 | TRACK_STATUS | Publisher answers without creating a subscription. Relay answers from live state or queries the upstream publisher. |
 | SUBSCRIBE_TRACKS | `Session::subscribe_tracks` and `publish_blocked`; served by the relay |
@@ -258,7 +259,7 @@ at draft-18 on every pull request that changes the code, and weekly. It runs
 both directions, over raw QUIC and WebTransport, and moqqy's client in both
 its quinn and quiche builds. moqqy against itself passes every case. These are the results of the run on December 15, 2026.
 
-**Other clients through `moqqy-relay`.** Every client passes every case it
+**Other clients through `moqqy relay`.** Every client passes every case it
 runs on each transport it supports.
 
 | Client | Raw QUIC | WebTransport |
@@ -282,7 +283,7 @@ runs on each transport it supports.
 
 **`moqqy-test-client` against other relays.** Out of the runner's 9 cases.
 Apart from moq-dev-rs, each failure is the relay's own behaviour; the same
-case passes against `moqqy-relay` and against the relays with a full score.
+case passes against `moqqy relay` and against the relays with a full score.
 
 | Relay | Passed | What the relay does |
 |-------|--------|---------------------|
@@ -308,10 +309,8 @@ and moqqy.com, each in its own top-level folder:
 
 | Folder | What it is |
 |--------|------------|
-| [`crates/moqqy-proto`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-proto) | Sans-I/O core, both QUIC backends, WebTransport and sessions |
-| [`crates/moqqy-service`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-service) | Relay application built on moqqy-rs |
-| [`crates/moqqy-cli`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli) | File and FFmpeg pipe client |
-| [`crates/moqqy-rs`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-rs) | Blocking and Tokio drivers, protocol re-exports, integration tests and examples |
+| [`crates/moqqy`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy) | The library: sans-I/O core, both QUIC backends, WebTransport, sessions, pub/sub and relay, blocking and Tokio drivers, integration tests and examples |
+| [`crates/moqqy-cli`](https://github.com/dineshadhi/moqqy/tree/main/crates/moqqy-cli) | The `moqqy` command: publish and subscribe to files and FFmpeg pipes, and run a relay |
 | [`interop`](https://github.com/dineshadhi/moqqy/tree/main/interop) | Everything for the MoQ interop runner: the test client it drives, the Docker images and the report script |
 | [`web`](https://github.com/dineshadhi/moqqy/tree/main/web) | moqqy in the browser: the JavaScript MoQ client over WebTransport and the WebCodecs video and audio publishers and players |
 | [`site`](https://github.com/dineshadhi/moqqy/tree/main/site) | moqqy.com and its live demo, as one Cloudflare Worker built on `web`; Meet is at meet.moqqy.com, from [moqqy-meet](https://github.com/dineshadhi/moqqy-meet) |

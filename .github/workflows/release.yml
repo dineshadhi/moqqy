@@ -56,7 +56,7 @@ jobs:
         run: cargo test --locked -p "$CRATE" --all-features
 
       # Cargo resolves library dependencies from the registry here.
-      # For a coordinated release publish proto, then rs, then service.
+      # For a coordinated release publish moqqy, then moqqy-cli.
       - name: Verify the standalone package
         run: cargo publish --locked -p "$CRATE" --dry-run
 
