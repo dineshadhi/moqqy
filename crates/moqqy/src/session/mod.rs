@@ -47,7 +47,12 @@
 //! Use one monotonic clock for all three. After a timer fires, drain events
 //! and transmits again, even if no packet arrived.
 
+mod input;
+mod streams;
 mod transport;
+
+use input::*;
+use streams::*;
 
 pub use transport::{Transport, TransportError, TransportEvent, ALPN, H3_ALPN, PROTOCOL};
 
@@ -416,8 +421,6 @@ struct ReqStream {
     answered: bool,
     /// Its final message was seen; the stream ending says nothing more.
     done: bool,
-    /// The peer ended its side, and the request is kept for ours.
-    peer_ended: bool,
     incoming_updates: VecDeque<u64>,
     outgoing_updates: VecDeque<u64>,
 }
@@ -430,80 +433,10 @@ impl ReqStream {
             inbuf: Vec::new(),
             answered: false,
             done: false,
-            peer_ended: false,
             incoming_updates: VecDeque::new(),
             outgoing_updates: VecDeque::new(),
         }
     }
-}
-
-/// Bytes queued on one stream, kept as the chunks they were sent in so a
-/// partial write never moves the rest of the queue.
-#[derive(Debug, Default)]
-struct OutBuf {
-    chunks: VecDeque<Bytes>,
-    len: usize,
-    fin: bool,
-}
-
-#[derive(Debug)]
-struct InData {
-    dec: DataStreamDecoder,
-    header: Option<SubgroupHeader>,
-    subgroup_id: Option<u64>,
-    /// The object whose payload is arriving, and its chunks so far.
-    current: Option<(ObjectHeader, Vec<Bytes>)>,
-    /// A FETCH response stream: the FETCH of ours it answers.
-    fetch: Option<u64>,
-    /// On a FETCH response stream, the object whose payload is arriving.
-    fetch_current: Option<(FetchObject, Vec<Bytes>)>,
-}
-
-impl InData {
-    fn subgroup_object(&self, oh: ObjectHeader, payload: Bytes) -> ReceivedObject {
-        let h = self.header.as_ref().expect("header before objects");
-        ReceivedObject {
-            track_alias: h.track_alias,
-            request_id: None,
-            group_id: h.group_id,
-            subgroup_id: self.subgroup_id,
-            object_id: oh.object_id,
-            publisher_priority: h.publisher_priority,
-            properties: oh.properties,
-            payload,
-            status: oh.status,
-            datagram: false,
-            end_of_group: false,
-        }
-    }
-}
-
-/// Joins payload chunks, without copying when there is only one.
-fn join_payload(mut chunks: Vec<Bytes>) -> Bytes {
-    match chunks.len() {
-        0 => Bytes::new(),
-        1 => chunks.pop().expect("one chunk"),
-        _ => {
-            let total = chunks.iter().map(Bytes::len).sum();
-            let mut joined = Vec::with_capacity(total);
-            for c in &chunks {
-                joined.extend_from_slice(c);
-            }
-            Bytes::from(joined)
-        }
-    }
-}
-
-fn fetched_object(request_id: u64, o: FetchObject, payload: Bytes) -> SessionEvent {
-    SessionEvent::FetchObject(FetchedObject {
-        request_id,
-        group_id: o.group_id,
-        subgroup_id: o.subgroup_id,
-        object_id: o.object_id,
-        publisher_priority: o.publisher_priority,
-        properties: o.properties,
-        payload,
-    })
 }
 
 /// A MoQ Transport session on one connection.
@@ -516,23 +449,23 @@ pub struct Session {
     next_request_id: u64,
     control_out: Option<StreamId>,
     control_in: Option<StreamId>,
-    /// Peer uni streams whose first varint has not arrived.
-    pending_uni: HashMap<StreamId, Vec<u8>>,
-    control_buf: Vec<u8>,
-    out: HashMap<StreamId, OutBuf>,
+    /// Every open stream; see [`Stream`].
+    streams: HashMap<StreamId, Stream>,
+    /// Bytes queued across all streams.
     out_bytes: usize,
-    requests: HashMap<StreamId, ReqStream>,
+    /// Request id to its request stream.
     by_request: HashMap<u64, StreamId>,
+    /// SUBSCRIBEs of ours with no answer yet: while there are any, objects
+    /// with an unknown alias are held.
+    unanswered_subscribes: usize,
     peer_request_ids: HashSet<u64>,
     /// Track alias to the request it arrived under.
     aliases: HashMap<u64, u64>,
-    data_in: HashMap<StreamId, InData>,
-    subgroups_out: HashMap<StreamId, SubgroupEncoder>,
     /// FETCHes of ours whose response stream may still come or is open,
     /// with the group order asked for.
     fetches_in: HashMap<u64, GroupOrder>,
     /// Response streams of the peer's FETCHes, by request id.
-    fetches_out: HashMap<u64, (StreamId, FetchRecordEncoder)>,
+    fetches_out: HashMap<u64, StreamId>,
     /// Request streams whose side we end once the event is handled.
     to_finish: Vec<StreamId>,
     events: VecDeque<SessionEvent>,
@@ -595,16 +528,12 @@ impl Session {
             next_request_id: if role == Role::Client { 0 } else { 1 },
             control_out: None,
             control_in: None,
-            pending_uni: HashMap::new(),
-            control_buf: Vec::new(),
-            out: HashMap::new(),
+            streams: HashMap::new(),
             out_bytes: 0,
-            requests: HashMap::new(),
             by_request: HashMap::new(),
+            unanswered_subscribes: 0,
             peer_request_ids: HashSet::new(),
             aliases: HashMap::new(),
-            data_in: HashMap::new(),
-            subgroups_out: HashMap::new(),
             fetches_in: HashMap::new(),
             fetches_out: HashMap::new(),
             to_finish: Vec::new(),
@@ -674,7 +603,7 @@ impl Session {
     }
 
     // ---------------------------------------------------------------
-    // Input
+    // Driving the session
     // ---------------------------------------------------------------
 
     /// Handles one QUIC event. Events for other connections are ignored.
@@ -698,13 +627,12 @@ impl Session {
             }
         }
         for id in std::mem::take(&mut self.to_finish) {
-            let Some(r) = self.requests.get(&id) else {
+            if self.req(id).is_none() {
                 continue;
-            };
-            let gone = r.peer_ended;
+            }
             self.finish(ep, id);
-            if gone {
-                self.drop_request(id);
+            if self.streams.get(&id).is_some_and(|st| st.read_over) {
+                self.remove_request(id);
             }
         }
         self.release_done();
@@ -736,22 +664,30 @@ impl Session {
             }
             TransportEvent::Ready => self.on_ready(ep).map_err(|e| e.to_string())?,
             TransportEvent::StreamOpened(id) => {
-                if id.is_uni() {
-                    self.pending_uni.insert(id, Vec::new());
+                let kind = if id.is_uni() {
+                    StreamKind::Unclassified(Vec::new())
                 } else {
-                    self.requests
-                        .insert(id, ReqStream::new(None, ReqKind::Unknown));
-                }
+                    StreamKind::Request(Box::new(ReqStream::new(None, ReqKind::Unknown)))
+                };
+                self.streams.insert(id, Stream::new(id, kind, false));
                 self.on_readable(ep, id)?;
             }
             TransportEvent::Readable(id) => self.on_readable(ep, id)?,
             TransportEvent::Writable(id) => self.flush(ep, id),
             TransportEvent::StreamStopped { id, .. } => {
-                self.discard_output(id);
-                self.subgroups_out.remove(&id);
                 if Some(id) == self.control_out {
                     return Err("peer stopped our control stream".into());
                 }
+                self.discard_output(id);
+                if let Some(st) = self.streams.get_mut(&id) {
+                    if matches!(
+                        st.kind,
+                        StreamKind::SubgroupOut(_) | StreamKind::FetchOut(_)
+                    ) {
+                        st.kind = StreamKind::Done;
+                    }
+                }
+                self.retire(id);
             }
             TransportEvent::StreamsAvailable(_) => {}
             TransportEvent::DatagramReceived => {
@@ -808,10 +744,7 @@ impl Session {
     }
 
     fn send_setup(&mut self, ep: &mut Endpoint) -> Result<(), SessionError> {
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Uni)?
-            .ok_or(SessionError::StreamLimit)?;
+        let id = self.open(ep, Dir::Uni, StreamKind::ControlOut)?;
         self.control_out = Some(id);
         let mut setup = Setup::default();
         if self.role == Role::Client && !self.transport.is_webtransport() {
@@ -840,1016 +773,6 @@ impl Session {
         Ok(())
     }
 
-    fn on_readable(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        if self.pending_uni.contains_key(&id) {
-            return self.classify_uni(ep, id);
-        }
-        if Some(id) == self.control_in {
-            return self.read_control(ep, id);
-        }
-        if self.data_in.contains_key(&id) {
-            return self.read_data(ep, id);
-        }
-        if self.requests.contains_key(&id) {
-            return self.read_request(ep, id);
-        }
-        self.drain(ep, id);
-        Ok(())
-    }
-
-    /// Reads and drops what arrives on a stream the session no longer
-    /// tracks, such as a request it has already answered and forgotten.
-    /// QUIC frees a stream, and gives the peer its stream credit back, only
-    /// once both directions are over, so the peer's end must still be read.
-    fn drain(&mut self, ep: &mut Endpoint, id: StreamId) {
-        loop {
-            match self.transport.read(ep, id, &mut self.scratch) {
-                Ok(Read::Data(_)) => {}
-                Ok(Read::Blocked) => return,
-                Ok(Read::Fin) | Err(_) => {
-                    self.transport.forget(id);
-                    return;
-                }
-            }
-        }
-    }
-
-    /// Reads everything available into `buf`; returns true at FIN, and an
-    /// error if the stream was reset.
-    fn read_all(
-        &mut self,
-        ep: &mut Endpoint,
-        id: StreamId,
-        buf: &mut Vec<u8>,
-        limit: usize,
-    ) -> Result<bool, TransportError> {
-        loop {
-            if buf.len() > limit {
-                return Err(TransportError::Other("too much buffered".into()));
-            }
-            match self.transport.read(ep, id, &mut self.scratch)? {
-                Read::Data(n) => buf.extend_from_slice(&self.scratch[..n]),
-                Read::Fin => return Ok(true),
-                Read::Blocked => return Ok(false),
-            }
-        }
-    }
-
-    fn classify_uni(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        let mut buf = self.pending_uni.remove(&id).unwrap_or_default();
-        // Read only a little: the first varint decides what the stream is.
-        let mut chunk = [0u8; 16];
-        let ty = loop {
-            match u64::decode(&mut &buf[..]) {
-                Ok(t) => break t,
-                Err(DecodeError::Short) => {}
-                Err(e) => return Err(e.to_string()),
-            }
-            match self.transport.read(ep, id, &mut chunk) {
-                Ok(Read::Data(n)) => buf.extend_from_slice(&chunk[..n]),
-                Ok(Read::Blocked) => {
-                    self.pending_uni.insert(id, buf);
-                    return Ok(());
-                }
-                Ok(Read::Fin) | Err(_) => return Ok(()),
-            }
-        };
-        if ty == message::SETUP_TYPE {
-            if self.control_in.is_some() {
-                return Err("second control stream".into());
-            }
-            self.control_in = Some(id);
-            self.control_buf = buf;
-            return self.read_control(ep, id);
-        }
-        let mut dec = DataStreamDecoder::new();
-        dec.push(&buf);
-        self.data_in.insert(
-            id,
-            InData {
-                dec,
-                header: None,
-                subgroup_id: None,
-                current: None,
-                fetch: None,
-                fetch_current: None,
-            },
-        );
-        self.read_data(ep, id)
-    }
-
-    fn read_control(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        let mut buf = std::mem::take(&mut self.control_buf);
-        let fin = self
-            .read_all(ep, id, &mut buf, MAX_CONTROL)
-            .map_err(|e| format!("control stream: {e}"))?;
-        loop {
-            if self.state != State::Ready {
-                match Setup::parse(&buf).map_err(|e| format!("SETUP: {e}"))? {
-                    Some((setup, used)) => {
-                        buf.drain(..used);
-                        if self.role == Role::Server {
-                            self.send_setup(ep).map_err(|e| e.to_string())?;
-                        }
-                        self.state = State::Ready;
-                        self.peer_options = Some(setup.options.clone());
-                        self.events.push_back(SessionEvent::Ready {
-                            peer_options: setup.options,
-                        });
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            match Message::parse(&buf).map_err(|e| format!("control stream: {e}"))? {
-                Some((Message::GoAway(GoAway { uri }), used)) => {
-                    buf.drain(..used);
-                    self.events.push_back(SessionEvent::GoAway { uri });
-                }
-                Some((m, _)) => return Err(format!("{} on the control stream", m.name())),
-                None => break,
-            }
-        }
-        self.control_buf = buf;
-        if fin {
-            return Err("peer closed its control stream".into());
-        }
-        Ok(())
-    }
-
-    fn read_data(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        // Straight from the transport into the stream's decoder, as the
-        // chunks QUIC received: payloads are slices of them, not copies.
-        // Flow control bounds how much can be waiting.
-        let fin = loop {
-            let read = self.transport.read_chunk(ep, id, READ_CHUNK);
-            let Some(d) = self.data_in.get_mut(&id) else {
-                return Ok(());
-            };
-            match read {
-                Ok(Chunk::Data(b)) => d.dec.push_bytes(b),
-                Ok(Chunk::Fin) => break true,
-                Ok(Chunk::Blocked) => break false,
-                Err(_) => {
-                    // A reset data stream just ends; objects already seen stand.
-                    self.data_stream_ended(id);
-                    self.transport.forget(id);
-                    return Ok(());
-                }
-            }
-        };
-        let Some(d) = self.data_in.get_mut(&id) else {
-            return Ok(());
-        };
-        if fin {
-            d.dec.finish();
-        }
-        let mut got = Vec::new();
-        let mut fetched = Vec::new();
-        let mut failed = None;
-        let mut unwanted = false;
-        loop {
-            let ev = match d.dec.poll() {
-                Ok(Some(ev)) => ev,
-                Ok(None) => break,
-                Err(e) => {
-                    failed = Some(format!("data stream: {e}"));
-                    break;
-                }
-            };
-            match ev {
-                DataEvent::Subgroup(h) => {
-                    let n = self.alias_streams.entry(h.track_alias).or_default();
-                    n.seen += 1;
-                    n.open += 1;
-                    d.subgroup_id = match h.subgroup_id {
-                        SubgroupId::Zero => Some(0),
-                        SubgroupId::Explicit(s) => Some(s),
-                        SubgroupId::FirstObject => None,
-                    };
-                    d.header = Some(h);
-                }
-                DataEvent::Object(oh) => {
-                    d.subgroup_id.get_or_insert(oh.object_id);
-                    if oh.payload_len > MAX_OBJECT as u64 {
-                        failed = Some("object too large".into());
-                        break;
-                    }
-                    if oh.status.is_some() || oh.payload_len == 0 {
-                        got.push(d.subgroup_object(oh, Bytes::new()));
-                    } else {
-                        // Chunks are kept as they come: the declared length
-                        // is the peer's word, so nothing is reserved for it.
-                        d.current = Some((oh, Vec::new()));
-                    }
-                }
-                DataEvent::Payload(p) => {
-                    if let Some((_, chunks)) = &mut d.current {
-                        chunks.push(p);
-                    } else if let Some((_, chunks)) = &mut d.fetch_current {
-                        chunks.push(p);
-                    }
-                }
-                DataEvent::ObjectEnd if d.fetch.is_some() => {
-                    if let (Some((o, chunks)), Some(rid)) = (d.fetch_current.take(), d.fetch) {
-                        fetched.push(fetched_object(rid, o, join_payload(chunks)));
-                    }
-                }
-                DataEvent::ObjectEnd => {
-                    if let Some((oh, chunks)) = d.current.take() {
-                        got.push(d.subgroup_object(oh, join_payload(chunks)));
-                    }
-                }
-                DataEvent::Fetch { request_id } => {
-                    let Some(order) = self.fetches_in.get(&request_id) else {
-                        // A response to a FETCH we no longer wait for: ask
-                        // the peer to stop rather than download it.
-                        unwanted = true;
-                        break;
-                    };
-                    d.dec.set_fetch_order(*order);
-                    d.fetch = Some(request_id);
-                }
-                DataEvent::FetchRecord(rec) => {
-                    let Some(rid) = d.fetch else { continue };
-                    match rec {
-                        FetchRecord::Object(o) => {
-                            if o.payload_len > MAX_OBJECT as u64 {
-                                failed = Some("object too large".into());
-                                break;
-                            }
-                            if o.payload_len == 0 {
-                                fetched.push(fetched_object(rid, o, Bytes::new()));
-                            } else {
-                                d.fetch_current = Some((o, Vec::new()));
-                            }
-                        }
-                        FetchRecord::NotExist { end } => fetched.push(SessionEvent::FetchSkipped {
-                            request_id: rid,
-                            end,
-                            unknown: false,
-                        }),
-                        FetchRecord::Unknown { end } => fetched.push(SessionEvent::FetchSkipped {
-                            request_id: rid,
-                            end,
-                            unknown: true,
-                        }),
-                    }
-                }
-            }
-        }
-        for o in got {
-            self.emit_object(o);
-        }
-        self.events.extend(fetched);
-        if let Some(reason) = failed {
-            self.data_stream_ended(id);
-            let _ = self.transport.stop(ep, id, 0);
-            return Err(reason);
-        }
-        if unwanted {
-            self.data_in.remove(&id);
-            let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
-            // What is already on its way is read and dropped.
-            self.drain(ep, id);
-            return Ok(());
-        }
-        if fin || self.data_in.get(&id).is_some_and(|d| d.dec.is_done()) {
-            self.data_stream_ended(id);
-            self.transport.forget(id);
-        }
-        Ok(())
-    }
-
-    /// Drops a finished data stream and releases any PUBLISH_DONE that was
-    /// waiting for it.
-    fn data_stream_ended(&mut self, id: StreamId) {
-        let Some(d) = self.data_in.remove(&id) else {
-            return;
-        };
-        if let Some(rid) = d.fetch {
-            self.fetch_ended(rid, d.dec.is_done());
-            return;
-        }
-        let Some(h) = d.header else { return };
-        if let Some(n) = self.alias_streams.get_mut(&h.track_alias) {
-            n.open = n.open.saturating_sub(1);
-            // Keep the count while a SUBSCRIBE_OK may still name this alias.
-            if n.open == 0
-                && !self.aliases.contains_key(&h.track_alias)
-                && !self.awaiting_subscribe_ok()
-            {
-                self.alias_streams.remove(&h.track_alias);
-            }
-        }
-        self.release_done();
-    }
-
-    /// The response stream of a FETCH of ours ended.
-    // The request and its response use different QUIC streams. A reset
-    // or refusal can race with a partially decoded object. Remove the
-    // request first so a late response header cannot attach to it. Drop
-    // existing decoders directly since normal EOF would emit FetchDone.
-    fn discard_incoming_fetch(&mut self, ep: &mut Endpoint, rid: u64) {
-        if self.fetches_in.remove(&rid).is_none() {
-            return;
-        }
-        self.data_in.retain(|&id, data| {
-            if data.fetch != Some(rid) {
-                return true;
-            }
-            let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
-            self.transport.forget(id);
-            false
-        });
-    }
-
-    fn fetch_ended(&mut self, rid: u64, complete: bool) {
-        if self.fetches_in.remove(&rid).is_none() {
-            return;
-        }
-        self.events.push_back(SessionEvent::FetchDone {
-            request_id: rid,
-            complete,
-        });
-        // The request needs nothing more from either side once it is
-        // answered; until then FETCH_OK or REQUEST_ERROR may still come.
-        if let Some(id) = self.by_request.get(&rid).copied() {
-            if let Some(r) = self.requests.get_mut(&id) {
-                r.done = true;
-                if r.answered {
-                    self.to_finish.push(id);
-                }
-            }
-        }
-    }
-
-    /// True while a data stream counted by a PUBLISH_DONE may still bring
-    /// objects for `alias`.
-    fn streams_pending(&self, alias: u64, stream_count: u64) -> bool {
-        let n = self.alias_streams.get(&alias).copied().unwrap_or_default();
-        n.open > 0 || n.seen < stream_count
-    }
-
-    /// Reports the PUBLISH_DONEs whose data streams have all ended, and
-    /// forgets their aliases.
-    fn release_done(&mut self) {
-        if self.pending_done.is_empty() {
-            return;
-        }
-        let pending = std::mem::take(&mut self.pending_done);
-        for p in pending {
-            let overdue = matches!((p.deadline, self.now), (Some(d), Some(now)) if now >= d);
-            if !overdue && self.streams_pending(p.track_alias, p.stream_count) {
-                self.pending_done.push(p);
-                continue;
-            }
-            self.events.push_back(p.event);
-            if !self.by_request.contains_key(&p.request_id) {
-                self.forget_alias(p.request_id);
-            }
-        }
-    }
-
-    /// Forgets the aliases of a request, unless a held PUBLISH_DONE still
-    /// needs them.
-    fn forget_alias(&mut self, rid: u64) {
-        if self.pending_done.iter().any(|p| p.request_id == rid) {
-            return;
-        }
-        let gone: Vec<u64> = self
-            .aliases
-            .iter()
-            .filter(|(_, v)| **v == rid)
-            .map(|(a, _)| *a)
-            .collect();
-        for a in gone {
-            self.aliases.remove(&a);
-            if self.alias_streams.get(&a).is_some_and(|n| n.open == 0) {
-                self.alias_streams.remove(&a);
-            }
-        }
-    }
-
-    /// Queues an object, or holds it while its alias may still be unknown.
-    fn emit_object(&mut self, mut o: ReceivedObject) {
-        o.request_id = self.aliases.get(&o.track_alias).copied();
-        // On the wire an empty object is a zero length with status Normal;
-        // to the application it is an object like any other.
-        if o.status == Some(ObjectStatus::Normal) {
-            o.status = None;
-        }
-        if o.request_id.is_none()
-            && self.awaiting_subscribe_ok()
-            && self.held_bytes + o.payload.len() <= MAX_OBJECT
-            && self.held.len() < 1024
-        {
-            self.held_bytes += o.payload.len();
-            self.held.push(o);
-            return;
-        }
-        self.events.push_back(SessionEvent::Object(o));
-    }
-
-    fn awaiting_subscribe_ok(&self) -> bool {
-        self.requests
-            .values()
-            .any(|r| r.kind == ReqKind::Subscribe && !r.answered)
-    }
-
-    /// Releases held objects that now have a known alias, and all of them
-    /// once no SUBSCRIBE waits for an answer.
-    fn release_held(&mut self) {
-        let waiting = self.awaiting_subscribe_ok();
-        if !waiting {
-            // Counts for aliases that no answer named are no longer needed.
-            let aliases = &self.aliases;
-            self.alias_streams
-                .retain(|a, n| n.open > 0 || aliases.contains_key(a));
-        }
-        if self.held.is_empty() {
-            return;
-        }
-        let held = std::mem::take(&mut self.held);
-        self.held_bytes = 0;
-        for mut o in held {
-            o.request_id = self.aliases.get(&o.track_alias).copied();
-            if o.request_id.is_none() && waiting {
-                self.held_bytes += o.payload.len();
-                self.held.push(o);
-            } else {
-                self.events.push_back(SessionEvent::Object(o));
-            }
-        }
-    }
-
-    fn read_request(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        let mut buf = std::mem::take(&mut self.requests.get_mut(&id).expect("request").inbuf);
-        let r = self.read_all(ep, id, &mut buf, MAX_CONTROL);
-        let fin = match r {
-            Ok(f) => f,
-            Err(TransportError::Reset(_)) | Err(TransportError::Closed) => {
-                self.request_gone(ep, id, true);
-                return Ok(());
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        loop {
-            let parsed = Message::parse(&buf).map_err(|e| format!("request stream: {e}"))?;
-            let Some((msg, used)) = parsed else { break };
-            buf.drain(..used);
-            self.on_request_message(ep, id, msg)?;
-            if self.is_closed() || !self.requests.contains_key(&id) {
-                return Ok(());
-            }
-        }
-        if let Some(r) = self.requests.get_mut(&id) {
-            r.inbuf = buf;
-        }
-        if fin {
-            self.request_gone(ep, id, false);
-        }
-        Ok(())
-    }
-
-    /// The peer ended its side of a request stream.
-    fn request_gone(&mut self, ep: &mut Endpoint, id: StreamId, reset: bool) {
-        let Some(r) = self.requests.get(&id) else {
-            return;
-        };
-        let rid = r.request_id;
-        // The subscriber can end its side of a FETCH once it is sent; only
-        // a reset cancels it. The publisher can end its side after
-        // FETCH_OK while the objects are still coming.
-        let keep = !reset
-            && (r.kind == ReqKind::TrackStatusAsked && !r.answered
-                || r.kind == ReqKind::Fetched
-                || (r.kind == ReqKind::Fetch
-                    && r.answered
-                    && rid.is_some_and(|r| self.fetches_in.contains_key(&r))));
-        if keep {
-            if let Some(r) = self.requests.get_mut(&id) {
-                r.done |= r.kind == ReqKind::Fetch;
-                r.peer_ended = true;
-            }
-            return;
-        }
-        let r = self.requests.remove(&id).expect("request");
-        let Some(rid) = rid else { return };
-        if r.kind == ReqKind::Fetch {
-            self.discard_incoming_fetch(ep, rid);
-        }
-        if r.kind == ReqKind::Fetched {
-            if let Some((stream, _)) = self.fetches_out.remove(&rid) {
-                self.discard_output(stream);
-                let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
-            }
-        }
-        self.by_request.remove(&rid);
-        self.discard_output(id);
-        self.transport.forget(id);
-        let ev = match r.kind {
-            ReqKind::Subscribed | ReqKind::Publish => {
-                SessionEvent::Unsubscribed { request_id: rid }
-            }
-            ReqKind::NamespacePublished => SessionEvent::NamespaceDone { request_id: rid },
-            _ => SessionEvent::RequestClosed { request_id: rid },
-        };
-        // A FETCH data FIN can arrive before the publisher answers. In
-        // that order, FetchDone ended the data, but the application still
-        // needs to know that FETCH_OK will never arrive.
-        if !r.done || (r.kind == ReqKind::Fetch && !r.answered) {
-            self.events.push_back(ev);
-        }
-        self.forget_alias(rid);
-        self.release_held();
-    }
-
-    fn on_request_message(
-        &mut self,
-        ep: &mut Endpoint,
-        id: StreamId,
-        msg: Message,
-    ) -> Result<(), String> {
-        let opening = self.requests[&id].kind == ReqKind::Unknown;
-        if opening && !msg.is_request() {
-            return Err(format!("{} opened a request stream", msg.name()));
-        }
-        if let Some(rid) = msg.request_id() {
-            if rid % 2 == self.next_request_id % 2 || !self.peer_request_ids.insert(rid) {
-                self.fail(
-                    ep,
-                    self.now.expect("handling transport event"),
-                    close_code::INVALID_REQUEST_ID,
-                    "invalid peer request id parity or duplicate id",
-                );
-                return Ok(());
-            }
-        }
-        let req = self.requests.get_mut(&id).expect("request");
-        if opening {
-            let rid = msg.request_id().expect("request message");
-            req.request_id = Some(rid);
-            self.by_request.insert(rid, id);
-            let (kind, ev) = match msg {
-                Message::Subscribe(Subscribe {
-                    request_id,
-                    namespace,
-                    name,
-                    params,
-                }) => (
-                    ReqKind::Subscribed,
-                    SessionEvent::SubscribeRequested {
-                        request_id,
-                        namespace,
-                        name,
-                        params,
-                    },
-                ),
-                Message::PublishNamespace(PublishNamespace {
-                    request_id,
-                    namespace,
-                    params,
-                }) => (
-                    ReqKind::NamespacePublished,
-                    SessionEvent::NamespacePublished {
-                        request_id,
-                        namespace,
-                        params,
-                    },
-                ),
-                Message::Publish(Publish {
-                    request_id,
-                    namespace,
-                    name,
-                    track_alias,
-                    params,
-                    track_properties,
-                }) => {
-                    self.aliases.insert(track_alias, request_id);
-                    (
-                        ReqKind::PublishReceived,
-                        SessionEvent::PublishRequested {
-                            request_id,
-                            namespace,
-                            name,
-                            track_alias,
-                            params,
-                            track_properties,
-                        },
-                    )
-                }
-                Message::SubscribeNamespace(SubscribeNamespace {
-                    request_id,
-                    prefix,
-                    params,
-                }) => (
-                    ReqKind::NamespaceSubscribed,
-                    SessionEvent::NamespaceSubscribeRequested {
-                        request_id,
-                        prefix,
-                        params,
-                    },
-                ),
-                Message::SubscribeTracks(SubscribeTracks {
-                    request_id,
-                    prefix,
-                    params,
-                }) => (
-                    ReqKind::TracksSubscribed,
-                    SessionEvent::TracksSubscribeRequested {
-                        request_id,
-                        prefix,
-                        params,
-                    },
-                ),
-                Message::TrackStatus(TrackStatus {
-                    request_id,
-                    namespace,
-                    name,
-                    params,
-                }) => (
-                    ReqKind::TrackStatusAsked,
-                    SessionEvent::TrackStatusRequested {
-                        request_id,
-                        namespace,
-                        name,
-                        params,
-                    },
-                ),
-                Message::Fetch(Fetch {
-                    request_id,
-                    kind,
-                    params,
-                }) => (
-                    ReqKind::Fetched,
-                    SessionEvent::FetchRequested {
-                        request_id,
-                        kind,
-                        params,
-                    },
-                ),
-                other => {
-                    // Anything else that opens a request: not served here.
-                    let rid = other.request_id().unwrap_or_default();
-                    req.kind = ReqKind::TrackStatusAsked;
-                    req.done = true;
-                    self.answer_error(
-                        ep,
-                        id,
-                        request_error::NOT_SUPPORTED,
-                        "not supported by moqqy",
-                    );
-                    self.by_request.remove(&rid);
-                    return Ok(());
-                }
-            };
-            let req = self.requests.get_mut(&id).expect("request");
-            req.kind = kind;
-            self.events.push_back(ev);
-            return Ok(());
-        }
-
-        let rid = req.request_id.expect("known request");
-        let kind = req.kind;
-        let answered = req.answered;
-        if let Message::RequestUpdate(update) = &msg {
-            if !answered
-                || req.done
-                || !matches!(
-                    kind,
-                    ReqKind::Subscribed
-                        | ReqKind::Publish
-                        | ReqKind::PublishReceived
-                        | ReqKind::Fetched
-                        | ReqKind::NamespacePublished
-                        | ReqKind::NamespaceSubscribed
-                        | ReqKind::TracksSubscribed
-                )
-            {
-                return Err("REQUEST_UPDATE on an ineligible request stream".into());
-            }
-            if update
-                .params
-                .get_int(param::FORWARD)
-                .is_some_and(|value| value > 1)
-            {
-                return Err("invalid update forwarding state".into());
-            }
-            req.incoming_updates.push_back(update.request_id);
-            self.events.push_back(SessionEvent::RequestUpdate {
-                request_id: rid,
-                update_id: update.request_id,
-                params: update.params.clone(),
-            });
-            return Ok(());
-        }
-        if answered && !req.done && !req.outgoing_updates.is_empty() {
-            let update_id = req.outgoing_updates[0];
-            let event = match &msg {
-                Message::RequestOk(ok) if ok.track_properties.is_empty() => {
-                    Some(SessionEvent::UpdateOk {
-                        request_id: rid,
-                        update_id,
-                        params: ok.params.clone(),
-                    })
-                }
-                Message::RequestOk(_) => return Err("track properties in update response".into()),
-                Message::RequestError(error) => Some(SessionEvent::UpdateError {
-                    request_id: rid,
-                    update_id,
-                    code: error.error_code,
-                    reason: error.reason.0.clone(),
-                }),
-                _ => None,
-            };
-            if let Some(event) = event {
-                req.outgoing_updates.pop_front();
-                if matches!(event, SessionEvent::UpdateError { .. }) {
-                    req.outgoing_updates.clear();
-                }
-                self.events.push_back(event);
-                return Ok(());
-            }
-        }
-        let ev = match (kind, msg) {
-            (
-                ReqKind::Subscribe,
-                Message::SubscribeOk(SubscribeOk {
-                    track_alias,
-                    params,
-                    track_properties,
-                }),
-            ) if !answered => {
-                self.aliases.insert(track_alias, rid);
-                SessionEvent::SubscribeOk {
-                    request_id: rid,
-                    track_alias,
-                    params,
-                    track_properties,
-                }
-            }
-            // Draft-18 makes PUBLISH_OK an alias of REQUEST_OK: take either.
-            (ReqKind::Publish, Message::PublishOk(PublishOk { params }))
-            | (ReqKind::Publish, Message::RequestOk(RequestOk { params, .. }))
-                if !answered =>
-            {
-                SessionEvent::PublishOk {
-                    request_id: rid,
-                    params,
-                }
-            }
-            (
-                ReqKind::Fetch,
-                Message::FetchOk(FetchOk {
-                    end_of_track,
-                    end_location,
-                    params,
-                    track_properties,
-                }),
-            ) if !answered => SessionEvent::FetchOk {
-                request_id: rid,
-                end_of_track,
-                end_location,
-                params,
-                track_properties,
-            },
-            (
-                ReqKind::PublishNamespace
-                | ReqKind::SubscribeNamespace
-                | ReqKind::SubscribeTracks
-                | ReqKind::TrackStatus,
-                Message::RequestOk(RequestOk {
-                    params,
-                    track_properties,
-                }),
-            ) if !answered => SessionEvent::RequestOk {
-                request_id: rid,
-                params,
-                track_properties,
-            },
-            (
-                ReqKind::Subscribe
-                | ReqKind::Publish
-                | ReqKind::PublishNamespace
-                | ReqKind::SubscribeNamespace
-                | ReqKind::SubscribeTracks
-                | ReqKind::TrackStatus
-                | ReqKind::Fetch,
-                Message::RequestError(RequestError {
-                    error_code,
-                    retry_interval,
-                    reason,
-                }),
-            ) if !answered => SessionEvent::RequestError {
-                request_id: rid,
-                code: error_code,
-                retry_interval,
-                reason: reason.0,
-            },
-            // A subscription ends with PUBLISH_DONE whether it began with
-            // our SUBSCRIBE or the peer's PUBLISH.
-            (
-                ReqKind::Subscribe | ReqKind::PublishReceived,
-                Message::PublishDone(PublishDone {
-                    status_code,
-                    stream_count,
-                    reason,
-                }),
-            ) => SessionEvent::PublishDone {
-                request_id: rid,
-                status_code,
-                stream_count,
-                reason: reason.0,
-            },
-            // The subscriber can cancel a PUBLISH it accepted, as it can a
-            // SUBSCRIBE.
-            (ReqKind::Subscribed | ReqKind::Publish, Message::Unsubscribe) => {
-                SessionEvent::Unsubscribed { request_id: rid }
-            }
-            (ReqKind::NamespacePublished, Message::PublishNamespaceDone) => {
-                SessionEvent::NamespaceDone { request_id: rid }
-            }
-            (ReqKind::SubscribeNamespace, Message::Namespace(n)) => {
-                self.events.push_back(SessionEvent::NamespaceAdded {
-                    request_id: rid,
-                    suffix: n.suffix,
-                });
-                return Ok(());
-            }
-            (ReqKind::SubscribeNamespace, Message::NamespaceDone(n)) => {
-                self.events.push_back(SessionEvent::NamespaceRemoved {
-                    request_id: rid,
-                    suffix: n.suffix,
-                });
-                return Ok(());
-            }
-            (ReqKind::SubscribeTracks, Message::PublishBlocked(b)) => {
-                self.events.push_back(SessionEvent::PublishBlocked {
-                    request_id: rid,
-                    suffix: b.suffix,
-                    name: b.name,
-                });
-                return Ok(());
-            }
-            (_, m) => return Err(format!("unexpected {} on a request stream", m.name())),
-        };
-        let ends = matches!(
-            ev,
-            SessionEvent::RequestError { .. }
-                | SessionEvent::PublishDone { .. }
-                | SessionEvent::Unsubscribed { .. }
-                | SessionEvent::NamespaceDone { .. }
-        ) || kind == ReqKind::TrackStatus;
-        let mut fetch_over = false;
-        if let Some(r) = self.requests.get_mut(&id) {
-            r.answered = true;
-            r.done |= ends;
-            // FETCH_OK after the objects have all come: nothing more to say.
-            fetch_over = kind == ReqKind::Fetch && r.done && !ends;
-        }
-        if ends && kind == ReqKind::Fetch {
-            // Objects already on their way are dropped with the request.
-            self.discard_incoming_fetch(ep, rid);
-        }
-        if fetch_over {
-            self.finish(ep, id);
-        }
-        // PUBLISH_DONE can overtake the data it counts: hold it until the
-        // subscription's streams have arrived and ended.
-        let held = match &ev {
-            SessionEvent::PublishDone { stream_count, .. } => self
-                .aliases
-                .iter()
-                .find(|(_, v)| **v == rid)
-                .map(|(a, _)| *a)
-                .filter(|a| self.streams_pending(*a, *stream_count))
-                .map(|a| (a, *stream_count)),
-            _ => None,
-        };
-        match held {
-            Some((track_alias, stream_count)) => self.pending_done.push(PendingDone {
-                request_id: rid,
-                track_alias,
-                stream_count,
-                event: ev,
-                deadline: self.now.map(|t| t + DONE_GRACE),
-            }),
-            None => self.events.push_back(ev),
-        }
-        // Objects that overtook SUBSCRIBE_OK follow it.
-        self.release_held();
-        if ends {
-            // Close our side too; the request is over.
-            self.finish(ep, id);
-        }
-        Ok(())
-    }
-
-    // ---------------------------------------------------------------
-    // Output plumbing
-    // ---------------------------------------------------------------
-
-    // Each queued slice counts against both its stream and the session,
-    // even when Bytes shares the underlying allocation with other clients.
-    // A short write releases only its accepted prefix. A reset releases
-    // the remaining length exactly once through discard_output. FIN has
-    // no byte cost but must survive a blocked write, including empty FIN.
-    fn queue_output(&mut self, id: StreamId, data: Bytes, fin: bool) {
-        let o = self.out.entry(id).or_default();
-        if !data.is_empty() {
-            self.out_bytes += data.len();
-            o.len += data.len();
-            o.chunks.push_back(data);
-        }
-        o.fin |= fin;
-    }
-
-    fn discard_output(&mut self, id: StreamId) {
-        if let Some(o) = self.out.remove(&id) {
-            self.out_bytes -= o.len;
-        }
-    }
-
-    fn send(&mut self, ep: &mut Endpoint, id: StreamId, data: impl Into<Bytes>, fin: bool) {
-        self.queue_output(id, data.into(), fin);
-        self.flush(ep, id);
-    }
-
-    fn finish(&mut self, ep: &mut Endpoint, id: StreamId) {
-        self.send(ep, id, Bytes::new(), true);
-    }
-
-    fn flush(&mut self, ep: &mut Endpoint, id: StreamId) {
-        let Some(o) = self.out.get_mut(&id) else {
-            return;
-        };
-        loop {
-            // FIN rides on the write that carries the last byte.
-            let fin = o.fin && o.chunks.len() == 1;
-            let Some(chunk) = o.chunks.front_mut() else {
-                break;
-            };
-            match self.transport.write(ep, id, chunk, fin) {
-                Ok(0) => return,
-                Ok(n) => {
-                    self.out_bytes -= n;
-                    o.len -= n;
-                    if n < chunk.len() {
-                        chunk.advance(n);
-                        return;
-                    }
-                    o.chunks.pop_front();
-                    if fin {
-                        self.discard_output(id);
-                        self.writer_done(id);
-                        return;
-                    }
-                }
-                Err(_) => {
-                    self.discard_output(id);
-                    return;
-                }
-            }
-        }
-        if o.fin {
-            let _ = self.transport.finish(ep, id);
-            self.discard_output(id);
-            self.writer_done(id);
-        }
-    }
-
-    /// Our side of `id` has ended. A unidirectional stream of ours is then
-    /// over; a request stream is over once the request is forgotten too.
-    fn writer_done(&mut self, id: StreamId) {
-        if id.is_uni() || !self.requests.contains_key(&id) {
-            self.transport.forget(id);
-        }
-    }
-
-    /// Forgets a request whose answer has been queued with a FIN. The
-    /// transport keeps the stream until that FIN is written.
-    fn drop_request(&mut self, id: StreamId) {
-        if let Some(r) = self.requests.remove(&id) {
-            if let Some(rid) = r.request_id {
-                self.by_request.remove(&rid);
-            }
-        }
-        if !self.out.contains_key(&id) {
-            self.transport.forget(id);
-        }
-    }
-
-    /// Bytes queued on a stream and not yet accepted by the transport.
-    pub fn buffered(&self, id: StreamId) -> usize {
-        self.out.get(&id).map_or(0, |o| o.len)
-    }
-
-    /// Total bytes queued across all streams and not yet accepted by the transport.
-    pub fn buffered_total(&self) -> usize {
-        self.out_bytes
-    }
-
     fn ready(&self) -> Result<(), SessionError> {
         match self.state {
             State::Ready => Ok(()),
@@ -1865,14 +788,15 @@ impl Session {
         build: impl FnOnce(u64) -> Message,
     ) -> Result<u64, SessionError> {
         self.ready()?;
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Bi)?
-            .ok_or(SessionError::StreamLimit)?;
         let rid = self.next_request_id;
-        self.next_request_id += 2;
+        // Encoded before the stream opens, so a bad message opens nothing.
         let bytes = build(rid).to_vec()?;
-        self.requests.insert(id, ReqStream::new(Some(rid), kind));
+        let request = StreamKind::Request(Box::new(ReqStream::new(Some(rid), kind)));
+        let id = self.open(ep, Dir::Bi, request)?;
+        self.next_request_id += 2;
+        if kind == ReqKind::Subscribe {
+            self.unanswered_subscribes += 1;
+        }
         self.by_request.insert(rid, id);
         self.send(ep, id, bytes, false);
         Ok(rid)
@@ -1894,8 +818,8 @@ impl Session {
     ) -> Result<(), SessionError> {
         let id = self.request_stream(rid)?;
         let bytes = msg.to_vec()?;
-        if let Some(r) = self.requests.get_mut(&id) {
-            r.answered = true;
+        self.mark_answered(id);
+        if let Some(r) = self.req_mut(id) {
             // Ending our side ends the request; its stream closing is no news.
             r.done |= fin;
         }
@@ -1956,17 +880,13 @@ impl Session {
         request_id: u64,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        self.requests.remove(&id);
-        self.by_request.remove(&request_id);
-        self.discard_output(id);
+        self.remove_request(id);
         // Either direction may already be over; that is not an error.
-        let _ = self.transport.reset(ep, id, reset_code::CANCELLED);
-        let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
-        self.transport.forget(id);
+        let _ = self.reset_stream(ep, id, reset_code::CANCELLED);
+        self.stop_stream(ep, id, reset_code::CANCELLED);
         self.discard_incoming_fetch(ep, request_id);
-        if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
-            self.discard_output(stream);
-            let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
+        if let Some(stream) = self.fetches_out.remove(&request_id) {
+            let _ = self.reset_stream(ep, stream, reset_code::CANCELLED);
         }
         self.pending_done.retain(|p| p.request_id != request_id);
         self.forget_alias(request_id);
@@ -2024,7 +944,7 @@ impl Session {
 
     fn peer_fetch(&self, request_id: u64) -> Result<StreamId, SessionError> {
         let id = self.request_stream(request_id)?;
-        match self.requests.get(&id) {
+        match self.req(id) {
             Some(r) if r.kind == ReqKind::Fetched => Ok(id),
             _ => Err(SessionError::UnknownRequest(request_id)),
         }
@@ -2043,14 +963,14 @@ impl Session {
         if self.fetches_out.contains_key(&request_id) {
             return Ok(());
         }
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Uni)?
-            .ok_or(SessionError::StreamLimit)?;
         let mut buf = Vec::new();
         FetchRecordEncoder::header(request_id, &mut buf)?;
-        self.fetches_out
-            .insert(request_id, (id, FetchRecordEncoder::new(order)));
+        let id = self.open(
+            ep,
+            Dir::Uni,
+            StreamKind::FetchOut(FetchRecordEncoder::new(order)),
+        )?;
+        self.fetches_out.insert(request_id, id);
         self.send(ep, id, buf, false);
         Ok(())
     }
@@ -2077,11 +997,14 @@ impl Session {
         record: &FetchRecord,
         payload: Bytes,
     ) -> Result<(), SessionError> {
-        let (stream, enc) = self
+        let stream = *self
             .fetches_out
-            .get_mut(&request_id)
+            .get(&request_id)
             .ok_or(SessionError::UnknownRequest(request_id))?;
-        let stream = *stream;
+        let Some(StreamKind::FetchOut(enc)) = self.streams.get_mut(&stream).map(|st| &mut st.kind)
+        else {
+            return Err(SessionError::UnknownRequest(request_id));
+        };
         let mut header = Vec::with_capacity(16);
         match record {
             FetchRecord::Object(o) => {
@@ -2107,7 +1030,7 @@ impl Session {
         if !self.fetches_out.contains_key(&request_id) {
             self.open_fetch(ep, request_id, GroupOrder::Ascending)?;
         }
-        if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
+        if let Some(stream) = self.fetches_out.remove(&request_id) {
             self.finish(ep, stream);
         }
         let id = self.peer_fetch(request_id)?;
@@ -2193,10 +1116,8 @@ impl Session {
         params: Kvps,
     ) -> Result<u64, SessionError> {
         let id = self.request_stream(request_id)?;
-        let req = self
-            .requests
-            .get_mut(&id)
-            .ok_or(SessionError::UnknownRequest(request_id))?;
+        let req =
+            request_mut(&mut self.streams, id).ok_or(SessionError::UnknownRequest(request_id))?;
         if !req.answered
             || req.done
             || !matches!(
@@ -2254,7 +1175,10 @@ impl Session {
         reason: &str,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        let kind = self.requests[&id].kind;
+        let kind = self
+            .req(id)
+            .ok_or(SessionError::UnknownRequest(request_id))?
+            .kind;
         self.reply_update(
             ep,
             request_id,
@@ -2280,10 +1204,8 @@ impl Session {
         message: Message,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        let req = self
-            .requests
-            .get_mut(&id)
-            .ok_or(SessionError::UnknownRequest(request_id))?;
+        let req =
+            request_mut(&mut self.streams, id).ok_or(SessionError::UnknownRequest(request_id))?;
         if req.incoming_updates.front() != Some(&update_id) {
             return Err(SessionError::UnknownRequest(update_id));
         }
@@ -2447,11 +1369,13 @@ impl Session {
         track_properties: Kvps,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        let req = &self.requests[&id];
+        let req = self
+            .req(id)
+            .ok_or(SessionError::UnknownRequest(request_id))?;
         if req.kind != ReqKind::TrackStatusAsked || req.answered {
             return Err(SessionError::UnknownRequest(request_id));
         }
-        let peer_ended = req.peer_ended;
+        let peer_ended = self.streams.get(&id).is_some_and(|st| st.read_over);
         self.reply(
             ep,
             request_id,
@@ -2477,8 +1401,7 @@ impl Session {
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
         let fin = self
-            .requests
-            .get(&id)
+            .req(id)
             .is_some_and(|r| r.kind == ReqKind::TrackStatusAsked);
         self.reply(
             ep,
@@ -2528,15 +1451,38 @@ impl Session {
         Ok(())
     }
 
+    /// Forgets a request whose final answer is queued. Its stream stays
+    /// until both ends are over.
     fn forget_request(&mut self, ep: &mut Endpoint, rid: u64) {
         if let Some(id) = self.by_request.get(&rid).copied() {
-            self.drop_request(id);
+            self.remove_request(id);
         }
         // A FETCH refused partway: its response stream ends without a FIN.
-        if let Some((stream, _)) = self.fetches_out.remove(&rid) {
-            self.discard_output(stream);
-            let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
+        if let Some(stream) = self.fetches_out.remove(&rid) {
+            let _ = self.reset_stream(ep, stream, reset_code::CANCELLED);
         }
+    }
+
+    /// The encoder of a subgroup stream of ours.
+    fn subgroup_mut(&mut self, id: StreamId) -> Result<&mut SubgroupEncoder, SessionError> {
+        match self.streams.get_mut(&id).map(|st| &mut st.kind) {
+            Some(StreamKind::SubgroupOut(enc)) => Ok(enc),
+            _ => Err(SessionError::UnknownStream),
+        }
+    }
+
+    /// Ends the subgroup role of a stream; it goes once its output is out.
+    fn take_subgroup(&mut self, id: StreamId) -> Result<(), SessionError> {
+        self.subgroup_mut(id)?;
+        self.set_kind(id, StreamKind::Done);
+        Ok(())
+    }
+
+    /// Whether `size` more bytes fit the stream's and the session's
+    /// backlog budgets.
+    fn fits(&self, stream: StreamId, size: usize) -> bool {
+        size <= MAX_STREAM_BACKLOG.saturating_sub(self.buffered(stream))
+            && size <= MAX_SESSION_BACKLOG.saturating_sub(self.out_bytes)
     }
 
     /// Opens a subgroup stream. Returns its stream id, used with
@@ -2547,13 +1493,9 @@ impl Session {
         header: &SubgroupHeader,
     ) -> Result<StreamId, SessionError> {
         self.ready()?;
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Uni)?
-            .ok_or(SessionError::StreamLimit)?;
         let mut buf = Vec::new();
         let enc = SubgroupEncoder::new(header, &mut buf)?;
-        self.subgroups_out.insert(id, enc);
+        let id = self.open(ep, Dir::Uni, StreamKind::SubgroupOut(enc))?;
         self.send(ep, id, buf, false);
         Ok(id)
     }
@@ -2586,20 +1528,13 @@ impl Session {
         properties: &Kvps,
         payload: Bytes,
     ) -> Result<(), SessionError> {
-        let mut enc = self
-            .subgroups_out
-            .get(&stream)
-            .ok_or(SessionError::UnknownStream)?
-            .clone();
+        let mut enc = self.subgroup_mut(stream)?.clone();
         let mut buf = Vec::new();
         enc.object(object_id, properties, payload.len() as u64, &mut buf)?;
-        let size = payload.len().saturating_add(buf.len());
-        if size > MAX_STREAM_BACKLOG.saturating_sub(self.buffered(stream))
-            || size > MAX_SESSION_BACKLOG.saturating_sub(self.out_bytes)
-        {
+        if !self.fits(stream, payload.len().saturating_add(buf.len())) {
             return Err(SessionError::Backpressure);
         }
-        self.subgroups_out.insert(stream, enc);
+        *self.subgroup_mut(stream)? = enc;
         // Queue header and payload together, then flush, preserving their order.
         self.queue_output(stream, Bytes::from(buf), false);
         self.queue_output(stream, payload, false);
@@ -2614,13 +1549,8 @@ impl Session {
         stream: StreamId,
         code: u64,
     ) -> Result<(), SessionError> {
-        self.subgroups_out
-            .remove(&stream)
-            .ok_or(SessionError::UnknownStream)?;
-        self.discard_output(stream);
-        let result = self.transport.reset(ep, stream, code);
-        self.transport.forget_writer(stream);
-        Ok(result?)
+        self.take_subgroup(stream)?;
+        Ok(self.reset_stream(ep, stream, code)?)
     }
 
     /// Writes an object that carries a status (such as end of group).
@@ -2631,12 +1561,13 @@ impl Session {
         object_id: u64,
         status: ObjectStatus,
     ) -> Result<(), SessionError> {
-        let enc = self
-            .subgroups_out
-            .get_mut(&stream)
-            .ok_or(SessionError::UnknownStream)?;
+        let mut enc = self.subgroup_mut(stream)?.clone();
         let mut buf = Vec::new();
         enc.status(object_id, &Kvps::new(), status, &mut buf)?;
+        if !self.fits(stream, buf.len()) {
+            return Err(SessionError::Backpressure);
+        }
+        *self.subgroup_mut(stream)? = enc;
         self.send(ep, stream, buf, false);
         Ok(())
     }
@@ -2647,9 +1578,7 @@ impl Session {
         ep: &mut Endpoint,
         stream: StreamId,
     ) -> Result<(), SessionError> {
-        self.subgroups_out
-            .remove(&stream)
-            .ok_or(SessionError::UnknownStream)?;
+        self.take_subgroup(stream)?;
         self.finish(ep, stream);
         Ok(())
     }
@@ -2707,7 +1636,9 @@ mod tests {
                 let id = StreamId(0);
                 let mut req = ReqStream::new(Some(0), ReqKind::Fetch);
                 req.answered = answered;
-                session.requests.insert(id, req);
+                let mut st = Stream::new(id, StreamKind::Request(Box::new(req)), true);
+                st.read_over = true;
+                session.streams.insert(id, st);
                 session.by_request.insert(0, id);
                 session.fetches_in.insert(0, GroupOrder::Ascending);
                 session.request_gone(&mut ep, id, reset);
@@ -2735,8 +1666,13 @@ mod tests {
             )
             .unwrap();
             let mut session = Session::server(Transport::quic(ConnectionHandle(999)));
-            let first = StreamId(2);
-            let other = StreamId(6);
+            let first = StreamId(3);
+            let other = StreamId(7);
+            for id in [first, other] {
+                session
+                    .streams
+                    .insert(id, Stream::new(id, StreamKind::Done, true));
+            }
             session.queue_output(first, Bytes::from_static(b"header"), false);
             session.queue_output(first, Bytes::from_static(b"payload"), false);
             session.queue_output(other, Bytes::from_static(b"other"), false);
