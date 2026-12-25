@@ -440,17 +440,30 @@ impl EndpointImpl for QuinnEndpoint {
     }
 
     fn read(&mut self, h: ConnectionHandle, id: StreamId, buf: &mut [u8]) -> Result<Read, Error> {
+        Ok(match self.read_chunk(h, id, buf.len())? {
+            Chunk::Data(bytes) => {
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                Read::Data(bytes.len())
+            }
+            Chunk::Fin => Read::Fin,
+            Chunk::Blocked => Read::Blocked,
+        })
+    }
+
+    fn read_chunk(
+        &mut self,
+        h: ConnectionHandle,
+        id: StreamId,
+        max: usize,
+    ) -> Result<Chunk, Error> {
         let conn = self.conn_for(h, id, false)?;
         let mut rs = conn.recv_stream(sid(id));
         let mut chunks = rs.read(true).map_err(|_| Error::UnknownStream)?;
-        let r = match chunks.next(buf.len()) {
-            Ok(Some(chunk)) => {
-                let n = chunk.bytes.len();
-                buf[..n].copy_from_slice(&chunk.bytes);
-                Ok(Read::Data(n))
-            }
-            Ok(None) => Ok(Read::Fin),
-            Err(qp::ReadError::Blocked) => Ok(Read::Blocked),
+        let r = match chunks.next(max) {
+            // The bytes of the STREAM frame as received: no copy.
+            Ok(Some(chunk)) => Ok(Chunk::Data(chunk.bytes)),
+            Ok(None) => Ok(Chunk::Fin),
+            Err(qp::ReadError::Blocked) => Ok(Chunk::Blocked),
             Err(qp::ReadError::Reset(c)) => Err(Error::Reset(c.into_inner())),
         };
         let _ = chunks.finalize();

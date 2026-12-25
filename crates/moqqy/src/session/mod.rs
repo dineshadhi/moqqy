@@ -65,7 +65,7 @@ use crate::message::{
     PublishOk, RequestError, RequestOk, RequestUpdate, Setup, Subscribe, SubscribeNamespace,
     SubscribeOk, SubscribeTracks, TrackStatus,
 };
-use crate::quic::{ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
+use crate::quic::{Chunk, ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
 use bytes::{Buf, Bytes};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -756,7 +756,7 @@ impl Session {
             TransportEvent::StreamsAvailable(_) => {}
             TransportEvent::DatagramReceived => {
                 while let Some(d) = self.transport.recv_datagram(ep) {
-                    let dg = Datagram::decode(&d).map_err(|e| format!("bad datagram: {e}"))?;
+                    let dg = Datagram::decode_bytes(d).map_err(|e| format!("bad datagram: {e}"))?;
                     let (payload, status) = match dg.content {
                         DatagramContent::Payload(p) => (p, None),
                         DatagramContent::Status(s) => (Bytes::new(), Some(s)),
@@ -978,17 +978,18 @@ impl Session {
     }
 
     fn read_data(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        // Straight from the transport into the stream's decoder; flow
-        // control bounds how much can be waiting.
+        // Straight from the transport into the stream's decoder, as the
+        // chunks QUIC received: payloads are slices of them, not copies.
+        // Flow control bounds how much can be waiting.
         let fin = loop {
-            let read = self.transport.read(ep, id, &mut self.scratch);
+            let read = self.transport.read_chunk(ep, id, READ_CHUNK);
             let Some(d) = self.data_in.get_mut(&id) else {
                 return Ok(());
             };
             match read {
-                Ok(Read::Data(n)) => d.dec.push(&self.scratch[..n]),
-                Ok(Read::Fin) => break true,
-                Ok(Read::Blocked) => break false,
+                Ok(Chunk::Data(b)) => d.dec.push_bytes(b),
+                Ok(Chunk::Fin) => break true,
+                Ok(Chunk::Blocked) => break false,
                 Err(_) => {
                     // A reset data stream just ends; objects already seen stand.
                     self.data_stream_ended(id);

@@ -231,6 +231,18 @@ pub enum Read {
     Blocked,
 }
 
+/// Result of [`Endpoint::read_chunk`]: stream data without a copy where the
+/// QUIC stack allows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chunk {
+    /// The next bytes of the stream, in order.
+    Data(Bytes),
+    /// The stream ended cleanly; nothing more will arrive.
+    Fin,
+    /// Nothing to read right now.
+    Blocked,
+}
+
 /// What a backend implements. [`Endpoint`] is a thin wrapper over it.
 pub(crate) trait EndpointImpl: Send {
     fn connect(
@@ -257,6 +269,12 @@ pub(crate) trait EndpointImpl: Send {
     fn finish(&mut self, conn: ConnectionHandle, id: StreamId) -> Result<(), Error>;
     fn read(&mut self, conn: ConnectionHandle, id: StreamId, buf: &mut [u8])
         -> Result<Read, Error>;
+    fn read_chunk(
+        &mut self,
+        conn: ConnectionHandle,
+        id: StreamId,
+        max: usize,
+    ) -> Result<Chunk, Error>;
     fn reset(&mut self, conn: ConnectionHandle, id: StreamId, code: u64) -> Result<(), Error>;
     fn stop(&mut self, conn: ConnectionHandle, id: StreamId, code: u64) -> Result<(), Error>;
     fn send_datagram(&mut self, conn: ConnectionHandle, data: Bytes) -> Result<(), Error>;
@@ -421,6 +439,18 @@ impl Endpoint {
         buf: &mut [u8],
     ) -> Result<Read, Error> {
         self.inner.read(conn, id, buf)
+    }
+
+    /// Reads the next stream data in order as shared bytes, at most `max`
+    /// of them. quinn hands over the bytes it received without copying
+    /// them; quiche copies them once.
+    pub fn read_chunk(
+        &mut self,
+        conn: ConnectionHandle,
+        id: StreamId,
+        max: usize,
+    ) -> Result<Chunk, Error> {
+        self.inner.read_chunk(conn, id, max)
     }
 
     /// Abandons the sending side of a stream (RESET_STREAM).

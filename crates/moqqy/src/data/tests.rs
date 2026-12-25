@@ -328,3 +328,83 @@ fn datagram_golden_and_errors() {
     assert!(Datagram::decode(&[0x2c, 1, 2, 4, 9]).is_err());
     assert!(Datagram::decode(&[0x0c, 1]).is_err());
 }
+
+/// A stream fed one byte per chunk decodes like one fed in a single
+/// chunk: headers that straddle chunks are joined.
+#[test]
+fn byte_at_a_time_chunks_decode_the_same() {
+    let header = SubgroupHeader::new(9, 4, 1, 7);
+    let mut wire = Vec::new();
+    let mut enc = SubgroupEncoder::new(&header, &mut wire).unwrap();
+    for (id, payload) in [(0u64, &b"hello"[..]), (3, &b"world!"[..])] {
+        enc.object(id, &Kvps::new(), payload.len() as u64, &mut wire)
+            .unwrap();
+        wire.extend_from_slice(payload);
+    }
+    let decode = |chunks: Vec<Bytes>| {
+        let mut d = DataStreamDecoder::new();
+        for c in chunks {
+            d.push_bytes(c);
+        }
+        d.finish();
+        let mut out = Vec::new();
+        let mut payload = Vec::new();
+        while let Some(ev) = d.poll().unwrap() {
+            match ev {
+                DataEvent::Payload(p) => payload.extend_from_slice(&p),
+                DataEvent::ObjectEnd => out.push(DataEvent::Payload(Bytes::from(std::mem::take(
+                    &mut payload,
+                )))),
+                other => out.push(other),
+            }
+        }
+        assert!(d.is_done());
+        out
+    };
+    let whole = decode(vec![Bytes::from(wire.clone())]);
+    let bytes = decode(wire.iter().map(|b| Bytes::copy_from_slice(&[*b])).collect());
+    assert_eq!(whole, bytes);
+    assert_eq!(whole.len(), 5);
+}
+
+/// A payload that arrives in its own chunk is handed out as a slice of
+/// that chunk, not a copy.
+#[test]
+fn payloads_are_slices_of_the_chunks_they_came_in() {
+    let header = SubgroupHeader::new(1, 0, 0, 128);
+    let mut wire = Vec::new();
+    let mut enc = SubgroupEncoder::new(&header, &mut wire).unwrap();
+    let payload = Bytes::from(vec![7u8; 4096]);
+    enc.object(0, &Kvps::new(), payload.len() as u64, &mut wire)
+        .unwrap();
+    let mut d = DataStreamDecoder::new();
+    d.push_bytes(Bytes::from(wire));
+    d.push_bytes(payload.clone());
+    assert!(matches!(d.poll().unwrap(), Some(DataEvent::Subgroup(_))));
+    assert!(matches!(d.poll().unwrap(), Some(DataEvent::Object(_))));
+    let Some(DataEvent::Payload(p)) = d.poll().unwrap() else {
+        panic!("payload expected");
+    };
+    assert_eq!(p.as_ptr(), payload.as_ptr());
+    assert_eq!(p.len(), payload.len());
+}
+
+#[test]
+fn datagram_payloads_are_slices() {
+    let d = Datagram {
+        track_alias: 3,
+        group_id: 1,
+        object_id: 2,
+        publisher_priority: Some(5),
+        properties: Kvps::new(),
+        end_of_group: false,
+        content: DatagramContent::Payload(Bytes::from_static(b"frame")),
+    };
+    let wire = Bytes::from(d.to_vec().unwrap());
+    let back = Datagram::decode_bytes(wire.clone()).unwrap();
+    assert_eq!(back, d);
+    let DatagramContent::Payload(p) = &back.content else {
+        unreachable!()
+    };
+    assert_eq!(p.as_ptr(), wire[wire.len() - 5..].as_ptr());
+}

@@ -1259,3 +1259,68 @@ fn ended_requests_return_their_stream_credit() {
         }
     });
 }
+
+/// Throughput of large objects over raw QUIC, for comparing receive paths:
+/// `cargo test --release -p moqqy --test session receive_throughput -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn receive_throughput() {
+    for backend in Backend::all() {
+        let mut m = Moq::new(backend, backend, Mode::Quic);
+        let rid =
+            m.c.subscribe(&mut m.lo.a, ns(), "video", Kvps::new())
+                .unwrap();
+        m.run(|m| {
+            m.sev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeRequested { .. }))
+        });
+        let lo = &mut m.lo;
+        m.s.as_mut()
+            .unwrap()
+            .accept_subscribe(&mut lo.b, rid, 1, None, Kvps::new())
+            .unwrap();
+        m.run(|m| {
+            m.cev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::SubscribeOk { .. }))
+        });
+        let lo = &mut m.lo;
+        let st =
+            m.s.as_mut()
+                .unwrap()
+                .open_subgroup(&mut lo.b, &SubgroupHeader::new(1, 0, 0, 128))
+                .unwrap();
+        let payload = Bytes::from(vec![0xab; 256 * 1024]);
+        let (total, mut sent, mut got) = (200u64, 0u64, 0u64);
+        let started = std::time::Instant::now();
+        while got < total {
+            while sent < total {
+                let lo = &mut m.lo;
+                match m.s.as_mut().unwrap().write_object_bytes(
+                    &mut lo.b,
+                    st,
+                    sent,
+                    &Kvps::new(),
+                    payload.clone(),
+                ) {
+                    Ok(()) => sent += 1,
+                    Err(_) => break,
+                }
+            }
+            m.pump();
+            got += m
+                .cev
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::Object(_)))
+                .count() as u64;
+            m.cev.clear();
+            m.lo.step();
+        }
+        let secs = started.elapsed().as_secs_f64();
+        eprintln!(
+            "{backend:?}: {:.0} MB/s",
+            (total * payload.len() as u64) as f64 / secs / 1e6
+        );
+    }
+}

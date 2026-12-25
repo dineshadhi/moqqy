@@ -2,7 +2,7 @@
 //! WebTransport session (ALPN `h3`, subprotocol `moqt-18`). Both look the
 //! same to the MoQT session.
 
-use crate::quic::{self, ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
+use crate::quic::{self, Chunk, ConnectionHandle, Dir, Endpoint, Event, Read, StreamId};
 use crate::wt::{h3::ConnectRequest, WtConnection, WtError, WtEvent};
 use bytes::Bytes;
 use std::time::Instant;
@@ -262,6 +262,19 @@ impl Transport {
         match self {
             Transport::Quic { conn, .. } => Ok(ep.read(*conn, id, buf)?),
             Transport::WebTransport(w) => Ok(w.read(ep, id, buf)?),
+        }
+    }
+
+    /// Reads the next stream data as shared bytes; see [`Endpoint::read_chunk`].
+    pub fn read_chunk(
+        &mut self,
+        ep: &mut Endpoint,
+        id: StreamId,
+        max: usize,
+    ) -> Result<Chunk, TransportError> {
+        match self {
+            Transport::Quic { conn, .. } => Ok(ep.read_chunk(*conn, id, max)?),
+            Transport::WebTransport(w) => Ok(w.read_chunk(ep, id, max)?),
         }
     }
 

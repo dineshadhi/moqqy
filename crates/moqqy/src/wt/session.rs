@@ -10,8 +10,8 @@ use super::h3::{
     self, error, frame, stream_type, Capsule, ConnectRequest, ConnectResponse, H3Error, Settings,
 };
 use super::varint;
-use crate::quic::{self, ConnectionHandle, Dir, Endpoint, Event, Read, Side, StreamId};
-use bytes::Bytes;
+use crate::quic::{self, Chunk, ConnectionHandle, Dir, Endpoint, Event, Read, Side, StreamId};
+use bytes::{Buf, Bytes};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
@@ -115,7 +115,7 @@ pub struct WtConnection {
     prefix: HashMap<StreamId, (Vec<u8>, bool)>,
     incoming: HashMap<StreamId, Incoming>,
     /// Payload bytes read while finding a stream's header.
-    leftover: HashMap<StreamId, (Vec<u8>, bool)>,
+    leftover: HashMap<StreamId, (Bytes, bool)>,
     /// Ready WebTransport streams.
     streams: HashSet<StreamId>,
     /// Peer streams that named the session before it was ready.
@@ -531,7 +531,7 @@ impl WtConnection {
         fin: bool,
     ) -> Result<(), H3Error> {
         if !data.is_empty() || fin {
-            self.leftover.insert(id, (data, fin));
+            self.leftover.insert(id, (Bytes::from(data), fin));
         }
         if self.state != State::Ready {
             self.held.push((id, sid));
@@ -820,7 +820,7 @@ impl WtConnection {
             if !data.is_empty() {
                 let n = data.len().min(buf.len());
                 buf[..n].copy_from_slice(&data[..n]);
-                data.drain(..n);
+                data.advance(n);
                 return Ok(Read::Data(n));
             }
             let fin = *fin;
@@ -830,6 +830,29 @@ impl WtConnection {
             }
         }
         Ok(ep.read(self.conn, id, buf)?)
+    }
+
+    /// Reads from a stream as shared bytes, at most `max` of them; see
+    /// [`Endpoint::read_chunk`].
+    pub fn read_chunk(
+        &mut self,
+        ep: &mut Endpoint,
+        id: StreamId,
+        max: usize,
+    ) -> Result<Chunk, WtError> {
+        self.check_stream(id)?;
+        if let Some((data, fin)) = self.leftover.get_mut(&id) {
+            if !data.is_empty() {
+                let n = data.len().min(max);
+                return Ok(Chunk::Data(data.split_to(n)));
+            }
+            let fin = *fin;
+            self.leftover.remove(&id);
+            if fin {
+                return Ok(Chunk::Fin);
+            }
+        }
+        Ok(ep.read_chunk(self.conn, id, max)?)
     }
 
     /// Abandons sending on a stream with a WebTransport error code.

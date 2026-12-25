@@ -10,9 +10,10 @@ mod fetch;
 
 pub use fetch::*;
 
-use crate::coding::{Decode, DecodeError, Encode, EncodeError, Kvps, VarInt};
+use crate::coding::{Decode, DecodeError, Encode, EncodeError, Kvps};
 use crate::message::GroupOrder;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
+use std::collections::VecDeque;
 
 /// Stream type of a FETCH response stream.
 pub const FETCH_HEADER: u64 = 0x05;
@@ -261,10 +262,101 @@ enum State {
     Failed,
 }
 
+/// The bytes a [`DataStreamDecoder`] holds: the chunks as they arrived.
+///
+/// Payloads are cut straight out of the chunks, so an object's bytes are
+/// not copied on their way through. Only a header that straddles two
+/// chunks is joined into one, growing geometrically so a long header is
+/// copied a bounded number of times.
+#[derive(Debug, Default)]
+struct Chunks {
+    queue: VecDeque<Bytes>,
+    len: usize,
+}
+
+impl Chunks {
+    fn push(&mut self, b: Bytes) {
+        if !b.is_empty() {
+            self.len += b.len();
+            self.queue.push_back(b);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Runs `f` on the buffered bytes from the front. On success the bytes
+    /// it read are consumed. A short read with more chunks waiting joins
+    /// the front chunks and tries again; with none, it is `Ok(None)`.
+    fn parse<T>(
+        &mut self,
+        mut f: impl FnMut(&mut &[u8]) -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, DecodeError> {
+        loop {
+            let Some(front) = self.queue.front() else {
+                return Ok(None);
+            };
+            let mut view = &front[..];
+            match f(&mut view) {
+                Ok(v) => {
+                    let used = front.len() - view.len();
+                    self.advance(used);
+                    return Ok(Some(v));
+                }
+                Err(DecodeError::Short) if self.queue.len() > 1 => self.join_front(),
+                Err(DecodeError::Short) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Joins the front chunk with those after it until it has at least
+    /// doubled, or every chunk is in it.
+    fn join_front(&mut self) {
+        let first = self.queue.pop_front().expect("a front chunk");
+        let target = first.len().saturating_mul(2);
+        let mut joined = BytesMut::from(&first[..]);
+        while joined.len() < target || joined.len() == first.len() {
+            let Some(next) = self.queue.pop_front() else {
+                break;
+            };
+            joined.extend_from_slice(&next);
+        }
+        self.queue.push_front(joined.freeze());
+    }
+
+    fn advance(&mut self, mut n: usize) {
+        self.len -= n;
+        while n > 0 {
+            let front = self.queue.front_mut().expect("advance within the buffer");
+            if front.len() <= n {
+                n -= front.len();
+                self.queue.pop_front();
+            } else {
+                front.advance(n);
+                n = 0;
+            }
+        }
+    }
+
+    /// Up to `max` bytes from the front chunk, without copying.
+    fn take(&mut self, max: usize) -> Option<Bytes> {
+        let front = self.queue.front_mut()?;
+        let b = if front.len() <= max {
+            self.queue.pop_front().expect("front chunk")
+        } else {
+            front.split_to(max)
+        };
+        self.len -= b.len();
+        Some(b)
+    }
+}
+
 /// Sans-io decoder for one incoming unidirectional data stream.
 #[derive(Debug)]
 pub struct DataStreamDecoder {
-    buf: BytesMut,
+    buf: Chunks,
     state: State,
     fin: bool,
 }
@@ -278,15 +370,22 @@ impl Default for DataStreamDecoder {
 impl DataStreamDecoder {
     pub fn new() -> Self {
         Self {
-            buf: BytesMut::new(),
+            buf: Chunks::default(),
             state: State::Type,
             fin: false,
         }
     }
 
-    /// Adds bytes read from the stream.
+    /// Adds bytes read from the stream (copied; see
+    /// [`DataStreamDecoder::push_bytes`]).
     pub fn push(&mut self, data: &[u8]) {
-        self.buf.extend_from_slice(data);
+        self.buf.push(Bytes::copy_from_slice(data));
+    }
+
+    /// Adds bytes read from the stream without copying them. Payloads
+    /// handed out as [`DataEvent::Payload`] are slices of these.
+    pub fn push_bytes(&mut self, data: Bytes) {
+        self.buf.push(data);
     }
 
     /// Marks the end of the stream.
@@ -323,69 +422,60 @@ impl DataStreamDecoder {
         }
     }
 
-    // Decode headers through a temporary slice. A short read can consume
-    // several fields from that slice before discovering a missing field.
-    // Advance the real buffer only when the entire header is valid, so a
-    // retry starts at the same byte. Payloads are different: once the
-    // header gives their length, each available chunk can be delivered.
+    // A header is parsed from a view of the buffered bytes, and consumed
+    // only once all of it decodes, so a short read retries from the same
+    // byte. Payloads are different: once the header gives their length,
+    // each chunk that arrives can be handed out.
     fn step(&mut self) -> Result<Option<DataEvent>, DecodeError> {
-        let mut view = &self.buf[..];
         match &mut self.state {
             State::Failed => Err(DecodeError::Invalid("data stream already failed")),
             State::Type => {
-                let t = match VarInt::decode(&mut view) {
-                    Ok(t) => t.0,
-                    Err(DecodeError::Short) => return Ok(None),
-                    Err(e) => return Err(e),
-                };
-                if t == FETCH_HEADER {
-                    let request_id = match u64::decode(&mut view) {
-                        Ok(v) => v,
-                        Err(DecodeError::Short) => return Ok(None),
-                        Err(e) => return Err(e),
-                    };
-                    self.consume_to(view.len());
-                    self.state = State::Fetch(FetchRecordDecoder::new(GroupOrder::Ascending));
-                    Ok(Some(DataEvent::Fetch { request_id }))
-                } else if SubgroupHeader::is_subgroup_type(t) {
-                    let h = match SubgroupHeader::decode_after_type(t, &mut view) {
-                        Ok(h) => h,
-                        Err(DecodeError::Short) => return Ok(None),
-                        Err(e) => return Err(e),
-                    };
-                    self.consume_to(view.len());
-                    self.state = State::Subgroup {
-                        has_properties: h.has_properties,
-                        prev: None,
-                    };
-                    Ok(Some(DataEvent::Subgroup(h)))
-                } else {
-                    Err(DecodeError::UnknownStreamType(t))
-                }
+                let header = self.buf.parse(|view| {
+                    let t = u64::decode(view)?;
+                    if t == FETCH_HEADER {
+                        Ok(Err(u64::decode(view)?))
+                    } else if SubgroupHeader::is_subgroup_type(t) {
+                        Ok(Ok(SubgroupHeader::decode_after_type(t, view)?))
+                    } else {
+                        Err(DecodeError::UnknownStreamType(t))
+                    }
+                })?;
+                Ok(header.map(|h| match h {
+                    Err(request_id) => {
+                        self.state = State::Fetch(FetchRecordDecoder::new(GroupOrder::Ascending));
+                        DataEvent::Fetch { request_id }
+                    }
+                    Ok(h) => {
+                        self.state = State::Subgroup {
+                            has_properties: h.has_properties,
+                            prev: None,
+                        };
+                        DataEvent::Subgroup(h)
+                    }
+                }))
             }
             State::Subgroup {
                 has_properties,
                 prev,
             } => {
-                let res = (|| {
-                    let delta = u64::decode(&mut view)?;
-                    let properties = if *has_properties {
-                        Kvps::decode_length_prefixed(&mut view)?
+                let has_properties = *has_properties;
+                let Some((delta, properties, payload_len, status)) = self.buf.parse(|view| {
+                    let delta = u64::decode(view)?;
+                    let properties = if has_properties {
+                        Kvps::decode_length_prefixed(view)?
                     } else {
                         Kvps::new()
                     };
-                    let payload_len = u64::decode(&mut view)?;
+                    let payload_len = u64::decode(view)?;
                     let status = if payload_len == 0 {
-                        Some(ObjectStatus::from_u64(u64::decode(&mut view)?)?)
+                        Some(ObjectStatus::from_u64(u64::decode(view)?)?)
                     } else {
                         None
                     };
                     Ok((delta, properties, payload_len, status))
-                })();
-                let (delta, properties, payload_len, status) = match res {
-                    Ok(v) => v,
-                    Err(DecodeError::Short) => return Ok(None),
-                    Err(e) => return Err(e),
+                })?
+                else {
+                    return Ok(None);
                 };
                 let object_id = match *prev {
                     None => delta,
@@ -395,15 +485,7 @@ impl DataStreamDecoder {
                         .ok_or(DecodeError::Invalid("object id overflow"))?,
                 };
                 *prev = Some(object_id);
-                let rest = view.len();
-                if payload_len > 0 {
-                    let then = std::mem::replace(&mut self.state, State::Failed);
-                    self.state = State::Payload {
-                        remaining: payload_len,
-                        then: Box::new(then),
-                    };
-                }
-                self.consume_to(rest);
+                self.start_payload(payload_len);
                 Ok(Some(DataEvent::Object(ObjectHeader {
                     object_id,
                     properties,
@@ -412,22 +494,12 @@ impl DataStreamDecoder {
                 })))
             }
             State::Fetch(dec) => {
-                let rec = match dec.decode(&mut view) {
-                    Ok(r) => r,
-                    Err(DecodeError::Short) => return Ok(None),
-                    Err(e) => return Err(e),
+                let Some(rec) = self.buf.parse(|view| dec.decode(view))? else {
+                    return Ok(None);
                 };
-                let rest = view.len();
                 if let FetchRecord::Object(o) = &rec {
-                    if o.payload_len > 0 {
-                        let then = std::mem::replace(&mut self.state, State::Failed);
-                        self.state = State::Payload {
-                            remaining: o.payload_len,
-                            then: Box::new(then),
-                        };
-                    }
+                    self.start_payload(o.payload_len);
                 }
-                self.consume_to(rest);
                 Ok(Some(DataEvent::FetchRecord(rec)))
             }
             State::Payload { remaining, .. } => {
@@ -440,20 +512,25 @@ impl DataStreamDecoder {
                     self.state = *then;
                     return Ok(Some(DataEvent::ObjectEnd));
                 }
-                if self.buf.is_empty() {
+                let max = usize::try_from(*remaining).unwrap_or(usize::MAX);
+                let Some(chunk) = self.buf.take(max) else {
                     return Ok(None);
-                }
-                let n = (*remaining).min(self.buf.len() as u64) as usize;
-                *remaining -= n as u64;
-                Ok(Some(DataEvent::Payload(self.buf.split_to(n).freeze())))
+                };
+                *remaining -= chunk.len() as u64;
+                Ok(Some(DataEvent::Payload(chunk)))
             }
         }
     }
 
-    /// Drops the bytes that were parsed, leaving `rest` bytes.
-    fn consume_to(&mut self, rest: usize) {
-        let used = self.buf.len() - rest;
-        self.buf.advance(used);
+    /// After an object header: its payload comes next, if it has one.
+    fn start_payload(&mut self, len: u64) {
+        if len > 0 {
+            let then = std::mem::replace(&mut self.state, State::Failed);
+            self.state = State::Payload {
+                remaining: len,
+                then: Box::new(then),
+            };
+        }
     }
 }
 
@@ -524,17 +601,30 @@ impl Datagram {
         Ok(v)
     }
 
-    /// Decodes a whole datagram.
+    /// Decodes a whole datagram, copying its payload.
     pub fn decode(data: &[u8]) -> Result<Self, DecodeError> {
-        let mut b = data;
-        let r = Self::decode_inner(&mut b);
+        Self::decode_bytes(Bytes::copy_from_slice(data))
+    }
+
+    /// Decodes a whole datagram; the payload is a slice of `data`, with no
+    /// copy.
+    pub fn decode_bytes(data: Bytes) -> Result<Self, DecodeError> {
+        let mut b = &data[..];
+        let r = Self::decode_inner(&mut b).map(|(mut d, rest)| {
+            if let DatagramContent::Payload(p) = &mut d.content {
+                *p = data.slice(data.len() - rest..);
+            }
+            d
+        });
         r.map_err(|e| match e {
             DecodeError::Short => DecodeError::Invalid("datagram too short"),
             e => e,
         })
     }
 
-    fn decode_inner(b: &mut &[u8]) -> Result<Self, DecodeError> {
+    /// The datagram with an empty payload, and how many bytes the payload
+    /// takes at the end.
+    fn decode_inner(b: &mut &[u8]) -> Result<(Self, usize), DecodeError> {
         let t = u64::decode(b)?;
         let valid = t <= 0x0f || matches!(t, 0x20 | 0x21 | 0x24 | 0x25 | 0x28 | 0x29 | 0x2c | 0x2d);
         if !valid {
@@ -564,9 +654,10 @@ impl Datagram {
             }
             DatagramContent::Status(s)
         } else {
-            DatagramContent::Payload(Bytes::copy_from_slice(b))
+            DatagramContent::Payload(Bytes::new())
         };
-        Ok(Self {
+        let payload_len = b.len();
+        let d = Self {
             track_alias,
             group_id,
             object_id,
@@ -574,7 +665,8 @@ impl Datagram {
             properties,
             end_of_group: t & 0x02 != 0,
             content,
-        })
+        };
+        Ok((d, payload_len))
     }
 }
 
