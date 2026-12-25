@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 const CID_LEN: usize = 16;
 const MAX_UDP: usize = 1452;
+/// The largest QUIC datagram payload quiche can hand over.
+const MAX_DATAGRAM: usize = 65536;
 
 struct Conn {
     conn: quiche::Connection,
@@ -20,6 +22,8 @@ struct Conn {
     cids: Vec<Vec<u8>>,
     established: bool,
     closed: bool,
+    /// Peer streams we have sent `StreamOpened` for and that can still
+    /// bring data. Dropped once the peer's end has been read.
     known: HashSet<u64>,
     blocked: HashSet<u64>,
     stopped: HashSet<u64>,
@@ -44,6 +48,9 @@ pub(crate) struct QuicheEndpoint {
     responses: VecDeque<(SocketAddr, Vec<u8>)>,
     events: VecDeque<(ConnectionHandle, Event)>,
     recv_buf: Vec<u8>,
+    /// Reused for each received datagram, which is then copied out at its
+    /// own size.
+    dgram_buf: Vec<u8>,
 }
 
 fn cfg_err(e: impl fmt::Display) -> Error {
@@ -97,6 +104,7 @@ impl QuicheEndpoint {
             responses: VecDeque::new(),
             events: VecDeque::new(),
             recv_buf: Vec::new(),
+            dgram_buf: vec![0; MAX_DATAGRAM],
         }
     }
 
@@ -274,6 +282,19 @@ impl QuicheEndpoint {
     }
 }
 
+impl Conn {
+    /// The peer's end of a stream has been read (FIN or reset). Once quiche
+    /// agrees nothing more can arrive, its bookkeeping goes, so a long-lived
+    /// connection does not grow with every stream it has carried.
+    fn read_ended(&mut self, id: u64) {
+        self.notified.remove(&id);
+        if self.conn.stream_finished(id) {
+            self.known.remove(&id);
+            self.fin_pending.remove(&id);
+        }
+    }
+}
+
 fn close_reason(remote: bool, e: &quiche::ConnectionError) -> CloseReason {
     let reason = Bytes::copy_from_slice(&e.reason);
     if e.is_app {
@@ -385,9 +406,9 @@ impl EndpointImpl for QuicheEndpoint {
             });
         }
         let hs: Vec<u64> = self.conns.keys().copied().collect();
+        // Sized once: quiche writes the packet over whatever is there.
+        buf.resize(MAX_UDP, 0);
         for h in hs {
-            buf.clear();
-            buf.resize(MAX_UDP, 0);
             let r = self.conns.get_mut(&h)?.conn.send(buf);
             match r {
                 Ok((n, info)) => {
@@ -470,7 +491,6 @@ impl EndpointImpl for QuicheEndpoint {
         }
         let id = *next;
         *next += 4;
-        c.known.insert(id);
         // quiche creates a stream when it is first written to. Create it now
         // so the stream limit counts it at once.
         let _ = c.conn.stream_priority(id, 127, true);
@@ -525,7 +545,7 @@ impl EndpointImpl for QuicheEndpoint {
         };
         let c = self.conn(h)?;
         if c.fin_pending.remove(&id.0) {
-            c.notified.remove(&id.0);
+            c.read_ended(id.0);
             return Ok(Read::Fin);
         }
         let r = match c.conn.stream_recv(id.0, buf) {
@@ -546,13 +566,19 @@ impl EndpointImpl for QuicheEndpoint {
             }
             Err(_) => Err(Error::UnknownStream),
         };
-        c.notified.remove(&id.0);
+        match r {
+            Ok(Read::Fin) | Err(Error::Reset(_)) => c.read_ended(id.0),
+            _ => {
+                c.notified.remove(&id.0);
+            }
+        }
         r
     }
 
     fn reset(&mut self, h: ConnectionHandle, id: StreamId, code: u64) -> Result<(), Error> {
         let c = self.conn(h)?;
         c.blocked.remove(&id.0);
+        c.stopped.remove(&id.0);
         match c.conn.stream_shutdown(id.0, quiche::Shutdown::Write, code) {
             Ok(()) | Err(quiche::Error::Done) => Ok(()),
             Err(_) => Err(Error::UnknownStream),
@@ -578,13 +604,15 @@ impl EndpointImpl for QuicheEndpoint {
     }
 
     fn recv_datagram(&mut self, h: ConnectionHandle) -> Option<Bytes> {
-        let c = self.conn(h).ok()?;
-        let mut buf = vec![0u8; 65536];
-        match c.conn.dgram_recv(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                Some(Bytes::from(buf))
-            }
+        let buf = &mut self.dgram_buf;
+        let c = match self.conns.get_mut(&h.0) {
+            Some(c) if !c.closed => c,
+            _ => return None,
+        };
+        match c.conn.dgram_recv(buf) {
+            // Copied at its own size: a Bytes made from the whole buffer
+            // would keep 64 KiB alive for every datagram.
+            Ok(n) => Some(Bytes::copy_from_slice(&buf[..n])),
             Err(_) => {
                 c.dgram_notified = false;
                 None
@@ -631,5 +659,83 @@ impl EndpointImpl for QuicheEndpoint {
                 }),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::{CertificateParams, KeyPair};
+    use rustls_pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    /// The per-stream sets shrink back once each stream's data is read,
+    /// rather than growing with every stream a connection carries.
+    #[test]
+    fn finished_streams_leave_no_bookkeeping() {
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let alpn = vec![b"test".to_vec()];
+        let mut cc = ClientConfig::with_roots(alpn.clone(), Vec::new());
+        cc.skip_verify = true;
+        let sc = ServerConfig::new(
+            alpn,
+            vec![cert.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+        );
+        let ca: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let sa: SocketAddr = "127.0.0.1:4433".parse().unwrap();
+        let mut a = QuicheEndpoint::client(ca, cc).unwrap();
+        let mut b = QuicheEndpoint::server(sa, sc).unwrap();
+        let now = Instant::now();
+        let client = a.connect(now, sa, "localhost").unwrap();
+        let (mut out, mut buf) = (Vec::new(), [0u8; 64]);
+        let (mut server, mut opened, mut ended) = (None, 0, 0);
+        for _ in 0..1000 {
+            let mut moved = false;
+            while let Some(t) = a.poll_transmit(now, &mut out) {
+                b.handle_datagram(now, ca, &out[..t.len]);
+                moved = true;
+            }
+            while let Some(t) = b.poll_transmit(now, &mut out) {
+                a.handle_datagram(now, sa, &out[..t.len]);
+                moved = true;
+            }
+            while let Some((h, e)) = a.poll_event() {
+                if e == Event::Connected && h == client {
+                    for _ in 0..50 {
+                        let id = a.open_stream(client, Dir::Uni).unwrap().unwrap();
+                        assert_eq!(a.write(client, id, b"hello", true).unwrap(), 5);
+                        opened += 1;
+                    }
+                }
+            }
+            while let Some((h, e)) = b.poll_event() {
+                server = Some(h);
+                if let Event::Readable(id) = e {
+                    loop {
+                        match b.read(h, id, &mut buf).unwrap() {
+                            Read::Data(_) => {}
+                            Read::Fin => {
+                                ended += 1;
+                                break;
+                            }
+                            Read::Blocked => break,
+                        }
+                    }
+                }
+            }
+            if ended == 50 || !moved {
+                break;
+            }
+        }
+        assert_eq!((opened, ended), (50, 50));
+        let c = &b.conns[&server.unwrap().0];
+        assert!(c.known.is_empty(), "known: {}", c.known.len());
+        assert!(c.notified.is_empty(), "notified: {}", c.notified.len());
+        assert!(c.fin_pending.is_empty());
+        assert!(a.conns[&client.0].known.is_empty());
     }
 }

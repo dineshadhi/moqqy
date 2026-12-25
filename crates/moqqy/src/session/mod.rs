@@ -422,6 +422,21 @@ struct ReqStream {
     outgoing_updates: VecDeque<u64>,
 }
 
+impl ReqStream {
+    fn new(request_id: Option<u64>, kind: ReqKind) -> ReqStream {
+        ReqStream {
+            request_id,
+            kind,
+            inbuf: Vec::new(),
+            answered: false,
+            done: false,
+            peer_ended: false,
+            incoming_updates: VecDeque::new(),
+            outgoing_updates: VecDeque::new(),
+        }
+    }
+}
+
 /// Bytes queued on one stream, kept as the chunks they were sent in so a
 /// partial write never moves the rest of the queue.
 #[derive(Debug, Default)]
@@ -687,13 +702,9 @@ impl Session {
                 continue;
             };
             let gone = r.peer_ended;
-            let rid = r.request_id;
             self.finish(ep, id);
             if gone {
-                self.requests.remove(&id);
-                if let Some(rid) = rid {
-                    self.by_request.remove(&rid);
-                }
+                self.drop_request(id);
             }
         }
         self.release_done();
@@ -728,19 +739,8 @@ impl Session {
                 if id.is_uni() {
                     self.pending_uni.insert(id, Vec::new());
                 } else {
-                    self.requests.insert(
-                        id,
-                        ReqStream {
-                            request_id: None,
-                            kind: ReqKind::Unknown,
-                            inbuf: Vec::new(),
-                            answered: false,
-                            done: false,
-                            peer_ended: false,
-                            incoming_updates: VecDeque::new(),
-                            outgoing_updates: VecDeque::new(),
-                        },
-                    );
+                    self.requests
+                        .insert(id, ReqStream::new(None, ReqKind::Unknown));
                 }
                 self.on_readable(ep, id)?;
             }
@@ -853,7 +853,25 @@ impl Session {
         if self.requests.contains_key(&id) {
             return self.read_request(ep, id);
         }
+        self.drain(ep, id);
         Ok(())
+    }
+
+    /// Reads and drops what arrives on a stream the session no longer
+    /// tracks, such as a request it has already answered and forgotten.
+    /// QUIC frees a stream, and gives the peer its stream credit back, only
+    /// once both directions are over, so the peer's end must still be read.
+    fn drain(&mut self, ep: &mut Endpoint, id: StreamId) {
+        loop {
+            match self.transport.read(ep, id, &mut self.scratch) {
+                Ok(Read::Data(_)) => {}
+                Ok(Read::Blocked) => return,
+                Ok(Read::Fin) | Err(_) => {
+                    self.transport.forget(id);
+                    return;
+                }
+            }
+        }
     }
 
     /// Reads everything available into `buf`; returns true at FIN, and an
@@ -988,6 +1006,7 @@ impl Session {
         let mut got = Vec::new();
         let mut fetched = Vec::new();
         let mut failed = None;
+        let mut unwanted = false;
         loop {
             let ev = match d.dec.poll() {
                 Ok(Some(ev)) => ev,
@@ -1041,12 +1060,14 @@ impl Session {
                     }
                 }
                 DataEvent::Fetch { request_id } => {
-                    // A response to a FETCH we no longer wait for is read
-                    // and dropped.
-                    if let Some(order) = self.fetches_in.get(&request_id) {
-                        d.dec.set_fetch_order(*order);
-                        d.fetch = Some(request_id);
-                    }
+                    let Some(order) = self.fetches_in.get(&request_id) else {
+                        // A response to a FETCH we no longer wait for: ask
+                        // the peer to stop rather than download it.
+                        unwanted = true;
+                        break;
+                    };
+                    d.dec.set_fetch_order(*order);
+                    d.fetch = Some(request_id);
                 }
                 DataEvent::FetchRecord(rec) => {
                     let Some(rid) = d.fetch else { continue };
@@ -1084,6 +1105,13 @@ impl Session {
             self.data_stream_ended(id);
             let _ = self.transport.stop(ep, id, 0);
             return Err(reason);
+        }
+        if unwanted {
+            self.data_in.remove(&id);
+            let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
+            // What is already on its way is read and dropped.
+            self.drain(ep, id);
+            return Ok(());
         }
         if fin || self.data_in.get(&id).is_some_and(|d| d.dec.is_done()) {
             self.data_stream_ended(id);
@@ -1773,7 +1801,7 @@ impl Session {
                     o.chunks.pop_front();
                     if fin {
                         self.discard_output(id);
-                        self.transport.forget_writer(id);
+                        self.writer_done(id);
                         return;
                     }
                 }
@@ -1786,7 +1814,28 @@ impl Session {
         if o.fin {
             let _ = self.transport.finish(ep, id);
             self.discard_output(id);
-            self.transport.forget_writer(id);
+            self.writer_done(id);
+        }
+    }
+
+    /// Our side of `id` has ended. A unidirectional stream of ours is then
+    /// over; a request stream is over once the request is forgotten too.
+    fn writer_done(&mut self, id: StreamId) {
+        if id.is_uni() || !self.requests.contains_key(&id) {
+            self.transport.forget(id);
+        }
+    }
+
+    /// Forgets a request whose answer has been queued with a FIN. The
+    /// transport keeps the stream until that FIN is written.
+    fn drop_request(&mut self, id: StreamId) {
+        if let Some(r) = self.requests.remove(&id) {
+            if let Some(rid) = r.request_id {
+                self.by_request.remove(&rid);
+            }
+        }
+        if !self.out.contains_key(&id) {
+            self.transport.forget(id);
         }
     }
 
@@ -1822,19 +1871,7 @@ impl Session {
         let rid = self.next_request_id;
         self.next_request_id += 2;
         let bytes = build(rid).to_vec()?;
-        self.requests.insert(
-            id,
-            ReqStream {
-                request_id: Some(rid),
-                kind,
-                inbuf: Vec::new(),
-                answered: false,
-                done: false,
-                peer_ended: false,
-                incoming_updates: VecDeque::new(),
-                outgoing_updates: VecDeque::new(),
-            },
-        );
+        self.requests.insert(id, ReqStream::new(Some(rid), kind));
         self.by_request.insert(rid, id);
         self.send(ep, id, bytes, false);
         Ok(rid)
@@ -2027,22 +2064,38 @@ impl Session {
         record: &FetchRecord,
         payload: &[u8],
     ) -> Result<(), SessionError> {
+        self.write_fetch_bytes(ep, request_id, record, Bytes::copy_from_slice(payload))
+    }
+
+    /// [`Session::write_fetch`] with a shared payload, which is queued
+    /// without being copied, as [`Session::write_object_bytes`] does.
+    pub fn write_fetch_bytes(
+        &mut self,
+        ep: &mut Endpoint,
+        request_id: u64,
+        record: &FetchRecord,
+        payload: Bytes,
+    ) -> Result<(), SessionError> {
         let (stream, enc) = self
             .fetches_out
             .get_mut(&request_id)
             .ok_or(SessionError::UnknownRequest(request_id))?;
         let stream = *stream;
-        let mut buf = Vec::with_capacity(payload.len() + 16);
+        let mut header = Vec::with_capacity(16);
         match record {
             FetchRecord::Object(o) => {
                 let mut o = o.clone();
                 o.payload_len = payload.len() as u64;
-                enc.encode(&FetchRecord::Object(o), &mut buf)?;
-                buf.extend_from_slice(payload);
+                enc.encode(&FetchRecord::Object(o), &mut header)?;
             }
-            other => enc.encode(other, &mut buf)?,
+            other => enc.encode(other, &mut header)?,
         }
-        self.send(ep, stream, buf, false);
+        // Header and payload are queued together, then flushed, in order.
+        self.queue_output(stream, Bytes::from(header), false);
+        if matches!(record, FetchRecord::Object(_)) {
+            self.queue_output(stream, payload, false);
+        }
+        self.flush(ep, stream);
         Ok(())
     }
 
@@ -2475,8 +2528,8 @@ impl Session {
     }
 
     fn forget_request(&mut self, ep: &mut Endpoint, rid: u64) {
-        if let Some(id) = self.by_request.remove(&rid) {
-            self.requests.remove(&id);
+        if let Some(id) = self.by_request.get(&rid).copied() {
+            self.drop_request(id);
         }
         // A FETCH refused partway: its response stream ends without a FIN.
         if let Some((stream, _)) = self.fetches_out.remove(&rid) {
@@ -2651,19 +2704,9 @@ mod tests {
                     SessionConfig::default(),
                 );
                 let id = StreamId(0);
-                session.requests.insert(
-                    id,
-                    ReqStream {
-                        request_id: Some(0),
-                        kind: ReqKind::Fetch,
-                        inbuf: Vec::new(),
-                        answered,
-                        done: false,
-                        peer_ended: false,
-                        incoming_updates: VecDeque::new(),
-                        outgoing_updates: VecDeque::new(),
-                    },
-                );
+                let mut req = ReqStream::new(Some(0), ReqKind::Fetch);
+                req.answered = answered;
+                session.requests.insert(id, req);
                 session.by_request.insert(0, id);
                 session.fetches_in.insert(0, GroupOrder::Ascending);
                 session.request_gone(&mut ep, id, reset);

@@ -522,8 +522,8 @@ impl Publisher {
     /// SUBSCRIBE or by [`Publisher::push`].
     pub fn is_subscribed(&self, session: SessionId, track: &[u8]) -> bool {
         self.subs
-            .iter()
-            .any(|((s, _), sub)| *s == session && sub.track == track)
+            .range((session, 0)..=(session, u64::MAX))
+            .any(|(_, sub)| sub.track == track)
     }
 
     /// The track of a subscription a session holds, and where a joining
@@ -746,7 +746,8 @@ impl Publisher {
                     properties: o.properties.clone(),
                     payload_len: o.payload.len() as u64,
                 });
-                s.write_fetch(ep, request_id, &record, &o.payload).ok();
+                s.write_fetch_bytes(ep, request_id, &record, o.payload.clone())
+                    .ok();
             }
         }
         s.finish_fetch(ep, request_id).ok();

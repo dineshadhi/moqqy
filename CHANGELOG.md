@@ -7,6 +7,32 @@ break the API).
 
 ## [Unreleased]
 
+### Fixed
+
+- A session no longer runs out of streams after a few hundred requests.
+  When a request ended on our side first (refused, PUBLISH_DONE, a FETCH
+  or track status answered), the peer's FIN on that stream was never read,
+  so QUIC kept the stream open and never gave the peer its stream credit
+  back: after 256 such requests (the default `max_bidi_streams`) the peer
+  got `StreamLimit` for good. Streams the session no longer tracks are now
+  read to their end.
+- WebTransport sessions forget a request stream once both sides are done,
+  instead of keeping its state for the life of the connection.
+- quiche backend: per-stream bookkeeping is dropped once a stream's data
+  has been read, instead of growing with every stream; each received
+  datagram takes its own size in memory, not 64 KiB.
+- A FETCH response stream that arrives after its FETCH was cancelled is
+  stopped (STOP_SENDING) instead of being downloaded and thrown away.
+
+### Changed
+
+- `Session::write_fetch_bytes` queues a FETCH object's payload without
+  copying it; the relay and `Publisher` use it, as they already did for
+  subgroup objects.
+- The relay no longer allocates for each object it forwards, and
+  `Publisher::is_subscribed` looks only at the session's own
+  subscriptions.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added
