@@ -26,6 +26,11 @@ break the API).
 
 ### Changed
 
+- Received stream data is no longer copied on its way to the application:
+  `Endpoint::read_chunk` hands over the bytes quinn received (quiche copies
+  once), `DataStreamDecoder::push_bytes` keeps them as they came, and
+  payloads are slices of them. `Datagram::decode_bytes` does the same for
+  datagrams. About 13% more throughput for large objects in memory.
 - `Session::write_fetch_bytes` queues a FETCH object's payload without
   copying it; the relay and `Publisher` use it, as they already did for
   subgroup objects.

@@ -51,6 +51,8 @@ pub(crate) struct QuicheEndpoint {
     /// Reused for each received datagram, which is then copied out at its
     /// own size.
     dgram_buf: Vec<u8>,
+    /// Reused by `read_chunk`.
+    read_buf: Vec<u8>,
 }
 
 fn cfg_err(e: impl fmt::Display) -> Error {
@@ -105,6 +107,7 @@ impl QuicheEndpoint {
             events: VecDeque::new(),
             recv_buf: Vec::new(),
             dgram_buf: vec![0; MAX_DATAGRAM],
+            read_buf: Vec::new(),
         }
     }
 
@@ -572,6 +575,25 @@ impl EndpointImpl for QuicheEndpoint {
                 c.notified.remove(&id.0);
             }
         }
+        r
+    }
+
+    fn read_chunk(
+        &mut self,
+        h: ConnectionHandle,
+        id: StreamId,
+        max: usize,
+    ) -> Result<Chunk, Error> {
+        // quiche copies out of its own buffers, so read into one of ours
+        // and copy that at its own size.
+        let mut buf = std::mem::take(&mut self.read_buf);
+        buf.resize(max.min(MAX_DATAGRAM), 0);
+        let r = self.read(h, id, &mut buf).map(|r| match r {
+            Read::Data(n) => Chunk::Data(Bytes::copy_from_slice(&buf[..n])),
+            Read::Fin => Chunk::Fin,
+            Read::Blocked => Chunk::Blocked,
+        });
+        self.read_buf = buf;
         r
     }
 
