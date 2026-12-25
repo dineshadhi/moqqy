@@ -1,7 +1,7 @@
 # A simpler moqqy core: proposal
 
-Status: proposal. Phase 1 is built in the draft pull request that adds
-this file; phases 2 to 5 wait for a decision. See `design.md` for how the
+Status: proposal. Phases 1 and 2 are built (draft pull requests #79 and
+the one after it); phases 3 to 5 wait for a decision. See `design.md` for how the
 crate works today.
 
 ## Why
@@ -74,9 +74,12 @@ and both transports, and can ship on its own.
    Every exit path ends in `Stream::close_read` / `close_write`, and the
    stream is forgotten only when both are over, which removes the class of
    leak #78 fixed. Also: a counter of unanswered SUBSCRIBEs instead of
-   scanning all requests per early object, the track alias stored on the
-   request instead of searched for, and protocol errors as a typed
-   `ProtocolError { code, reason }` instead of `String`.
+   scanning all requests per early object. Built: `session/streams.rs`
+   holds the table and its lifecycle, `session/input.rs` the reading side,
+   and `session/mod.rs` the public API. Left for later: the track alias
+   stored on the request instead of searched for, an explicit request
+   phase in place of `answered` and `done`, and protocol errors as a
+   typed `ProtocolError { code, reason }` instead of `String`.
 
 3. **Typed parameters** (breaking: `coding::Value`). Add
    `Value::Location` and `Value::Namespace`, so `LARGEST_OBJECT` and
@@ -119,9 +122,5 @@ and both transports, and can ship on its own.
 - `Session::peer_request_ids` keeps every request id a peer has used for
   the life of the session. A window above the lowest unseen id would bound
   it.
-- A request the session does not serve is marked `TrackStatusAsked` to
-  reuse its shutdown path; phase 2 gives it its own role.
-- `Session::write_status` skips the backlog check that
-  `write_object_bytes` does.
 - quinn `poll_transmit` asks for one datagram at a time, so GSO batching
   is never used; worth measuring once phase 5 lands.
