@@ -293,6 +293,9 @@ fn subscribe_and_receive_a_group() {
         assert!(m.cev.iter().any(|e| matches!(e,
             SessionEvent::PublishDone { request_id: 0, status_code, stream_count: 1, reason }
                 if *status_code == publish_done::TRACK_ENDED && reason == "done")));
+        // The subscription's request and data streams are all gone on both
+        // sides once each has ended its end.
+        m.run(|m| m.c.tracked_streams() == 2 && m.s.as_ref().unwrap().tracked_streams() == 2);
     });
 }
 
@@ -1250,6 +1253,9 @@ fn ended_requests_return_their_stream_credit() {
             m.cev.clear();
             m.sev.clear();
         }
+        // Both sides are left with their two control streams and nothing
+        // from the 300 requests.
+        m.run(|m| m.c.tracked_streams() <= 2 && m.s.as_ref().unwrap().tracked_streams() <= 2);
         if let Transport::WebTransport(w) = m.s.as_ref().unwrap().transport() {
             assert!(
                 w.tracked_streams() < 8,

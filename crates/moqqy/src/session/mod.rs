@@ -416,8 +416,6 @@ struct ReqStream {
     answered: bool,
     /// Its final message was seen; the stream ending says nothing more.
     done: bool,
-    /// The peer ended its side, and the request is kept for ours.
-    peer_ended: bool,
     incoming_updates: VecDeque<u64>,
     outgoing_updates: VecDeque<u64>,
 }
@@ -430,11 +428,63 @@ impl ReqStream {
             inbuf: Vec::new(),
             answered: false,
             done: false,
-            peer_ended: false,
             incoming_updates: VecDeque::new(),
             outgoing_updates: VecDeque::new(),
         }
     }
+}
+
+/// One QUIC stream of the session: what it carries, what is queued on it,
+/// and whether each direction is over.
+///
+/// Every stream lives in [`Session::streams`] from when it opens until
+/// both directions are over, and is forgotten in one place
+/// ([`Session::retire`]). When the application is done with a stream whose
+/// peer has not ended its side, the stream becomes [`StreamKind::Done`]
+/// and what still arrives is read and dropped: QUIC frees a stream, and
+/// gives the peer its stream credit back, only once both ends are read.
+#[derive(Debug)]
+struct Stream {
+    kind: StreamKind,
+    out: OutBuf,
+    /// Nothing more will be read: the peer's end was read or reset, we
+    /// stopped it, or the stream is one we only send on.
+    read_over: bool,
+    /// Nothing more will be written: our FIN went out, we reset it, the
+    /// peer stopped it, or the stream is one the peer only sends on.
+    write_over: bool,
+}
+
+impl Stream {
+    fn new(id: StreamId, kind: StreamKind, local: bool) -> Stream {
+        Stream {
+            kind,
+            out: OutBuf::default(),
+            read_over: id.is_uni() && local,
+            write_over: id.is_uni() && !local,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum StreamKind {
+    /// A peer unidirectional stream whose type has not arrived: the bytes
+    /// so far.
+    Unclassified(Vec<u8>),
+    /// The peer's control stream, with bytes not parsed yet.
+    ControlIn(Vec<u8>),
+    /// Our control stream.
+    ControlOut,
+    /// A request stream, ours or the peer's.
+    Request(Box<ReqStream>),
+    /// An incoming subgroup or FETCH response stream.
+    DataIn(Box<InData>),
+    /// A subgroup stream of ours.
+    SubgroupOut(SubgroupEncoder),
+    /// The response stream of a FETCH from the peer.
+    FetchOut(FetchRecordEncoder),
+    /// The session is done with it; it waits for both ends to be over.
+    Done,
 }
 
 /// Bytes queued on one stream, kept as the chunks they were sent in so a
@@ -478,6 +528,23 @@ impl InData {
     }
 }
 
+/// The incoming data stream `id`, if it is one. A free function so that
+/// it borrows only the stream table.
+fn data_in(streams: &mut HashMap<StreamId, Stream>, id: StreamId) -> Option<&mut InData> {
+    match &mut streams.get_mut(&id)?.kind {
+        StreamKind::DataIn(d) => Some(d),
+        _ => None,
+    }
+}
+
+/// The request on stream `id`, if it carries one; see [`data_in`].
+fn request_mut(streams: &mut HashMap<StreamId, Stream>, id: StreamId) -> Option<&mut ReqStream> {
+    match &mut streams.get_mut(&id)?.kind {
+        StreamKind::Request(r) => Some(r),
+        _ => None,
+    }
+}
+
 /// Joins payload chunks, without copying when there is only one.
 fn join_payload(mut chunks: Vec<Bytes>) -> Bytes {
     match chunks.len() {
@@ -516,23 +583,23 @@ pub struct Session {
     next_request_id: u64,
     control_out: Option<StreamId>,
     control_in: Option<StreamId>,
-    /// Peer uni streams whose first varint has not arrived.
-    pending_uni: HashMap<StreamId, Vec<u8>>,
-    control_buf: Vec<u8>,
-    out: HashMap<StreamId, OutBuf>,
+    /// Every open stream; see [`Stream`].
+    streams: HashMap<StreamId, Stream>,
+    /// Bytes queued across all streams.
     out_bytes: usize,
-    requests: HashMap<StreamId, ReqStream>,
+    /// Request id to its request stream.
     by_request: HashMap<u64, StreamId>,
+    /// SUBSCRIBEs of ours with no answer yet: while there are any, objects
+    /// with an unknown alias are held.
+    unanswered_subscribes: usize,
     peer_request_ids: HashSet<u64>,
     /// Track alias to the request it arrived under.
     aliases: HashMap<u64, u64>,
-    data_in: HashMap<StreamId, InData>,
-    subgroups_out: HashMap<StreamId, SubgroupEncoder>,
     /// FETCHes of ours whose response stream may still come or is open,
     /// with the group order asked for.
     fetches_in: HashMap<u64, GroupOrder>,
     /// Response streams of the peer's FETCHes, by request id.
-    fetches_out: HashMap<u64, (StreamId, FetchRecordEncoder)>,
+    fetches_out: HashMap<u64, StreamId>,
     /// Request streams whose side we end once the event is handled.
     to_finish: Vec<StreamId>,
     events: VecDeque<SessionEvent>,
@@ -595,16 +662,12 @@ impl Session {
             next_request_id: if role == Role::Client { 0 } else { 1 },
             control_out: None,
             control_in: None,
-            pending_uni: HashMap::new(),
-            control_buf: Vec::new(),
-            out: HashMap::new(),
+            streams: HashMap::new(),
             out_bytes: 0,
-            requests: HashMap::new(),
             by_request: HashMap::new(),
+            unanswered_subscribes: 0,
             peer_request_ids: HashSet::new(),
             aliases: HashMap::new(),
-            data_in: HashMap::new(),
-            subgroups_out: HashMap::new(),
             fetches_in: HashMap::new(),
             fetches_out: HashMap::new(),
             to_finish: Vec::new(),
@@ -698,13 +761,12 @@ impl Session {
             }
         }
         for id in std::mem::take(&mut self.to_finish) {
-            let Some(r) = self.requests.get(&id) else {
+            if self.req(id).is_none() {
                 continue;
-            };
-            let gone = r.peer_ended;
+            }
             self.finish(ep, id);
-            if gone {
-                self.drop_request(id);
+            if self.streams.get(&id).is_some_and(|st| st.read_over) {
+                self.remove_request(id);
             }
         }
         self.release_done();
@@ -736,22 +798,30 @@ impl Session {
             }
             TransportEvent::Ready => self.on_ready(ep).map_err(|e| e.to_string())?,
             TransportEvent::StreamOpened(id) => {
-                if id.is_uni() {
-                    self.pending_uni.insert(id, Vec::new());
+                let kind = if id.is_uni() {
+                    StreamKind::Unclassified(Vec::new())
                 } else {
-                    self.requests
-                        .insert(id, ReqStream::new(None, ReqKind::Unknown));
-                }
+                    StreamKind::Request(Box::new(ReqStream::new(None, ReqKind::Unknown)))
+                };
+                self.streams.insert(id, Stream::new(id, kind, false));
                 self.on_readable(ep, id)?;
             }
             TransportEvent::Readable(id) => self.on_readable(ep, id)?,
             TransportEvent::Writable(id) => self.flush(ep, id),
             TransportEvent::StreamStopped { id, .. } => {
-                self.discard_output(id);
-                self.subgroups_out.remove(&id);
                 if Some(id) == self.control_out {
                     return Err("peer stopped our control stream".into());
                 }
+                self.discard_output(id);
+                if let Some(st) = self.streams.get_mut(&id) {
+                    if matches!(
+                        st.kind,
+                        StreamKind::SubgroupOut(_) | StreamKind::FetchOut(_)
+                    ) {
+                        st.kind = StreamKind::Done;
+                    }
+                }
+                self.retire(id);
             }
             TransportEvent::StreamsAvailable(_) => {}
             TransportEvent::DatagramReceived => {
@@ -808,10 +878,7 @@ impl Session {
     }
 
     fn send_setup(&mut self, ep: &mut Endpoint) -> Result<(), SessionError> {
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Uni)?
-            .ok_or(SessionError::StreamLimit)?;
+        let id = self.open(ep, Dir::Uni, StreamKind::ControlOut)?;
         self.control_out = Some(id);
         let mut setup = Setup::default();
         if self.role == Role::Client && !self.transport.is_webtransport() {
@@ -841,24 +908,19 @@ impl Session {
     }
 
     fn on_readable(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        if self.pending_uni.contains_key(&id) {
-            return self.classify_uni(ep, id);
+        match self.streams.get(&id).map(|st| &st.kind) {
+            Some(StreamKind::Unclassified(_)) => self.classify_uni(ep, id),
+            Some(StreamKind::ControlIn(_)) => self.read_control(ep, id),
+            Some(StreamKind::DataIn(_)) => self.read_data(ep, id),
+            Some(StreamKind::Request(_)) => self.read_request(ep, id),
+            _ => {
+                self.drain(ep, id);
+                Ok(())
+            }
         }
-        if Some(id) == self.control_in {
-            return self.read_control(ep, id);
-        }
-        if self.data_in.contains_key(&id) {
-            return self.read_data(ep, id);
-        }
-        if self.requests.contains_key(&id) {
-            return self.read_request(ep, id);
-        }
-        self.drain(ep, id);
-        Ok(())
     }
 
-    /// Reads and drops what arrives on a stream the session no longer
-    /// tracks, such as a request it has already answered and forgotten.
+    /// Reads and drops what arrives on a stream the session is done with.
     /// QUIC frees a stream, and gives the peer its stream credit back, only
     /// once both directions are over, so the peer's end must still be read.
     fn drain(&mut self, ep: &mut Endpoint, id: StreamId) {
@@ -866,12 +928,21 @@ impl Session {
             match self.transport.read(ep, id, &mut self.scratch) {
                 Ok(Read::Data(_)) => {}
                 Ok(Read::Blocked) => return,
-                Ok(Read::Fin) | Err(_) => {
-                    self.transport.forget(id);
-                    return;
-                }
+                Ok(Read::Fin) | Err(_) => break,
             }
         }
+        self.read_ended(id);
+        if !self.streams.contains_key(&id) {
+            self.transport.forget(id);
+        }
+    }
+
+    /// The peer's end of a stream has been read, or reset.
+    fn read_ended(&mut self, id: StreamId) {
+        if let Some(st) = self.streams.get_mut(&id) {
+            st.read_over = true;
+        }
+        self.retire(id);
     }
 
     /// Reads everything available into `buf`; returns true at FIN, and an
@@ -896,7 +967,11 @@ impl Session {
     }
 
     fn classify_uni(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        let mut buf = self.pending_uni.remove(&id).unwrap_or_default();
+        let Some(StreamKind::Unclassified(buf)) = self.streams.get_mut(&id).map(|st| &mut st.kind)
+        else {
+            return Ok(());
+        };
+        let mut buf = std::mem::take(buf);
         // Read only a little: the first varint decides what the stream is.
         let mut chunk = [0u8; 16];
         let ty = loop {
@@ -908,10 +983,14 @@ impl Session {
             match self.transport.read(ep, id, &mut chunk) {
                 Ok(Read::Data(n)) => buf.extend_from_slice(&chunk[..n]),
                 Ok(Read::Blocked) => {
-                    self.pending_uni.insert(id, buf);
+                    self.set_kind(id, StreamKind::Unclassified(buf));
                     return Ok(());
                 }
-                Ok(Read::Fin) | Err(_) => return Ok(()),
+                Ok(Read::Fin) | Err(_) => {
+                    self.set_kind(id, StreamKind::Done);
+                    self.read_ended(id);
+                    return Ok(());
+                }
             }
         };
         if ty == message::SETUP_TYPE {
@@ -919,27 +998,37 @@ impl Session {
                 return Err("second control stream".into());
             }
             self.control_in = Some(id);
-            self.control_buf = buf;
+            self.set_kind(id, StreamKind::ControlIn(buf));
             return self.read_control(ep, id);
         }
         let mut dec = DataStreamDecoder::new();
         dec.push(&buf);
-        self.data_in.insert(
+        self.set_kind(
             id,
-            InData {
+            StreamKind::DataIn(Box::new(InData {
                 dec,
                 header: None,
                 subgroup_id: None,
                 current: None,
                 fetch: None,
                 fetch_current: None,
-            },
+            })),
         );
         self.read_data(ep, id)
     }
 
+    fn set_kind(&mut self, id: StreamId, kind: StreamKind) {
+        if let Some(st) = self.streams.get_mut(&id) {
+            st.kind = kind;
+        }
+    }
+
     fn read_control(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        let mut buf = std::mem::take(&mut self.control_buf);
+        let Some(StreamKind::ControlIn(buf)) = self.streams.get_mut(&id).map(|st| &mut st.kind)
+        else {
+            return Ok(());
+        };
+        let mut buf = std::mem::take(buf);
         let fin = self
             .read_all(ep, id, &mut buf, MAX_CONTROL)
             .map_err(|e| format!("control stream: {e}"))?;
@@ -970,7 +1059,7 @@ impl Session {
                 None => break,
             }
         }
-        self.control_buf = buf;
+        self.set_kind(id, StreamKind::ControlIn(buf));
         if fin {
             return Err("peer closed its control stream".into());
         }
@@ -983,7 +1072,7 @@ impl Session {
         // Flow control bounds how much can be waiting.
         let fin = loop {
             let read = self.transport.read_chunk(ep, id, READ_CHUNK);
-            let Some(d) = self.data_in.get_mut(&id) else {
+            let Some(d) = data_in(&mut self.streams, id) else {
                 return Ok(());
             };
             match read {
@@ -993,12 +1082,11 @@ impl Session {
                 Err(_) => {
                     // A reset data stream just ends; objects already seen stand.
                     self.data_stream_ended(id);
-                    self.transport.forget(id);
                     return Ok(());
                 }
             }
         };
-        let Some(d) = self.data_in.get_mut(&id) else {
+        let Some(d) = data_in(&mut self.streams, id) else {
             return Ok(());
         };
         if fin {
@@ -1103,20 +1191,20 @@ impl Session {
         }
         self.events.extend(fetched);
         if let Some(reason) = failed {
-            self.data_stream_ended(id);
             let _ = self.transport.stop(ep, id, 0);
+            self.data_stream_ended(id);
             return Err(reason);
         }
         if unwanted {
-            self.data_in.remove(&id);
+            // A response to a FETCH we no longer wait for: ask the peer to
+            // stop rather than download it.
             let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
-            // What is already on its way is read and dropped.
-            self.drain(ep, id);
+            self.set_kind(id, StreamKind::Done);
+            self.read_ended(id);
             return Ok(());
         }
-        if fin || self.data_in.get(&id).is_some_and(|d| d.dec.is_done()) {
+        if fin || data_in(&mut self.streams, id).is_some_and(|d| d.dec.is_done()) {
             self.data_stream_ended(id);
-            self.transport.forget(id);
         }
         Ok(())
     }
@@ -1124,9 +1212,13 @@ impl Session {
     /// Drops a finished data stream and releases any PUBLISH_DONE that was
     /// waiting for it.
     fn data_stream_ended(&mut self, id: StreamId) {
-        let Some(d) = self.data_in.remove(&id) else {
+        let Some(st) = self.streams.get_mut(&id) else {
             return;
         };
+        let StreamKind::DataIn(d) = std::mem::replace(&mut st.kind, StreamKind::Done) else {
+            return;
+        };
+        self.read_ended(id);
         if let Some(rid) = d.fetch {
             self.fetch_ended(rid, d.dec.is_done());
             return;
@@ -1137,7 +1229,7 @@ impl Session {
             // Keep the count while a SUBSCRIBE_OK may still name this alias.
             if n.open == 0
                 && !self.aliases.contains_key(&h.track_alias)
-                && !self.awaiting_subscribe_ok()
+                && self.unanswered_subscribes == 0
             {
                 self.alias_streams.remove(&h.track_alias);
             }
@@ -1154,14 +1246,17 @@ impl Session {
         if self.fetches_in.remove(&rid).is_none() {
             return;
         }
-        self.data_in.retain(|&id, data| {
-            if data.fetch != Some(rid) {
-                return true;
-            }
+        let responses: Vec<StreamId> = self
+            .streams
+            .iter()
+            .filter(|(_, st)| matches!(&st.kind, StreamKind::DataIn(d) if d.fetch == Some(rid)))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in responses {
             let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
-            self.transport.forget(id);
-            false
-        });
+            self.set_kind(id, StreamKind::Done);
+            self.read_ended(id);
+        }
     }
 
     fn fetch_ended(&mut self, rid: u64, complete: bool) {
@@ -1175,7 +1270,7 @@ impl Session {
         // The request needs nothing more from either side once it is
         // answered; until then FETCH_OK or REQUEST_ERROR may still come.
         if let Some(id) = self.by_request.get(&rid).copied() {
-            if let Some(r) = self.requests.get_mut(&id) {
+            if let Some(r) = self.req_mut(id) {
                 r.done = true;
                 if r.answered {
                     self.to_finish.push(id);
@@ -1252,9 +1347,7 @@ impl Session {
     }
 
     fn awaiting_subscribe_ok(&self) -> bool {
-        self.requests
-            .values()
-            .any(|r| r.kind == ReqKind::Subscribe && !r.answered)
+        self.unanswered_subscribes > 0
     }
 
     /// Releases held objects that now have a known alias, and all of them
@@ -1284,11 +1377,15 @@ impl Session {
     }
 
     fn read_request(&mut self, ep: &mut Endpoint, id: StreamId) -> Result<(), String> {
-        let mut buf = std::mem::take(&mut self.requests.get_mut(&id).expect("request").inbuf);
+        let Some(r) = self.req_mut(id) else {
+            return Ok(());
+        };
+        let mut buf = std::mem::take(&mut r.inbuf);
         let r = self.read_all(ep, id, &mut buf, MAX_CONTROL);
         let fin = match r {
             Ok(f) => f,
             Err(TransportError::Reset(_)) | Err(TransportError::Closed) => {
+                self.set_read_over(id);
                 self.request_gone(ep, id, true);
                 return Ok(());
             }
@@ -1299,22 +1396,33 @@ impl Session {
             let Some((msg, used)) = parsed else { break };
             buf.drain(..used);
             self.on_request_message(ep, id, msg)?;
-            if self.is_closed() || !self.requests.contains_key(&id) {
+            if self.is_closed() || self.req(id).is_none() {
+                if fin {
+                    self.read_ended(id);
+                }
                 return Ok(());
             }
         }
-        if let Some(r) = self.requests.get_mut(&id) {
+        if let Some(r) = self.req_mut(id) {
             r.inbuf = buf;
         }
         if fin {
+            self.set_read_over(id);
             self.request_gone(ep, id, false);
         }
         Ok(())
     }
 
+    /// Records that the peer's end of a stream is over, keeping the stream.
+    fn set_read_over(&mut self, id: StreamId) {
+        if let Some(st) = self.streams.get_mut(&id) {
+            st.read_over = true;
+        }
+    }
+
     /// The peer ended its side of a request stream.
     fn request_gone(&mut self, ep: &mut Endpoint, id: StreamId, reset: bool) {
-        let Some(r) = self.requests.get(&id) else {
+        let Some(r) = self.req(id) else {
             return;
         };
         let rid = r.request_id;
@@ -1328,26 +1436,28 @@ impl Session {
                     && r.answered
                     && rid.is_some_and(|r| self.fetches_in.contains_key(&r))));
         if keep {
-            if let Some(r) = self.requests.get_mut(&id) {
+            if let Some(r) = self.req_mut(id) {
                 r.done |= r.kind == ReqKind::Fetch;
-                r.peer_ended = true;
             }
             return;
         }
-        let r = self.requests.remove(&id).expect("request");
+        let r = self.remove_request(id).expect("request");
+        // Our side ends too: a cancel is answered with a reset, a FIN with
+        // what is queued and then a FIN.
+        if reset {
+            let _ = self.reset_stream(ep, id, reset_code::CANCELLED);
+        } else {
+            self.finish(ep, id);
+        }
         let Some(rid) = rid else { return };
         if r.kind == ReqKind::Fetch {
             self.discard_incoming_fetch(ep, rid);
         }
         if r.kind == ReqKind::Fetched {
-            if let Some((stream, _)) = self.fetches_out.remove(&rid) {
-                self.discard_output(stream);
-                let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
+            if let Some(stream) = self.fetches_out.remove(&rid) {
+                let _ = self.reset_stream(ep, stream, reset_code::CANCELLED);
             }
         }
-        self.by_request.remove(&rid);
-        self.discard_output(id);
-        self.transport.forget(id);
         let ev = match r.kind {
             ReqKind::Subscribed | ReqKind::Publish => {
                 SessionEvent::Unsubscribed { request_id: rid }
@@ -1371,7 +1481,7 @@ impl Session {
         id: StreamId,
         msg: Message,
     ) -> Result<(), String> {
-        let opening = self.requests[&id].kind == ReqKind::Unknown;
+        let opening = self.req(id).expect("request").kind == ReqKind::Unknown;
         if opening && !msg.is_request() {
             return Err(format!("{} opened a request stream", msg.name()));
         }
@@ -1386,7 +1496,7 @@ impl Session {
                 return Ok(());
             }
         }
-        let req = self.requests.get_mut(&id).expect("request");
+        let req = request_mut(&mut self.streams, id).expect("request");
         if opening {
             let rid = msg.request_id().expect("request message");
             req.request_id = Some(rid);
@@ -1489,22 +1599,20 @@ impl Session {
                         params,
                     },
                 ),
-                other => {
-                    // Anything else that opens a request: not served here.
-                    let rid = other.request_id().unwrap_or_default();
-                    req.kind = ReqKind::TrackStatusAsked;
-                    req.done = true;
+                _ => {
+                    // Anything else that opens a request is not served
+                    // here: refused, and the stream drained to its end.
                     self.answer_error(
                         ep,
                         id,
                         request_error::NOT_SUPPORTED,
                         "not supported by moqqy",
                     );
-                    self.by_request.remove(&rid);
+                    self.remove_request(id);
                     return Ok(());
                 }
             };
-            let req = self.requests.get_mut(&id).expect("request");
+            let req = request_mut(&mut self.streams, id).expect("request");
             req.kind = kind;
             self.events.push_back(ev);
             return Ok(());
@@ -1702,8 +1810,8 @@ impl Session {
                 | SessionEvent::NamespaceDone { .. }
         ) || kind == ReqKind::TrackStatus;
         let mut fetch_over = false;
-        if let Some(r) = self.requests.get_mut(&id) {
-            r.answered = true;
+        self.mark_answered(id);
+        if let Some(r) = self.req_mut(id) {
             r.done |= ends;
             // FETCH_OK after the objects have all come: nothing more to say.
             fetch_over = kind == ReqKind::Fetch && r.done && !ends;
@@ -1756,7 +1864,13 @@ impl Session {
     // the remaining length exactly once through discard_output. FIN has
     // no byte cost but must survive a blocked write, including empty FIN.
     fn queue_output(&mut self, id: StreamId, data: Bytes, fin: bool) {
-        let o = self.out.entry(id).or_default();
+        let Some(st) = self.streams.get_mut(&id) else {
+            return;
+        };
+        if st.write_over {
+            return;
+        }
+        let o = &mut st.out;
         if !data.is_empty() {
             self.out_bytes += data.len();
             o.len += data.len();
@@ -1765,9 +1879,12 @@ impl Session {
         o.fin |= fin;
     }
 
+    /// Drops what is queued on a stream; nothing more will be written.
     fn discard_output(&mut self, id: StreamId) {
-        if let Some(o) = self.out.remove(&id) {
+        if let Some(st) = self.streams.get_mut(&id) {
+            let o = std::mem::take(&mut st.out);
             self.out_bytes -= o.len;
+            st.write_over = true;
         }
     }
 
@@ -1781,9 +1898,10 @@ impl Session {
     }
 
     fn flush(&mut self, ep: &mut Endpoint, id: StreamId) {
-        let Some(o) = self.out.get_mut(&id) else {
+        let Some(st) = self.streams.get_mut(&id) else {
             return;
         };
+        let o = &mut st.out;
         loop {
             // FIN rides on the write that carries the last byte.
             let fin = o.fin && o.chunks.len() == 1;
@@ -1802,12 +1920,13 @@ impl Session {
                     o.chunks.pop_front();
                     if fin {
                         self.discard_output(id);
-                        self.writer_done(id);
+                        self.retire(id);
                         return;
                     }
                 }
                 Err(_) => {
                     self.discard_output(id);
+                    self.retire(id);
                     return;
                 }
             }
@@ -1815,34 +1934,115 @@ impl Session {
         if o.fin {
             let _ = self.transport.finish(ep, id);
             self.discard_output(id);
-            self.writer_done(id);
+            self.retire(id);
         }
     }
 
-    /// Our side of `id` has ended. A unidirectional stream of ours is then
-    /// over; a request stream is over once the request is forgotten too.
-    fn writer_done(&mut self, id: StreamId) {
-        if id.is_uni() || !self.requests.contains_key(&id) {
+    /// Opens a stream of ours and records it.
+    fn open(
+        &mut self,
+        ep: &mut Endpoint,
+        dir: Dir,
+        kind: StreamKind,
+    ) -> Result<StreamId, SessionError> {
+        let id = self
+            .transport
+            .open_stream(ep, dir)?
+            .ok_or(SessionError::StreamLimit)?;
+        self.streams.insert(id, Stream::new(id, kind, true));
+        Ok(id)
+    }
+
+    /// Forgets a stream once both of its directions are over. The one place
+    /// a stream leaves the session.
+    fn retire(&mut self, id: StreamId) {
+        if self
+            .streams
+            .get(&id)
+            .is_some_and(|st| st.read_over && st.write_over)
+        {
+            self.streams.remove(&id);
             self.transport.forget(id);
         }
     }
 
-    /// Forgets a request whose answer has been queued with a FIN. The
-    /// transport keeps the stream until that FIN is written.
-    fn drop_request(&mut self, id: StreamId) {
-        if let Some(r) = self.requests.remove(&id) {
-            if let Some(rid) = r.request_id {
+    /// Our side of a stream is abandoned (RESET_STREAM).
+    fn reset_stream(
+        &mut self,
+        ep: &mut Endpoint,
+        id: StreamId,
+        code: u64,
+    ) -> Result<(), TransportError> {
+        self.discard_output(id);
+        let r = self.transport.reset(ep, id, code);
+        self.retire(id);
+        r
+    }
+
+    /// The peer's side of a stream is no longer wanted (STOP_SENDING).
+    /// Whatever already came is still read and dropped.
+    fn stop_stream(&mut self, ep: &mut Endpoint, id: StreamId, code: u64) {
+        let _ = self.transport.stop(ep, id, code);
+        self.read_ended(id);
+    }
+
+    /// The request on stream `id`.
+    fn req(&self, id: StreamId) -> Option<&ReqStream> {
+        match &self.streams.get(&id)?.kind {
+            StreamKind::Request(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn req_mut(&mut self, id: StreamId) -> Option<&mut ReqStream> {
+        match &mut self.streams.get_mut(&id)?.kind {
+            StreamKind::Request(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Records that a request was answered, either way.
+    fn mark_answered(&mut self, id: StreamId) {
+        let Some(r) = self.req_mut(id) else { return };
+        let was = r.answered;
+        r.answered = true;
+        if !was && r.kind == ReqKind::Subscribe {
+            self.unanswered_subscribes -= 1;
+        }
+    }
+
+    /// Forgets the request on stream `id`. The stream itself stays until
+    /// both of its ends are over.
+    fn remove_request(&mut self, id: StreamId) -> Option<ReqStream> {
+        let st = self.streams.get_mut(&id)?;
+        if !matches!(st.kind, StreamKind::Request(_)) {
+            return None;
+        }
+        let StreamKind::Request(r) = std::mem::replace(&mut st.kind, StreamKind::Done) else {
+            unreachable!()
+        };
+        if r.kind == ReqKind::Subscribe && !r.answered {
+            self.unanswered_subscribes -= 1;
+        }
+        if let Some(rid) = r.request_id {
+            if self.by_request.get(&rid) == Some(&id) {
                 self.by_request.remove(&rid);
             }
         }
-        if !self.out.contains_key(&id) {
-            self.transport.forget(id);
-        }
+        self.retire(id);
+        Some(*r)
+    }
+
+    /// How many streams the session keeps state for, its control streams
+    /// included. For tests that check nothing is left behind.
+    #[doc(hidden)]
+    pub fn tracked_streams(&self) -> usize {
+        self.streams.len()
     }
 
     /// Bytes queued on a stream and not yet accepted by the transport.
     pub fn buffered(&self, id: StreamId) -> usize {
-        self.out.get(&id).map_or(0, |o| o.len)
+        self.streams.get(&id).map_or(0, |st| st.out.len)
     }
 
     /// Total bytes queued across all streams and not yet accepted by the transport.
@@ -1865,14 +2065,15 @@ impl Session {
         build: impl FnOnce(u64) -> Message,
     ) -> Result<u64, SessionError> {
         self.ready()?;
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Bi)?
-            .ok_or(SessionError::StreamLimit)?;
         let rid = self.next_request_id;
-        self.next_request_id += 2;
+        // Encoded before the stream opens, so a bad message opens nothing.
         let bytes = build(rid).to_vec()?;
-        self.requests.insert(id, ReqStream::new(Some(rid), kind));
+        let request = StreamKind::Request(Box::new(ReqStream::new(Some(rid), kind)));
+        let id = self.open(ep, Dir::Bi, request)?;
+        self.next_request_id += 2;
+        if kind == ReqKind::Subscribe {
+            self.unanswered_subscribes += 1;
+        }
         self.by_request.insert(rid, id);
         self.send(ep, id, bytes, false);
         Ok(rid)
@@ -1894,8 +2095,8 @@ impl Session {
     ) -> Result<(), SessionError> {
         let id = self.request_stream(rid)?;
         let bytes = msg.to_vec()?;
-        if let Some(r) = self.requests.get_mut(&id) {
-            r.answered = true;
+        self.mark_answered(id);
+        if let Some(r) = self.req_mut(id) {
             // Ending our side ends the request; its stream closing is no news.
             r.done |= fin;
         }
@@ -1956,17 +2157,13 @@ impl Session {
         request_id: u64,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        self.requests.remove(&id);
-        self.by_request.remove(&request_id);
-        self.discard_output(id);
+        self.remove_request(id);
         // Either direction may already be over; that is not an error.
-        let _ = self.transport.reset(ep, id, reset_code::CANCELLED);
-        let _ = self.transport.stop(ep, id, reset_code::CANCELLED);
-        self.transport.forget(id);
+        let _ = self.reset_stream(ep, id, reset_code::CANCELLED);
+        self.stop_stream(ep, id, reset_code::CANCELLED);
         self.discard_incoming_fetch(ep, request_id);
-        if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
-            self.discard_output(stream);
-            let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
+        if let Some(stream) = self.fetches_out.remove(&request_id) {
+            let _ = self.reset_stream(ep, stream, reset_code::CANCELLED);
         }
         self.pending_done.retain(|p| p.request_id != request_id);
         self.forget_alias(request_id);
@@ -2024,7 +2221,7 @@ impl Session {
 
     fn peer_fetch(&self, request_id: u64) -> Result<StreamId, SessionError> {
         let id = self.request_stream(request_id)?;
-        match self.requests.get(&id) {
+        match self.req(id) {
             Some(r) if r.kind == ReqKind::Fetched => Ok(id),
             _ => Err(SessionError::UnknownRequest(request_id)),
         }
@@ -2043,14 +2240,14 @@ impl Session {
         if self.fetches_out.contains_key(&request_id) {
             return Ok(());
         }
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Uni)?
-            .ok_or(SessionError::StreamLimit)?;
         let mut buf = Vec::new();
         FetchRecordEncoder::header(request_id, &mut buf)?;
-        self.fetches_out
-            .insert(request_id, (id, FetchRecordEncoder::new(order)));
+        let id = self.open(
+            ep,
+            Dir::Uni,
+            StreamKind::FetchOut(FetchRecordEncoder::new(order)),
+        )?;
+        self.fetches_out.insert(request_id, id);
         self.send(ep, id, buf, false);
         Ok(())
     }
@@ -2077,11 +2274,14 @@ impl Session {
         record: &FetchRecord,
         payload: Bytes,
     ) -> Result<(), SessionError> {
-        let (stream, enc) = self
+        let stream = *self
             .fetches_out
-            .get_mut(&request_id)
+            .get(&request_id)
             .ok_or(SessionError::UnknownRequest(request_id))?;
-        let stream = *stream;
+        let Some(StreamKind::FetchOut(enc)) = self.streams.get_mut(&stream).map(|st| &mut st.kind)
+        else {
+            return Err(SessionError::UnknownRequest(request_id));
+        };
         let mut header = Vec::with_capacity(16);
         match record {
             FetchRecord::Object(o) => {
@@ -2107,7 +2307,7 @@ impl Session {
         if !self.fetches_out.contains_key(&request_id) {
             self.open_fetch(ep, request_id, GroupOrder::Ascending)?;
         }
-        if let Some((stream, _)) = self.fetches_out.remove(&request_id) {
+        if let Some(stream) = self.fetches_out.remove(&request_id) {
             self.finish(ep, stream);
         }
         let id = self.peer_fetch(request_id)?;
@@ -2193,10 +2393,8 @@ impl Session {
         params: Kvps,
     ) -> Result<u64, SessionError> {
         let id = self.request_stream(request_id)?;
-        let req = self
-            .requests
-            .get_mut(&id)
-            .ok_or(SessionError::UnknownRequest(request_id))?;
+        let req =
+            request_mut(&mut self.streams, id).ok_or(SessionError::UnknownRequest(request_id))?;
         if !req.answered
             || req.done
             || !matches!(
@@ -2254,7 +2452,10 @@ impl Session {
         reason: &str,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        let kind = self.requests[&id].kind;
+        let kind = self
+            .req(id)
+            .ok_or(SessionError::UnknownRequest(request_id))?
+            .kind;
         self.reply_update(
             ep,
             request_id,
@@ -2280,10 +2481,8 @@ impl Session {
         message: Message,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        let req = self
-            .requests
-            .get_mut(&id)
-            .ok_or(SessionError::UnknownRequest(request_id))?;
+        let req =
+            request_mut(&mut self.streams, id).ok_or(SessionError::UnknownRequest(request_id))?;
         if req.incoming_updates.front() != Some(&update_id) {
             return Err(SessionError::UnknownRequest(update_id));
         }
@@ -2447,11 +2646,13 @@ impl Session {
         track_properties: Kvps,
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
-        let req = &self.requests[&id];
+        let req = self
+            .req(id)
+            .ok_or(SessionError::UnknownRequest(request_id))?;
         if req.kind != ReqKind::TrackStatusAsked || req.answered {
             return Err(SessionError::UnknownRequest(request_id));
         }
-        let peer_ended = req.peer_ended;
+        let peer_ended = self.streams.get(&id).is_some_and(|st| st.read_over);
         self.reply(
             ep,
             request_id,
@@ -2477,8 +2678,7 @@ impl Session {
     ) -> Result<(), SessionError> {
         let id = self.request_stream(request_id)?;
         let fin = self
-            .requests
-            .get(&id)
+            .req(id)
             .is_some_and(|r| r.kind == ReqKind::TrackStatusAsked);
         self.reply(
             ep,
@@ -2528,15 +2728,38 @@ impl Session {
         Ok(())
     }
 
+    /// Forgets a request whose final answer is queued. Its stream stays
+    /// until both ends are over.
     fn forget_request(&mut self, ep: &mut Endpoint, rid: u64) {
         if let Some(id) = self.by_request.get(&rid).copied() {
-            self.drop_request(id);
+            self.remove_request(id);
         }
         // A FETCH refused partway: its response stream ends without a FIN.
-        if let Some((stream, _)) = self.fetches_out.remove(&rid) {
-            self.discard_output(stream);
-            let _ = self.transport.reset(ep, stream, reset_code::CANCELLED);
+        if let Some(stream) = self.fetches_out.remove(&rid) {
+            let _ = self.reset_stream(ep, stream, reset_code::CANCELLED);
         }
+    }
+
+    /// The encoder of a subgroup stream of ours.
+    fn subgroup_mut(&mut self, id: StreamId) -> Result<&mut SubgroupEncoder, SessionError> {
+        match self.streams.get_mut(&id).map(|st| &mut st.kind) {
+            Some(StreamKind::SubgroupOut(enc)) => Ok(enc),
+            _ => Err(SessionError::UnknownStream),
+        }
+    }
+
+    /// Ends the subgroup role of a stream; it goes once its output is out.
+    fn take_subgroup(&mut self, id: StreamId) -> Result<(), SessionError> {
+        self.subgroup_mut(id)?;
+        self.set_kind(id, StreamKind::Done);
+        Ok(())
+    }
+
+    /// Whether `size` more bytes fit the stream's and the session's
+    /// backlog budgets.
+    fn fits(&self, stream: StreamId, size: usize) -> bool {
+        size <= MAX_STREAM_BACKLOG.saturating_sub(self.buffered(stream))
+            && size <= MAX_SESSION_BACKLOG.saturating_sub(self.out_bytes)
     }
 
     /// Opens a subgroup stream. Returns its stream id, used with
@@ -2547,13 +2770,9 @@ impl Session {
         header: &SubgroupHeader,
     ) -> Result<StreamId, SessionError> {
         self.ready()?;
-        let id = self
-            .transport
-            .open_stream(ep, Dir::Uni)?
-            .ok_or(SessionError::StreamLimit)?;
         let mut buf = Vec::new();
         let enc = SubgroupEncoder::new(header, &mut buf)?;
-        self.subgroups_out.insert(id, enc);
+        let id = self.open(ep, Dir::Uni, StreamKind::SubgroupOut(enc))?;
         self.send(ep, id, buf, false);
         Ok(id)
     }
@@ -2586,20 +2805,13 @@ impl Session {
         properties: &Kvps,
         payload: Bytes,
     ) -> Result<(), SessionError> {
-        let mut enc = self
-            .subgroups_out
-            .get(&stream)
-            .ok_or(SessionError::UnknownStream)?
-            .clone();
+        let mut enc = self.subgroup_mut(stream)?.clone();
         let mut buf = Vec::new();
         enc.object(object_id, properties, payload.len() as u64, &mut buf)?;
-        let size = payload.len().saturating_add(buf.len());
-        if size > MAX_STREAM_BACKLOG.saturating_sub(self.buffered(stream))
-            || size > MAX_SESSION_BACKLOG.saturating_sub(self.out_bytes)
-        {
+        if !self.fits(stream, payload.len().saturating_add(buf.len())) {
             return Err(SessionError::Backpressure);
         }
-        self.subgroups_out.insert(stream, enc);
+        *self.subgroup_mut(stream)? = enc;
         // Queue header and payload together, then flush, preserving their order.
         self.queue_output(stream, Bytes::from(buf), false);
         self.queue_output(stream, payload, false);
@@ -2614,13 +2826,8 @@ impl Session {
         stream: StreamId,
         code: u64,
     ) -> Result<(), SessionError> {
-        self.subgroups_out
-            .remove(&stream)
-            .ok_or(SessionError::UnknownStream)?;
-        self.discard_output(stream);
-        let result = self.transport.reset(ep, stream, code);
-        self.transport.forget_writer(stream);
-        Ok(result?)
+        self.take_subgroup(stream)?;
+        Ok(self.reset_stream(ep, stream, code)?)
     }
 
     /// Writes an object that carries a status (such as end of group).
@@ -2631,12 +2838,13 @@ impl Session {
         object_id: u64,
         status: ObjectStatus,
     ) -> Result<(), SessionError> {
-        let enc = self
-            .subgroups_out
-            .get_mut(&stream)
-            .ok_or(SessionError::UnknownStream)?;
+        let mut enc = self.subgroup_mut(stream)?.clone();
         let mut buf = Vec::new();
         enc.status(object_id, &Kvps::new(), status, &mut buf)?;
+        if !self.fits(stream, buf.len()) {
+            return Err(SessionError::Backpressure);
+        }
+        *self.subgroup_mut(stream)? = enc;
         self.send(ep, stream, buf, false);
         Ok(())
     }
@@ -2647,9 +2855,7 @@ impl Session {
         ep: &mut Endpoint,
         stream: StreamId,
     ) -> Result<(), SessionError> {
-        self.subgroups_out
-            .remove(&stream)
-            .ok_or(SessionError::UnknownStream)?;
+        self.take_subgroup(stream)?;
         self.finish(ep, stream);
         Ok(())
     }
@@ -2707,7 +2913,9 @@ mod tests {
                 let id = StreamId(0);
                 let mut req = ReqStream::new(Some(0), ReqKind::Fetch);
                 req.answered = answered;
-                session.requests.insert(id, req);
+                let mut st = Stream::new(id, StreamKind::Request(Box::new(req)), true);
+                st.read_over = true;
+                session.streams.insert(id, st);
                 session.by_request.insert(0, id);
                 session.fetches_in.insert(0, GroupOrder::Ascending);
                 session.request_gone(&mut ep, id, reset);
@@ -2735,8 +2943,13 @@ mod tests {
             )
             .unwrap();
             let mut session = Session::server(Transport::quic(ConnectionHandle(999)));
-            let first = StreamId(2);
-            let other = StreamId(6);
+            let first = StreamId(3);
+            let other = StreamId(7);
+            for id in [first, other] {
+                session
+                    .streams
+                    .insert(id, Stream::new(id, StreamKind::Done, true));
+            }
             session.queue_output(first, Bytes::from_static(b"header"), false);
             session.queue_output(first, Bytes::from_static(b"payload"), false);
             session.queue_output(other, Bytes::from_static(b"other"), false);
