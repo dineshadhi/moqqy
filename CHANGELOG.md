@@ -23,6 +23,11 @@ break the API).
   datagram takes its own size in memory, not 64 KiB.
 - A FETCH response stream that arrives after its FETCH was cancelled is
   stopped (STOP_SENDING) instead of being downloaded and thrown away.
+- When the peer ends its side of a request first, the session now ends
+  its own side too (a FIN, or a reset if the peer cancelled), so QUIC can
+  free the stream; before, our side stayed open.
+- `Session::write_status` returns `Backpressure` when the backlog budget
+  is full, as `write_object_bytes` does, instead of queueing past it.
 
 ### Changed
 
