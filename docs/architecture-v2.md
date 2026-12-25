@@ -64,9 +64,11 @@ and both transports, and can ship on its own.
    payloads out of them; only a header that straddles two chunks is
    joined. `Datagram::decode_bytes` slices the payload out of the
    datagram. Measured with the new ignored `receive_throughput` test
-   (200 objects of 256 KiB over raw QUIC in memory, release build, one
-   run each): quinn 234 to 265 MB/s, quiche 274 to 313 MB/s, about 13%
-   faster, with encryption on both sides included in the time.
+   (200 objects of 256 KiB over raw QUIC in memory, release build,
+   encryption on both sides included), as the median of 10 runs taken in
+   turns with the code before it on the same machine: quinn 332 to
+   389 MB/s (+17%), quiche 351 to 459 MB/s (+31%). Single runs vary by
+   up to 40% on a shared machine, so only medians are worth comparing.
 
 2. **One stream table in `Session`** (internal, no API change). Replace the
    per-purpose maps with the `Stream` record above and an explicit request
