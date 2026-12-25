@@ -396,28 +396,36 @@ impl Relay {
                 }
             }
             SessionEvent::Object(o) => {
+                // The hot path: borrow the track's key rather than clone it,
+                // and clone only when the track has to close.
                 let Some(key) = o
                     .request_id
                     .and_then(|r| self.by_request.get(&(session, r)))
-                    .cloned()
                 else {
                     return false;
                 };
-                if let Some(p) = self.downstream.get_mut(&key.0) {
-                    // Objects from too far back, or that go backwards
-                    // within their subgroup, are dropped.
-                    if matches!(
-                        p.forward(sessions, &key.1, o),
-                        Err(crate::pubsub::PublishError::CacheFull
-                            | crate::pubsub::PublishError::IdExhausted)
-                    ) {
-                        self.close_track(sessions, &key, "publisher exceeded group limits", true);
-                        return true;
-                    }
-                }
+                let Some(p) = self.downstream.get_mut(&key.0) else {
+                    let key = key.clone();
+                    self.drop_if_idle(sessions, &key);
+                    return true;
+                };
+                // Objects from too far back, or that go backwards within
+                // their subgroup, are dropped.
+                let over_limits = matches!(
+                    p.forward(sessions, &key.1, o),
+                    Err(crate::pubsub::PublishError::CacheFull
+                        | crate::pubsub::PublishError::IdExhausted)
+                );
                 // A new group ends the subscriptions whose range is over;
                 // if that was the last one, stop pulling the track.
-                self.drop_if_idle(sessions, &key);
+                let idle = p.subscribers(&key.1) == 0;
+                if over_limits {
+                    let key = key.clone();
+                    self.close_track(sessions, &key, "publisher exceeded group limits", true);
+                } else if idle {
+                    let key = key.clone();
+                    self.drop_if_idle(sessions, &key);
+                }
             }
             SessionEvent::RequestError {
                 request_id,
@@ -1471,7 +1479,7 @@ impl Relay {
                 });
                 failed = s
                     .open_fetch(ep, rid, f.order)
-                    .and_then(|_| s.write_fetch(ep, rid, &record, &o.payload))
+                    .and_then(|_| s.write_fetch_bytes(ep, rid, &record, o.payload.clone()))
                     .is_err();
             }
             SessionEvent::FetchSkipped { end, unknown, .. } => {

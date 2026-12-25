@@ -1218,3 +1218,44 @@ fn peer_stop_releases_only_the_stopped_streams_backlog() {
         m.run(|m| m.c.buffered_total() == 0);
     });
 }
+
+/// Every request the server answers and ends (here REQUEST_ERROR, which
+/// closes the server's side) must give the client its stream credit back
+/// once the client ends its side too. Otherwise a long-lived session runs
+/// out of bidirectional streams after `max_bidi_streams` requests.
+#[test]
+fn ended_requests_return_their_stream_credit() {
+    each(|cb, sb, mode| {
+        let mut m = Moq::new(cb, sb, mode);
+        // More requests than the default limit of 256 open bidi streams.
+        for i in 0..300u64 {
+            let rid =
+                m.c.subscribe(&mut m.lo.a, ns(), "missing", Kvps::new())
+                    .unwrap_or_else(|e| panic!("request {i}: {e}"));
+            m.run(|m| {
+                m.sev.iter().any(
+                    |e| matches!(e, SessionEvent::SubscribeRequested { request_id, .. } if *request_id == rid),
+                )
+            });
+            let lo = &mut m.lo;
+            m.s.as_mut()
+                .unwrap()
+                .reject_request(&mut lo.b, rid, request_error::DOES_NOT_EXIST, "no")
+                .unwrap();
+            m.run(|m| {
+                m.cev.iter().any(
+                    |e| matches!(e, SessionEvent::RequestError { request_id, .. } if *request_id == rid),
+                )
+            });
+            m.cev.clear();
+            m.sev.clear();
+        }
+        if let Transport::WebTransport(w) = m.s.as_ref().unwrap().transport() {
+            assert!(
+                w.tracked_streams() < 8,
+                "server WebTransport keeps {} streams",
+                w.tracked_streams()
+            );
+        }
+    });
+}

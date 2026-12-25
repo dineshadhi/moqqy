@@ -379,12 +379,13 @@ impl WtConnection {
         match self.incoming.get(&id) {
             Some(Incoming::Header(_)) => self.classify(ep, id),
             Some(Incoming::Control(_)) => self.read_control(ep, id),
-            Some(Incoming::Discard) => {
+            // QPACK streams, and streams the application has forgotten: QUIC
+            // frees a stream only once its peer's end has been read too.
+            Some(Incoming::Discard) | None => {
                 let mut buf = [0u8; CHUNK];
                 while let Ok(Read::Data(_)) = ep.read(self.conn, id, &mut buf) {}
                 Ok(())
             }
-            None => Ok(()),
         }
     }
 
@@ -843,6 +844,12 @@ impl WtConnection {
         self.check_stream(id)?;
         self.leftover.remove(&id);
         Ok(ep.stop(self.conn, id, h3::wt_to_h3_code(code))?)
+    }
+
+    /// How many WebTransport streams the session still keeps state for.
+    #[doc(hidden)]
+    pub fn tracked_streams(&self) -> usize {
+        self.streams.len()
     }
 
     /// Forgets a stream the application is done with.
